@@ -672,16 +672,9 @@ textarea {
     inset 0 2px 6px #000000e6,
     inset 0 0 0 2px var(--paper);
 }
+/* Con «Efectos de animación» apagados en Windows (muy común en PCs afinados para jugar) se quitan los desplazamientos
+   grandes, no todo el movimiento: la app no debe parecer congelada. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  :before,
-  :after {
-    transition-duration: 1ms !important;
-    transition-delay: 0s !important;
-    animation-duration: 1ms !important;
-    animation-iteration-count: 1 !important;
-    animation-delay: 0s !important;
-  }
   .js [data-reveal] {
     opacity: 1;
     filter: none;

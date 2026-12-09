@@ -588,25 +588,15 @@
   color: var(--volt);
 }
 
+/* Animaciones de Windows apagadas: fuera temblores, rayas de velocidad y desplazamientos de página; los anillos,
+   el arco y el logo siguen moviéndose (giran en su sitio, no cruzan la pantalla). */
 @media (prefers-reduced-motion: reduce) {
-  .rotor .arc,
   .rotor > svg.rings,
-  .rotor .r-spin,
-  .rotor .r-rev,
-  .rotor .r-fast,
-  .speed i,
-  .stagger > *,
-  .feed-in,
-  .pulse-dot,
-  .btn-boost::after,
-  .mark path {
+  .speed i {
     animation: none !important;
   }
   .page-enter {
-    animation: fade 0.2s both;
-  }
-  .nav-pill {
-    transition: none;
+    animation: fade 0.25s both;
   }
   .speed { display: none; }
 }

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
+### Fixed
+
+- The installer, the app and the startup screen no longer freeze when Windows "Animation effects" is off (common on
+  PCs tuned for gaming). Only big moves (page slides, trembling, speed streaks) are dropped; rings, the arc and the
+  logo keep moving.
+- The startup screen uses the new rotor and lane mark instead of plain text.
+
+### Removed
+
+- Old screenshots from the previous design (help, timeline, why-worse) that no page used.
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

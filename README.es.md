@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.1.0 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.1.0-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.1.1 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.1.1-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
@@ -163,16 +163,22 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 
 ## Instalar
 
-**Lo más fácil:** descarga [`ZDGE-1.1.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
+**Lo más fácil:** descarga [`ZDGE-1.1.1-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
 [última versión](https://github.com/zykmm/zdge/releases/latest) y ejecútalo. Acepta el único aviso de Windows: el
 instalador deja ZDGE en `C:\Program Files\ZDGE`, donde solo un administrador puede cambiar el código que ejecuta el
 motor, registra Game Mode y lo deja activo. Tus partidas y ajustes se guardan en `%LOCALAPPDATA%\ZDGE`. Python va
 dentro, así que no necesitas Git, Node ni Rust. Para quitarlo: Configuración > Aplicaciones > Aplicaciones instaladas >
 ZDGE > Desinstalar; antes se restaura cualquier sesión activa. En la misma página están el
-`ZDGE-1.1.0-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
+`ZDGE-1.1.1-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="El instalador de ZDGE: ventana sin marco y translúcida, con un rotor girando, el título ZDGE Game Booster y el botón Instalar en lima" width="70%" />
+</p>
+
+<p align="center">
+  <img src="docs/installer/02-instalando.png" alt="Instalando: porcentaje, contador de pasos y barra de progreso mientras gira el rotor" width="32%" />
+  <img src="docs/installer/03-listo.png" alt="Listo: Game Mode activo, arranca con Windows, sin ventanas de más" width="32%" />
+  <img src="docs/installer/04-desinstalar.png" alt="Desinstalando: la misma ventana en rojo" width="32%" />
 </p>
 
 Desde el código necesitas Windows 11 y [Python 3.14 o posterior](https://www.python.org/downloads/):
