@@ -9,10 +9,12 @@ import { StatsPage } from "./stats.jsx";
 import { GameModeSetup } from "./gamemode-setup.jsx";
 import { HelpPage } from "./help.jsx";
 import { CleanupPage, HistoryPage, ResourcesPage } from "./extras.jsx";
+import { AppsPage } from "./apps.jsx";
 import { Language, useT } from "./i18n.js";
 import {
   ActivityIcon,
   BrushIcon,
+  PackageXIcon,
   CircleQuestionMarkIcon,
   ChartLineIcon,
   Gamepad2Icon,
@@ -29,6 +31,7 @@ const NAV = [
   { id: "game-mode", Icon: Gamepad2Icon, en: "Game Mode", es: "Game Mode" },
   { id: "resources", Icon: ActivityIcon, en: "Monitor", es: "Monitor" },
   { id: "clean", Icon: BrushIcon, en: "Cleanup", es: "Limpieza" },
+  { id: "apps", Icon: PackageXIcon, en: "Apps", es: "Apps" },
   { id: "history", Icon: ScrollTextIcon, en: "History", es: "Historial" },
   { id: "help", Icon: CircleQuestionMarkIcon, en: "Help", es: "Ayuda" },
 ];
@@ -204,6 +207,7 @@ function Chrome({ route, dir, go, lang, setLang, error, onRetry, status }) {
             {route === "resources" && <ResourcesPage />}
             {route === "history" && <HistoryPage />}
             {route === "clean" && <CleanupPage />}
+            {route === "apps" && <AppsPage />}
             {route === "help" && <HelpPage go={go} />}
           </div>
         </main>

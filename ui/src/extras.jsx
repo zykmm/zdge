@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useL, useT, useLang, numberFmt, dateTimeFmt } from "./i18n.js";
 import { Sparkline, fmtNum } from "./charts.jsx";
+import { PageHead } from "./page.jsx";
+import { fmtBytes } from "./apps.jsx";
 import {
   ActivityIcon,
   BrushIcon,
@@ -188,6 +190,11 @@ export function HistoryPage() {
   );
 }
 
+const GROUP_NOTE = {
+  browsers: (t) => t("Browser cache", "Caché del navegador"),
+  apps: (t) => t("App cache", "Caché de app"),
+};
+
 export function CleanupPage() {
   const t = useT();
   const L = useL();
@@ -205,7 +212,7 @@ export function CleanupPage() {
     invoke("cleanup_preview")
       .then((r) => {
         setData(r);
-        setPicked(new Set((r?.items ?? []).map((i) => i.id)));
+        setPicked(new Set((r?.items ?? []).filter((i) => i.default).map((i) => i.id)));
       })
       .catch((e) => setError(String(e)));
   }, []);
@@ -217,7 +224,6 @@ export function CleanupPage() {
   const items = data?.items ?? [];
   const chosen = items.filter((i) => picked.has(i.id));
   const total = chosen.reduce((s, i) => s + (i.bytes || 0), 0);
-  const mb = (b) => fmtNum(b / 2 ** 20, b >= 2 ** 30 ? 0 : 0, lang);
   const toggle = (id) =>
     setPicked((p) => {
       const n = new Set(p);
@@ -241,15 +247,13 @@ export function CleanupPage() {
 
   return (
     <div className="page">
-      <h1 className="display-x text-5xl">
-        <span className="slant">{t("Cleanup", "Limpieza")}</span>
-      </h1>
-      <p className="lead mt-4">
-        {t(
-          `Temporary files and crash dumps that Windows and your apps recreate on their own. Only files older than ${data?.min_age_hours ?? 24} hours. Games, drivers, Prefetch and ZDGE's data are never touched.`,
-          `Temporales y volcados de error que Windows y tus apps vuelven a crear solos. Solo archivos de más de ${data?.min_age_hours ?? 24} horas. Juegos, drivers, Prefetch y los datos de ZDGE no se tocan nunca.`,
+      <PageHead
+        title={t("Cleanup", "Limpieza")}
+        lead={t(
+          `Temporary files, crash dumps, browser and app caches, Windows Update leftovers and more: things Windows and your apps rebuild on their own. Only files older than ${data?.min_age_hours ?? 24} hours. Shader caches and Prefetch stay on purpose: deleting them causes stutter in your next sessions.`,
+          `Temporales, volcados de error, cachés de navegadores y apps, restos de Windows Update y más: cosas que Windows y tus apps reconstruyen solos. Solo archivos de más de ${data?.min_age_hours ?? 24} horas. Las cachés de shaders y Prefetch se quedan a propósito: borrarlas provoca tirones en tus próximas partidas.`,
         )}
-      </p>
+      />
       {error && (
         <p className="mt-6 text-sm text-amber-300" role="alert">
           {error}
@@ -259,15 +263,15 @@ export function CleanupPage() {
         <p className="panel cut cut-sm mt-6 flex items-center gap-3 px-5 py-4 text-sm" role="status">
           <CircleCheckIcon aria-hidden="true" className="size-5 text-volt" />
           <span>
-            {t(`Freed ${mb(done.bytes ?? 0)} MB in ${fmtNum(done.files ?? 0, 0, lang)} files.`, `Liberados ${mb(done.bytes ?? 0)} MB en ${fmtNum(done.files ?? 0, 0, lang)} archivos.`)}
-            {done.errors ? ` ${t(`${done.errors} were in use and stayed.`, `${done.errors} estaban en uso y se quedaron.`)}` : ""}
+            {t(`Freed ${fmtBytes(done.bytes ?? 0, lang)} in ${fmtNum(done.files ?? 0, 0, lang)} files.`, `Liberados ${fmtBytes(done.bytes ?? 0, lang)} en ${fmtNum(done.files ?? 0, 0, lang)} archivos.`)}
+            {done.errors ? ` ${t(`${fmtNum(done.errors, 0, lang)} were in use or need administrator rights and stayed.`, `${fmtNum(done.errors, 0, lang)} estaban en uso o necesitan permisos de administrador y se quedaron.`)}` : ""}
           </span>
         </p>
       )}
       {!data && !error && (
         <p className="mt-10 flex items-center gap-2 text-ash" role="status">
           <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
-          {t("Scanning…", "Revisando…")}
+          {t("Scanning caches, this can take up to a minute…", "Revisando cachés, puede tardar hasta un minuto…")}
         </p>
       )}
       {data && !items.length && (
@@ -281,21 +285,25 @@ export function CleanupPage() {
       )}
       {!!items.length && (
         <>
-          <ul className="panel cut mt-8 divide-y divide-white/5">
+          <ul className="panel cut stagger mt-10 divide-y divide-white/[0.06]">
             {items.map((it) => (
               <li key={it.id}>
                 <label className="flex cursor-pointer items-center gap-4 px-6 py-4 text-sm hover:bg-white/[0.03]">
                   <input
                     type="checkbox"
-                    className="size-4 accent-[#d4ff3d]"
+                    className="check"
                     checked={picked.has(it.id)}
                     onChange={() => toggle(it.id)}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="block font-semibold">{L(it.title)}</span>
-                    <span className="mt-1 block truncate text-xs text-graphite">{it.path}</span>
+                    <span className="flex items-center gap-2 font-semibold">
+                      {L(it.title)}
+                      {it.recycle && <span className="tag tag-dim">{t("to Recycle Bin", "a la papelera")}</span>}
+                      {it.id === "recycle_bin" && <span className="tag tag-heat">{t("permanent", "definitivo")}</span>}
+                    </span>
+                    <span className="mt-1 block truncate text-xs text-ash">{it.path || GROUP_NOTE[it.group]?.(t)}</span>
                   </span>
-                  <span className="w-28 shrink-0 text-right font-bold tabular-nums">{mb(it.bytes || 0)} MB</span>
+                  <span className="num w-28 shrink-0 text-right font-bold">{fmtBytes(it.bytes || 0, lang)}</span>
                   <span className="w-28 shrink-0 text-right text-xs text-ash tabular-nums">
                     {fmtNum(it.files || 0, 0, lang)} {t("files", "archivos")}
                   </span>
@@ -307,14 +315,14 @@ export function CleanupPage() {
             {!confirm ? (
               <button type="button" className="btn-boost px-7 py-3.5" disabled={busy || !chosen.length} onClick={() => setConfirm(true)}>
                 {busy ? <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" /> : <BrushIcon aria-hidden="true" className="size-5" />}
-                {busy ? t("Cleaning…", "Limpiando…") : t(`Clean ${mb(total)} MB`, `Limpiar ${mb(total)} MB`)}
+                {busy ? t("Cleaning…", "Limpiando…") : t(`Clean ${fmtBytes(total, lang)}`, `Limpiar ${fmtBytes(total, lang)}`)}
               </button>
             ) : (
               <div className="panel cut cut-sm flex flex-wrap items-center gap-4 px-5 py-3" role="alertdialog" aria-label={t("Confirm cleanup", "Confirmar limpieza")}>
                 <span className="text-sm">
                   {t(
-                    `Delete ${fmtNum(chosen.reduce((s, i) => s + i.files, 0), 0, lang)} files for good? They do not go to the Recycle Bin.`,
-                    `¿Borrar ${fmtNum(chosen.reduce((s, i) => s + i.files, 0), 0, lang)} archivos para siempre? No van a la papelera.`,
+                    `Delete ${fmtNum(chosen.filter((i) => !i.recycle).reduce((s, i) => s + i.files, 0), 0, lang)} files for good?${chosen.some((i) => i.recycle) ? " Old installers go to the Recycle Bin." : ""}`,
+                    `¿Borrar ${fmtNum(chosen.filter((i) => !i.recycle).reduce((s, i) => s + i.files, 0), 0, lang)} archivos para siempre?${chosen.some((i) => i.recycle) ? " Los instaladores viejos van a la papelera." : ""}`,
                   )}
                 </span>
                 <button type="button" className="btn-boost px-5 py-2" onClick={run}>

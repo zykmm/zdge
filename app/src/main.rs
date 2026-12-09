@@ -1,7 +1,8 @@
 // ZDGE: ventana nativa (Tauri + WebView2) de la interfaz.
 //
 // La ventana es solo la cara: el trabajo lo hace el motor de ZDGE en Python (ui_server.py), que se lanza oculto en un
-// puerto libre de 127.0.0.1 con un token aleatorio. Al cerrar la ventana el motor se cierra con ella; si esta ventana
+// puerto libre de 127.0.0.1 con un token aleatorio. La X esconde la ventana en la bandeja; «Salir» en el menú del icono
+// cierra la ventana y el motor de la interfaz con ella; si esta ventana
 // muriera sin avisar, el motor se apaga solo a los 20 s sin latidos (--watchdog).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -14,7 +15,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -157,6 +160,41 @@ fn run_engine(python: Option<String>) -> i32 {
     }
 }
 
+/// Trae la ventana al frente (desde la bandeja o al abrir ZDGE otra vez).
+fn reveal(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Icono junto al reloj: clic para abrir, menú con Abrir y Salir. Cerrar con la X solo esconde la ventana.
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Abrir ZDGE", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut b = TrayIconBuilder::with_id("zdge")
+        .tooltip("ZDGE")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id().as_ref() {
+            "open" => reveal(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|t, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                reveal(t.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.build(app)?;
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -165,8 +203,16 @@ fn main() {
         _ => {}
     }
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| reveal(app)))
         .manage(Engine(Mutex::new(None)))
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        })
         .setup(|app| {
+            tray(app)?;
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("ZDGE")
                 .inner_size(1440.0, 900.0)

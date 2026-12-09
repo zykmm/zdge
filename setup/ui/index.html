@@ -51,6 +51,24 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .r-rev { transform-origin: 180px 180px; animation: spin calc(var(--spin) * 1.8) linear infinite reverse; }
 .r-fast { transform-origin: 180px 180px; animation: spin calc(var(--spin) / 3) linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* emoción del arco mientras trabaja: verde = satisfacción (acelera y se desliza, el arco respira);
+   rojo = enojo (tirones con rebote y un temblor) */
+body[data-phase="work"] .r-spin { animation: joy 1.5s cubic-bezier(.65, 0, .35, 1) infinite; }
+body[data-phase="work"] .arc { animation: breathe 1.5s ease-in-out infinite; }
+body[data-mode="uninstall"][data-phase="work"] .r-spin { animation: rage 1.6s linear infinite; }
+body[data-mode="uninstall"][data-phase="work"] .arc { animation: snap 1.6s linear infinite; }
+body[data-mode="uninstall"][data-phase="work"] .rotor svg { animation: tremble .11s linear infinite; }
+body[data-phase="done"] .r-spin { animation: flourish 1.4s cubic-bezier(.16, 1, .3, 1) both; }
+@keyframes joy { to { transform: rotate(360deg); } }
+@keyframes breathe { 0%, 100% { stroke-dasharray: 70 872; } 50% { stroke-dasharray: 520 422; } }
+@keyframes rage {
+  0% { transform: rotate(0); } 7% { transform: rotate(58deg); } 11% { transform: rotate(42deg); } 28% { transform: rotate(42deg); }
+  34% { transform: rotate(160deg); } 38% { transform: rotate(138deg); } 54% { transform: rotate(138deg); }
+  60% { transform: rotate(262deg); } 64% { transform: rotate(244deg); } 80% { transform: rotate(244deg); }
+  87% { transform: rotate(378deg); } 91% { transform: rotate(360deg); } 100% { transform: rotate(360deg); } }
+@keyframes snap { 0%, 28%, 54%, 80% { stroke-dasharray: 150 792; } 7%, 34%, 60%, 87% { stroke-dasharray: 300 642; } }
+@keyframes tremble { 0%, 100% { translate: 0 0; } 25% { translate: -1.5px .5px; } 50% { translate: 1px -1px; } 75% { translate: -.5px 1.5px; } }
+@keyframes flourish { from { transform: rotate(-300deg); } to { transform: rotate(0); } }
 .rotor .core { position: absolute; left: 50%; top: 50%; width: 132px; height: 132px; margin: -66px 0 0 -66px; border-radius: 50%;
   display: grid; place-items: center;
   background: radial-gradient(circle at 50% 35%, #262626, #050505 70%);
@@ -193,6 +211,7 @@ body[data-mode="uninstall"] .streaks i { background: linear-gradient(90deg, tran
 .legal button { color: var(--ash); text-decoration: underline; text-underline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
+  .r-spin, .arc, .rotor svg { animation: none !important; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 </style>
@@ -278,7 +297,7 @@ body[data-mode="uninstall"] .streaks i { background: linear-gradient(90deg, tran
       </g>
       <g class="r-spin">
         <circle cx="180" cy="180" r="150" fill="none" stroke="rgb(255 255 255 / .07)" stroke-width="14"/>
-        <circle class="accent" cx="180" cy="180" r="150" fill="none" stroke="url(#arc)" stroke-width="3" stroke-linecap="round" stroke-dasharray="300 642"/>
+        <circle class="accent arc" cx="180" cy="180" r="150" fill="none" stroke="url(#arc)" stroke-width="3" stroke-linecap="round" stroke-dasharray="300 642"/>
         <circle cx="180" cy="30" r="4" fill="#d4ff3d" class="accent-dot"/>
       </g>
       <g class="r-fast" opacity=".9">

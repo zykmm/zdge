@@ -58,7 +58,8 @@ class Cleanup(unittest.TestCase):
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(b"x" * 100)
             os.utime(f, (now - hours * 3600, now - hours * 3600))
-        with mock.patch.object(cleanup, "LOCATIONS", [("user_temp", "t", "t", lambda: root)]):
+        fake = {"user_temp": ("system", "t", "t", lambda: [root], True)}
+        with mock.patch.object(cleanup, "LOCATIONS", fake), mock.patch.object(cleanup, "_recycle_bin", lambda: (0, 0)):
             res = cleanup.apply([{"id": i} for i in ids])
         return root, res
 
@@ -84,11 +85,40 @@ class Cleanup(unittest.TestCase):
 
     def test_never_lists_prefetch_program_files_or_zdge_data(self):
         import cleanup
-        roots = [str(loc() or "").lower() for *_, loc in cleanup.LOCATIONS]
+        roots = [str(r).lower() for (_g, _e, _n, loc, _d) in cleanup.LOCATIONS.values() for r in loc() if r]
         self.assertFalse(any("prefetch" in r for r in roots))
         self.assertFalse(any("program files" in r or "\\system32" in r for r in roots))
+        # cachés de shaders: borrarlas da tirones en las próximas partidas
+        self.assertFalse(any(x in r for r in roots for x in ("dxcache", "glcache", "d3dscache", "shadercache")))
         self.assertTrue(cleanup._forbidden(Path.home()))
         self.assertTrue(cleanup._forbidden(Path("C:\\")))
+
+    def test_non_regenerable_things_are_opt_in_and_reversible(self):
+        import cleanup
+        self.assertFalse(cleanup.LOCATIONS["old_installers"][4], "los instaladores de Descargas vienen sin marcar")
+        self.assertFalse(cleanup.SPECIAL["recycle_bin"][3], "vaciar la papelera viene sin marcar")
+        d = Path(tempfile.mkdtemp())
+        old, new = d / "old-setup.exe", d / "new-setup.exe"
+        for f in (old, new):
+            f.write_bytes(b"x")
+        os.utime(old, (time.time() - 40 * 86400,) * 2)
+        sent = []
+        fake = {"old_installers": ("user", "i", "i", lambda: [d], False)}
+        with mock.patch.object(cleanup, "LOCATIONS", fake), mock.patch.object(cleanup, "_recycle_bin", lambda: (0, 0)), \
+                mock.patch.object(cleanup, "to_recycle_bin", lambda ps: sent.extend(ps) or True):
+            cleanup.apply([{"id": "old_installers"}])
+        self.assertEqual(sent, [old], "solo el viejo, y a la papelera (no se borra)")
+        self.assertTrue(old.exists() and new.exists())
+
+    def test_uninstall_leftovers_skip_apps_still_installed(self):
+        import apps
+        installed = {"apps": [{"name": "Python 3.13.0 (64-bit)", "location": ""}], "sizing": False}
+        with mock.patch.object(apps, "list_apps", lambda: installed):
+            self.assertEqual(apps.leftovers({"DisplayName": "Python 3.12.1 (64-bit)", "Publisher": "PSF"}), [],
+                             "otra versión con el mismo nombre sigue instalada: su carpeta no es un resto")
+        self.assertEqual(apps._norm("Discord 1.0.9 (x64)"), "discord")
+        self.assertEqual(apps._msi_args("MsiExec.exe /I{12345678-1234-1234-1234-123456789012}"),
+                         "/X{12345678-1234-1234-1234-123456789012}")
 
     def test_service_repair_commands_are_gone(self):
         import audit

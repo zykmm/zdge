@@ -991,6 +991,41 @@ def cleanup_apply(a=None):
             "errors": sum(v["errors"] for v in res.values())}
 
 
+# ---------------------------------------------------------------- apps instaladas: desinstalar por peso y quitar restos
+
+def _icon_url(sources: list[str]) -> str | None:
+    sources = [x for x in sources if x]
+    if not sources:
+        return None
+    iid = hashlib.sha1("|".join(sources).lower().encode()).hexdigest()[:16]
+    ICON_PATHS[iid] = sources
+    return f"/icon/{iid}.png?t={TOKEN}"
+
+
+def apps_list(_a=None):
+    import apps
+    r = apps.list_apps()
+    for a in r["apps"]:
+        a["icon"] = _icon_url([a.pop("icon_src", "")])
+    return r
+
+
+def apps_uninstall(a):
+    import apps
+    return apps.uninstall(str((a or {}).get("id", "")))
+
+
+def apps_status(a):
+    import apps
+    return apps.status(str((a or {}).get("id", "")))
+
+
+def apps_remove_leftovers(a):
+    import apps
+    a = a or {}
+    return apps.remove_leftovers(str(a.get("id", "")), [str(i) for i in a.get("ids") or []])
+
+
 def history_list(_a=None):
     """Lo que ZDGE hizo en las últimas sesiones de juego, en palabras: cada cambio y su restauración al cerrar el juego.
     No hay 'arreglos' permanentes que deshacer: todo se deshace solo."""
@@ -1037,6 +1072,10 @@ COMMANDS = {
     "history_list": history_list,
     "cleanup_preview": cleanup_preview,
     "cleanup_apply": cleanup_apply,
+    "apps_list": apps_list,
+    "apps_uninstall": apps_uninstall,
+    "apps_status": apps_status,
+    "apps_remove_leftovers": apps_remove_leftovers,
 }
 
 

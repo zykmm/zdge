@@ -44,7 +44,7 @@ export function Rotor({ mode = "ready", className = "size-44", children }) {
         </g>
         <g className="r-spin">
           <circle cx="180" cy="180" r="150" fill="none" stroke="rgb(255 255 255 / .06)" strokeWidth="14" />
-          <circle className="accent" cx="180" cy="180" r="150" fill="none" stroke="url(#rotor-arc)" strokeWidth="3" strokeLinecap="round" strokeDasharray="300 642" />
+          <circle className="accent arc" cx="180" cy="180" r="150" fill="none" stroke="url(#rotor-arc)" strokeWidth="3" strokeLinecap="round" strokeDasharray="300 642" />
           <circle className="accent-dot" cx="180" cy="30" r="4" fill="#d4ff3d" />
         </g>
         <g className="r-fast">

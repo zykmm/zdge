@@ -5,6 +5,7 @@ import { Sparkline, fmtDateTime, fmtNum } from "./charts.jsx";
 import { useLang, useT } from "./i18n.js";
 import { fluidez, fluidezLabel, useGameIcons, useSessions } from "./stats.jsx";
 import { AppIcon } from "./gamemode-setup.jsx";
+import { GainsPanel } from "./gains.jsx";
 import { ActivityPanel, ScanCard, useActivity } from "./effort.jsx";
 import { Mark, Rotor } from "./logo.jsx";
 import {
@@ -198,7 +199,10 @@ export function HomePage({ state }) {
       ),
     ],
     active: [
-      t(`Boosting ${st?.game_name ?? ""}`, `Optimizando ${st?.game_name ?? ""}`),
+      <>
+        {t("Boosting", "Optimizando")}
+        {st?.game_name && <span className="hero-game">{st.game_name}</span>}
+      </>,
       t(
         "Your game owns the fast cores. Everything else waits its turn until you close it.",
         "Tu juego tiene los núcleos rápidos. Todo lo demás espera su turno hasta que lo cierres.",
@@ -236,12 +240,12 @@ export function HomePage({ state }) {
                 <Mark className="size-10 text-paper" live={mode === "active"} />
               )}
             </Rotor>
-            <div className="min-w-0">
+            <div className="hero-copy min-w-0 flex-1">
               <span className={`tag ${badge[0]}`}>
                 <span className={`size-1.5 rounded-full ${mode === "active" || mode === "ready" ? "bg-black" : "bg-current"} ${mode === "active" ? "pulse-dot" : ""}`} />
                 {badge[1]}
               </span>
-              <h1 className="display-x mt-5 text-[2.75rem]">
+              <h1 className="hero-title display-x mt-5">
                 <span className="slant">{copy[0]}</span>
               </h1>
               <p className="lead mt-4 max-w-[52ch]">{copy[1]}</p>
@@ -353,6 +357,7 @@ export function HomePage({ state }) {
         </div>
       </section>
 
+      <GainsPanel sessions={sessions} go={state.go} />
       <ActivityPanel activity={activity} />
       {!activity?.active && <ScanCard go={state.go} />}
 
