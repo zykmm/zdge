@@ -7,7 +7,7 @@ import { HomePage } from "./home.jsx";
 import { StatsPage } from "./stats.jsx";
 import { GameModeSetup } from "./gamemode-setup.jsx";
 import { HelpPage } from "./help.jsx";
-import { HistoryPage, ResourcesPage } from "./extras.jsx";
+import { CleanupPage, HistoryPage, ResourcesPage } from "./extras.jsx";
 import { Language, useT } from "./i18n.js";
 import {
   CircleQuestionMarkIcon,
@@ -133,6 +133,7 @@ function Chrome({ route, go, lang, setLang, error, onRetry }) {
             {route === "game-mode" && <GameModeRoute go={go} />}
             {route === "resources" && <ResourcesPage />}
             {route === "history" && <HistoryPage />}
+            {route === "clean" && <CleanupPage />}
             {route === "help" && <HelpPage go={go} />}
           </div>
         </main>

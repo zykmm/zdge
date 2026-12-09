@@ -267,34 +267,3 @@ def wake(path) -> list[str]:
     return ok
 
 
-def _sc_start(name: str, mode: str) -> tuple[bool, str]:
-    r = _run("sc.exe", "config", name, "start=", mode)
-    return r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1:] or [""]
-
-
-def set_manual(names: list[str], services: dict, backup_path) -> None:
-    backup = json.loads(backup_path.read_text(encoding="utf-8")) if backup_path.exists() else {}
-    for n in names:  # setdefault: un segundo --apply no pisa el valor original
-        backup.setdefault(n, {"start": services[n]["start"], "delayed": services[n]["delayed"]})
-    backup_path.parent.mkdir(parents=True, exist_ok=True)
-    backup_path.write_text(json.dumps(backup, indent=1), encoding="utf-8")  # respaldo ANTES de tocar nada
-    for n in names:
-        ok, msg = _sc_start(n, "demand")
-        print(f"  {'OK ' if ok else 'ERR'} {n} -> manual  {'' if ok else msg[0]}")
-
-
-def restore_services(backup_path) -> None:
-    if not backup_path.exists():
-        print("No hay respaldo de servicios: nada que revertir.")
-        return
-    backup = json.loads(backup_path.read_text(encoding="utf-8"))
-    for n, s in list(backup.items()):
-        mode = "delayed-auto" if s["start"] == 2 and s["delayed"] else {2: "auto", 3: "demand", 4: "disabled"}.get(s["start"], "auto")
-        ok, msg = _sc_start(n, mode)
-        print(f"  {'OK ' if ok else 'ERR'} {n} -> {mode}  {'' if ok else msg[0]}")
-        if ok:
-            del backup[n]
-    if backup:
-        backup_path.write_text(json.dumps(backup, indent=1), encoding="utf-8")
-    else:
-        backup_path.unlink()

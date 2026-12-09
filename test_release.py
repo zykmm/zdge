@@ -44,5 +44,36 @@ class Onboarding(unittest.TestCase):
         self.assertNotIn('license', ui_server.COMMANDS)
 
 
+class Cleanup(unittest.TestCase):
+    def test_preview_lists_only_regenerable_paths(self):
+        import cleanup
+        items = cleanup.find()
+        for it in items:
+            self.assertTrue(it["files"] >= 0)
+            self.assertNotIn("Program Files", it["path"].lower())
+            self.assertNotIn("\\system32", it["path"].lower())
+
+    def test_apply_reports_bytes_and_skips_live_names(self):
+        import cleanup
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "a.tmp").write_bytes(b"x" * 1000)
+            (root / "zdge.log").write_text("live")
+            items = [{"id": "user_temp", "title": "t", "path": str(root), "bytes": 1000, "files": 1}]
+            saved = cleanup.LOCATIONS
+            cleanup.LOCATIONS = [("user_temp", "t", lambda: root)]
+            try:
+                res = cleanup.apply(items)
+            finally:
+                cleanup.LOCATIONS = saved
+            self.assertGreaterEqual(res["user_temp"]["files"], 1)
+            self.assertTrue((root / "zdge.log").exists())
+
+    def test_service_repair_commands_are_gone(self):
+        import audit
+        self.assertFalse(hasattr(audit, "set_manual"))
+        self.assertFalse(hasattr(audit, "restore_services"))
+
+
 if __name__ == '__main__':
     unittest.main()

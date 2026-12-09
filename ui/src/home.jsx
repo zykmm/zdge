@@ -378,6 +378,12 @@ export function HomePage({ state }) {
           lead={t("What ZDGE changed in Windows, so you can undo it.", "Lo que ZDGE cambió en Windows, para deshacerlo.")}
           onClick={() => state.go(`history`)}
         />
+        <Shortcut
+          icon={SnowflakeIcon}
+          title={t("Cleanup", "Limpieza")}
+          lead={t("Temp files and dumps Windows can recreate.", "Temporales y volcados que Windows puede regenerar.")}
+          onClick={() => state.go(`clean`)}
+        />
       </ul>
       <p className="mt-10 flex items-center gap-2 text-xs text-graphite">
         <Gamepad2Icon aria-hidden={true} className="size-4" />

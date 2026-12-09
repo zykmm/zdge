@@ -10,8 +10,7 @@
 
   python zdge.py baseline [--force]        guarda la línea base "golden" del sistema
   python zdge.py audit                     qué se instaló desde la línea base (servicios, drivers, Run, tareas, procesos)
-  python zdge.py services [--apply [N..]]  servicios de terceros en auto -> manual (con respaldo)
-  python zdge.py services --restore        revierte los servicios
+  python zdge.py clean [--apply]           limpia temporales y volcados (vista previa por defecto)
   python zdge.py watch                     modo juego automático (requiere admin para efecto completo)
   python zdge.py restore                   revierte una sesión de juego interrumpida a la fuerza
   python zdge.py doctor                    causas de pérdida de FPS que no son "programas en segundo plano"
@@ -41,6 +40,7 @@ import audit
 import autostart
 import bench
 import doctor
+import cleanup
 import fixes
 import frames
 import irq
@@ -53,7 +53,6 @@ import pacing
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 BASELINE = DATA / "baseline.json"
-SVC_BACKUP = DATA / "services_backup.json"
 
 
 def load_cfg() -> dict:
@@ -85,25 +84,23 @@ def cmd_audit(a) -> None:
     print(text + f"\n\nGuardado en {out}")
 
 
-def cmd_services(a) -> None:
-    if a.restore:
-        need_admin()
-        audit.restore_services(SVC_BACKUP)
+
+def cmd_clean(a) -> None:
+    items = cleanup.find()
+    if not items:
+        print("No hay temporales ni volcados que limpiar.")
         return
-    svcs = audit.read_services()
-    cands = audit.service_candidates(svcs, load_cfg()["service_keep"])
-    print(f"Servicios de terceros en inicio automático ({len(cands)}):")
-    for n in cands:
-        print(f"  {n:40} {svcs[n]['path']}")
-    if a.apply is None:
-        print("\nRevisa la lista. Aplicar: --apply (todos) o --apply NOMBRE...  · Revertir: --restore")
+    for it in items:
+        print(f"  {it['title']:32} {cleanup.fmt_size(it['bytes']):>8}  {it['files']} archivos  {it['path']}")
+    total = sum(i["bytes"] for i in items)
+    if not a.apply:
+        print(f"\nTotal: {cleanup.fmt_size(total)}. Para borrar: python zdge.py clean --apply")
         return
-    chosen = a.apply or cands
-    if bad := [n for n in chosen if n not in cands]:
-        sys.exit(f"No son candidatos (o están protegidos por service_keep): {', '.join(bad)}")
-    need_admin()
-    audit.set_manual(chosen, svcs, SVC_BACKUP)
-    print("Hecho. Surte efecto en el próximo arranque. Respaldo en", SVC_BACKUP)
+    res = cleanup.apply(items)
+    freed = sum(v["bytes"] for v in res.values())
+    files = sum(v["files"] for v in res.values())
+    errs = sum(v["errors"] for v in res.values())
+    print(f"Listo: {cleanup.fmt_size(freed)} en {files} archivos." + (f" {errs} no se pudieron borrar." if errs else ""))
 
 
 def cmd_watch(a) -> None:
@@ -519,9 +516,8 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("baseline").add_argument("--force", action="store_true")
     sub.add_parser("audit")
-    sp = sub.add_parser("services")
-    sp.add_argument("--apply", nargs="*", metavar="NOMBRE")
-    sp.add_argument("--restore", action="store_true")
+    cl = sub.add_parser("clean")
+    cl.add_argument("--apply", action="store_true")
     sub.add_parser("watch")
     sub.add_parser("restore")
     sub.add_parser("doctor")
@@ -561,7 +557,7 @@ def main() -> None:
     for c in ("install", "uninstall", "start", "stop"):
         sub.add_parser(c)
     a = ap.parse_args()
-    {"baseline": cmd_baseline, "audit": cmd_audit, "services": cmd_services, "watch": cmd_watch,
+    {"baseline": cmd_baseline, "audit": cmd_audit, "clean": cmd_clean, "watch": cmd_watch,
      "restore": cmd_restore, "doctor": cmd_doctor, "noise": cmd_noise, "blame": cmd_blame,
      "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "irq": cmd_irq, "ui": cmd_ui, "service": cmd_service,
      "install": cmd_install, "uninstall": cmd_uninstall, "start": cmd_start, "stop": cmd_stop}[a.cmd](a)

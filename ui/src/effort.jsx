@@ -199,8 +199,7 @@ function scanLabel(key, t) {
       cores: t("Looking at CPU cores", "Mirando los núcleos del procesador"),
       services: t("Checking Windows services", "Revisando servicios de Windows"),
       ram: t("Checking memory", "Comprobando la memoria"),
-      tweaks: t("Looking for harmful tweaks", "Buscando ajustes dañinos"),
-      irq: t("Checking mouse, network and audio", "Revisando ratón, red y audio"),
+      clean: t("Checking temporary files", "Revisando temporales"),
       games: t("Reading your games", "Leyendo tus partidas"),
       service: t("Checking Game Mode", "Comprobando Game Mode"),
     }[key] ?? t("Preparing", "Preparando")

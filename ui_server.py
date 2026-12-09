@@ -159,8 +159,6 @@ def _settings() -> dict:
         "p_cores": cfg.get("isolate", True),
         "services_basic": bool(cfg.get("hibernate_services", True)),
         "services_aggressive": bool(cfg.get("aggressive_services")),
-        "io_priority": False, "gpu_preference": False, "no_core0": False, "kill_explorer": False,
-        "remove_temp": False, "power_plan": False,
         "standby": s.get("standby", {"mode": "gaming" if cfg.get("purge_standby") else "off", "list_mb": 1024,
                                      "free_below_mb": 2048, "interval_secs": 5}),
         "detection": {**DETECTION, **s.get("detection", {}), "check_ms": int(cfg.get("poll_seconds", 2) * 1000)},
@@ -318,7 +316,7 @@ def gm_state(_a=None):
     s = _settings()
     return {"settings": s, "status": gm_status(), "icons": {},
             "apps": _apps_meta(s.get("games", []) + s.get("freeze_apps", [])), "helper_found": True,
-            "autostart": autostart.registered() is not None, "hybrid": hybrid, "power_plan": None,
+            "autostart": autostart.registered() is not None, "hybrid": hybrid,
             "total_ram_mb": psutil.virtual_memory().total // 2**20}
 
 
@@ -673,7 +671,7 @@ def gm_activity(_a=None):
 
 # ---------------------------------------------------------------- "Revisar mi PC": comprobaciones reales, una a una
 SCAN = {"running": False, "steps": [], "done": False}
-SCAN_STEPS = ["apps", "cores", "services", "ram", "tweaks", "irq", "games", "service"]
+SCAN_STEPS = ["apps", "cores", "services", "ram", "clean", "games", "service"]
 
 
 def _scan_step(key: str) -> dict:
@@ -732,29 +730,14 @@ def _scan_step(key: str) -> dict:
         return {"title": "Memoria RAM", "tone": "ok" if free >= 4 else "warn",
                 "text": f"{free:.1f} GB libres de {total:.1f} GB.".replace(".", ",", 2).replace("GB,", "GB.")
                         + ("" if free >= 4 else " Va justa: cierra lo que no uses antes de jugar.")}
-    if key == "tweaks":
-        import fixes
-        try:
-            bad = fixes.find()
-        except OSError:
-            bad = []
-        if bad:
-            return {"title": "Ajustes de otros optimizadores", "tone": "warn",
-                    "text": f"Hay {len(bad)} ajuste{'s' if len(bad) > 1 else ''} de otros programas que frena{'n' if len(bad) > 1 else ''} "
-                            "tu CPU. Para quitarlos: abre una terminal como administrador y ejecuta  python zdge.py fix --apply"}
-        return {"title": "Ajustes de otros optimizadores", "tone": "ok",
-                "text": "No hay ajustes dañinos de otros optimizadores."}
-    if key == "irq":
-        import irq
-        try:
-            devs = [d for d in irq.devices() if d["kind"] in ("usb", "net", "audio")]
-        except OSError:
-            devs = []
-        moved = [d for d in devs if d["policy"] == 4]
-        return {"title": "Ratón, red y audio", "tone": "ok" if moved else "info",
-                "text": (f"{len(moved)} de {len(devs)} dispositivos ya atienden sus interrupciones lejos del juego.")
-                if moved else f"{len(devs)} dispositivos (USB, red, audio) usan el reparto de Windows. Si notas tirones con "
-                              "el ratón, ZDGE puede apartarlos del juego (python zdge.py irq)."}
+    if key == "clean":
+        import cleanup
+        items = cleanup.find()
+        if not items:
+            return {"title": "Limpieza", "tone": "ok", "text": "No hay temporales ni volcados que limpiar ahora."}
+        total = sum(i["bytes"] for i in items)
+        return {"title": "Limpieza", "tone": "info",
+                "text": f"{cleanup.fmt_size(total)} de temporales y volcados. python zdge.py clean --apply los borra."}
     if key == "games":
         s = [x for x in zdge_stats() if x["minutes"] >= 5]
         if not s:
@@ -960,12 +943,35 @@ def gm_list_processes(_a=None):
 
 
 # ---------------------------------------------------------------- historial: lo que ZDGE cambió y se puede deshacer
+
+def cleanup_preview(_a=None):
+    import cleanup
+    return {"items": cleanup.find()}
+
+
+def cleanup_apply(_a=None):
+    import cleanup
+    items = cleanup.find()
+    if not items:
+        return {"items": [], "files": 0, "bytes": 0}
+    res = cleanup.apply(items)
+    return {"items": [], "files": sum(v["files"] for v in res.values()),
+            "bytes": sum(v["bytes"] for v in res.values()),
+            "errors": sum(v["errors"] for v in res.values())}
+
+
 def history_list(_a=None):
+    """Solo lo que ZDGE hizo en sesiones de juego (y ya restauró). No hay 'arreglos' permanentes que deshacer."""
     out = []
-    for name, kind in (("fixes_backup.json", "fix"), ("irq_backup.json", "irq")):
-        for i, it in enumerate(_read_json(DATA / name) or []):
-            out.append({"id": f"{kind}:{i}", "kind": kind, "title": it.get("desc") or it.get("name"),
-                        "at": (DATA / name).stat().st_mtime, "undone": False})
+    path = DATA / "activity.jsonl"
+    if path.exists():
+        import json as _json
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]:
+            with contextlib.suppress(ValueError, KeyError):
+                e = _json.loads(line)
+                if e.get("kind") in ("restore", "frozen", "resumed", "app", "voice"):
+                    out.append({"id": str(e.get("t")), "kind": e.get("kind"), "title": e.get("name") or e.get("kind"),
+                                "at": e.get("t"), "undone": e.get("kind") == "restore"})
     return out
 
 
@@ -999,6 +1005,8 @@ COMMANDS = {
     "gm_app_meta": lambda a: _apps_meta(a.get("apps") or []),
     "games_installed": games_installed,
     "history_list": history_list,
+    "cleanup_preview": cleanup_preview,
+    "cleanup_apply": cleanup_apply,
     "update_supported": lambda a: False,
     "update_check": lambda a: {"kind": "none"},
 }

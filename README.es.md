@@ -163,6 +163,7 @@ cd app; cargo build --release;  cd ..     # copia app\target\release\zdge.exe co
 ### Línea de comandos
 
 ```powershell
+python zdge.py clean --apply      # libera temporales y volcados que Windows puede regenerar
 python zdge.py doctor             # empieza aquí: qué limita a este PC
 python zdge.py noise              # tiempo de CPU robado por núcleo: total, kernel y procesos
 python zdge.py blame              # qué app abierta mete el ruido

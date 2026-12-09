@@ -160,6 +160,7 @@ export function HelpPage({ go }) {
       >
         <ul className="grid gap-2 font-mono text-sm">
           {[
+            "python zdge.py clean --apply",
             "python zdge.py doctor",
             "python zdge.py noise",
             "python zdge.py blame",

@@ -159,6 +159,7 @@ cd app; cargo build --release;  cd ..     # copy app\target\release\zdge.exe to 
 ### Command line
 
 ```powershell
+python zdge.py clean --apply      # free temp files and dumps Windows can recreate
 python zdge.py doctor             # start here: what is limiting this PC
 python zdge.py noise              # stolen CPU time per core: total, kernel, processes
 python zdge.py blame              # which open app causes the noise
