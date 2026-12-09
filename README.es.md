@@ -136,9 +136,16 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 ## Instalar
 
 **Lo más fácil:** descarga [`ZDGE-1.0.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
-[última versión](https://github.com/zykmm/zdge/releases/latest), ejecútalo y elige el idioma. El instalador lleva
-Python dentro, así que no necesitas Git, Node ni Rust. En la misma página están el `ZDGE-1.0.0-windows-x64.zip` portátil
-y el `SHA256SUMS.txt`.
+[última versión](https://github.com/zykmm/zdge/releases/latest) y ejecútalo. Acepta el único aviso de Windows: el
+instalador deja ZDGE en `C:\Program Files\ZDGE`, donde solo un administrador puede cambiar el código que ejecuta el
+motor, registra Game Mode y lo deja activo. Tus partidas y ajustes se guardan en `%LOCALAPPDATA%\ZDGE`. Python va
+dentro, así que no necesitas Git, Node ni Rust. Para quitarlo: Configuración > Aplicaciones > Aplicaciones instaladas >
+ZDGE > Desinstalar; antes se restaura cualquier sesión activa. En la misma página están el
+`ZDGE-1.0.0-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
+
+<p align="center">
+  <img src="docs/installer/01-bienvenida.png" alt="El instalador de ZDGE: ventana sin marco y translúcida, con un rotor girando, el título ZDGE Game Booster y el botón Instalar en lima" width="70%" />
+</p>
 
 Desde el código necesitas Windows 11 y [Python 3.14 o posterior](https://www.python.org/downloads/):
 
@@ -159,6 +166,9 @@ Para compilar tú la app de escritorio necesitas además Node.js y Rust:
 cd ui;  npm install;  npx vite build;  cd ..
 cd app; cargo build --release;  cd ..     # copia app\target\release\zdge.exe como ZDGE.exe
 ```
+
+`scripts\build-release.ps1` compila todo y lo mete en el instalador de `setup\` (Tauri, ventana
+transparente). Con `zdge-setup.exe --demo` ves el instalador sin tocar el sistema.
 
 ### Línea de comandos
 

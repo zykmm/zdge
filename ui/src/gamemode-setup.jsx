@@ -54,7 +54,7 @@ export function AppIcon({ meta, className = "size-10" }) {
 
 function Feature({ icon: Icon, title, text, on, onChange, badge, children }) {
   return (
-    <li className={`surface flex flex-col rounded-3xl p-6 transition-opacity ${on ? "" : "opacity-70"}`}>
+    <li className={`surface flex flex-col rounded-2xl p-6 transition-opacity ${on ? "" : "opacity-70"}`}>
       <div className="flex items-start gap-4">
         <span
           className={`grid size-12 shrink-0 place-items-center rounded-2xl transition-colors ${on ? "bg-paper text-ink" : "tile text-ash"}`}
@@ -121,7 +121,7 @@ function Picker({ procs, exclude, onPick, onName, refreshing, onRefresh, onClose
     setErr(null);
   };
   return (
-    <div className="mt-5 rounded-3xl border border-white/10 p-5">
+    <div className="mt-5 rounded-2xl border border-white/10 p-5">
       <div className="flex flex-wrap items-center gap-3">
         <form onSubmit={submit} className="relative min-w-64 flex-1">
           <SearchIcon aria-hidden={true} className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-graphite" />
@@ -207,7 +207,7 @@ function Choice({ icon: Icon, title, text, badge, selected, onClick }) {
       aria-checked={selected}
       onClick={onClick}
       style={selected ? { boxShadow: "inset 0 0 0 2px rgb(255 255 255 / 0.7)" } : undefined}
-      className={`lift surface flex w-full cursor-pointer items-start gap-4 rounded-3xl p-6 text-left ${selected ? "" : "opacity-60 hover:opacity-90"}`}
+      className={`lift surface flex w-full cursor-pointer items-start gap-4 rounded-2xl p-6 text-left ${selected ? "" : "opacity-60 hover:opacity-90"}`}
     >
       <span className={`grid size-12 shrink-0 place-items-center rounded-2xl ${selected ? "bg-paper text-ink" : "tile text-ash"}`}>
         <Icon aria-hidden={true} className="size-6" strokeWidth={1.75} />
@@ -522,7 +522,7 @@ export function GameModeSetup({ settings: c, onChange, hybrid, procs, refreshing
       <button
         type="button"
         onClick={onStats}
-        className="lift surface mt-10 flex w-full cursor-pointer items-center gap-4 rounded-3xl p-6 text-left"
+        className="lift surface mt-10 flex w-full cursor-pointer items-center gap-4 rounded-2xl p-6 text-left"
       >
         <span className="tile grid size-12 shrink-0 place-items-center rounded-2xl">
           <ChartLineIcon aria-hidden={true} className="size-6" strokeWidth={1.75} />

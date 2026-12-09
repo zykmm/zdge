@@ -106,7 +106,7 @@ function Trend({ rows, f, higherIsBetter = true, points = false }) {
 
 function Kpi({ label, value, unit, hint, trend }) {
   return (
-    <li className="surface rounded-3xl p-6">
+    <li className="surface rounded-2xl p-6">
       <p className="text-sm text-ash">{label}</p>
       <p className="mt-3 flex items-baseline gap-2">
         <span className="wide text-4xl font-semibold tabular-nums">{value}</span>
@@ -120,7 +120,7 @@ function Kpi({ label, value, unit, hint, trend }) {
 
 function Card({ id, title, lead, aside, children, className = "" }) {
   return (
-    <section id={id} className={`surface scroll-mt-6 rounded-3xl p-7 ${className}`}>
+    <section id={id} className={`surface scroll-mt-6 rounded-2xl p-7 ${className}`}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="wide text-xl font-semibold">{title}</h2>
@@ -466,7 +466,7 @@ function GameCard({ name, rows, selected, onClick, meta }) {
         type="button"
         onClick={onClick}
         aria-pressed={selected}
-        className={`lift surface flex h-full w-full cursor-pointer flex-col rounded-3xl p-6 text-left ${
+        className={`lift surface flex h-full w-full cursor-pointer flex-col rounded-2xl p-6 text-left ${
           selected ? "ring-2 ring-white/60" : ""
         }`}
       >
@@ -523,8 +523,8 @@ export function StatsPage({ state }) {
 
   if (error) {
     return (
-      <div className="px-10 py-10">
-        <h1 className="display text-5xl">{t("Stats", "Estadísticas")}</h1>
+      <div className="page">
+      <h1 className="display-x text-5xl"><span className="slant">{t("Sessions", "Sesiones")}</span></h1>
         <p className="mt-6 text-red-300">{t(`Could not read your sessions: ${error}`, `No se pudieron leer las partidas: ${error}`)}</p>
       </div>
     );
@@ -538,9 +538,9 @@ export function StatsPage({ state }) {
   }
   if (!valid.length) {
     return (
-      <div className="px-10 py-10">
-        <h1 className="display text-5xl">{t("Stats", "Estadísticas")}</h1>
-        <div className="surface mt-10 max-w-2xl rounded-3xl p-8">
+      <div className="page">
+      <h1 className="display-x text-5xl"><span className="slant">{t("Sessions", "Sesiones")}</span></h1>
+        <div className="surface mt-10 max-w-2xl rounded-2xl p-8">
           <ChartLineIcon aria-hidden={true} className="size-8 text-ash" />
           <h2 className="wide mt-4 text-xl font-semibold">{t("No measured sessions yet", "Aún no hay partidas medidas")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-ash">
@@ -575,9 +575,9 @@ export function StatsPage({ state }) {
   const shown = rows.find((s) => s.t === pick) ?? rows.at(-1);
 
   return (
-    <div className="px-10 py-10">
-      <h1 className="display text-5xl">{t("Stats", "Estadísticas")}</h1>
-      <p className="mt-4 max-w-2xl leading-relaxed text-ash">
+    <div className="page">
+      <h1 className="display-x text-5xl"><span className="slant">{t("Sessions", "Sesiones")}</span></h1>
+      <p className="lead mt-4">
         {t("How your games run, session by session.", "Cómo van tus juegos, partida a partida.")}{" "}
         {t("The", "La")}{" "}
         <span className="font-semibold text-paper">{t("smoothness", "fluidez")}</span>{" "}

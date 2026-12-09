@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- New installer (`setup/`): a transparent, frameless window with motion, in English and Spanish. It installs to
+  `C:\Program Files\ZDGE`, registers Game Mode right away, adds Start menu and optional desktop shortcuts, and appears
+  in Installed apps with its own uninstaller that restores any active session first.
+- Cleanup, History and Monitor pages in the navigation. Cleanup lets you pick categories and confirm before deleting.
+- Icons for Microsoft Store and Xbox games (from their package logos), GOG games and games registered with Windows;
+  a generic Windows icon instead of a blank tile.
+
+### Changed
+
+- Ghost Tune's design (same author) is back, pushed toward a game booster: acid lime accent, angled panels, a turbine
+  ring that shows what the engine is doing, frameless window with its own buttons. Built with Tailwind CSS v4.
+- The overview shows the engine's real state (not active, off in Task Manager, starting, armed, boosting) with an
+  "Activate Game Mode" button when it is not registered.
+- User data and settings live in `%LOCALAPPDATA%\ZDGE`; `config.json` is created from `config.default.json`.
+- Server texts (activity feed, PC check, history, cleanup) come in both languages.
+
+### Fixed
+
+- Cleanup no longer touches Prefetch or folders outside its targets, skips links, logs and files newer than 24 hours,
+  and never deletes the target folders themselves.
+- The release build includes every engine module (`cleanup`, `paths`).
+
+### Security
+
+- The engine that runs with administrator rights now runs from Program Files, so a standard user cannot change it.
+- The local API rejects requests whose Host header is not 127.0.0.1/localhost (DNS rebinding), requires the token for
+  the page itself, compares tokens in constant time and limits request size.
+- PresentMon found outside the protected install folder is checked against Intel's signature before every use.
+
 ## [1.0.0] - Unreleased
 
 Initial public release.

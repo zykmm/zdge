@@ -1,4 +1,4 @@
-// Iconos Lucide fijados a una versión concreta (createLucideIcon de lucide-react). GPL-3.0-only.
+// Iconos de Lucide (ISC, (c) Lucide Contributors; texto en licenses/lucide-ISC.txt) copiados aquí para fijar su aspecto.
 // Se definen aquí para que el aspecto no cambie al actualizar dependencias.
 import { createLucideIcon } from "lucide-react";
 
@@ -3584,5 +3584,23 @@ export const ZapIcon = createLucideIcon({
         key: `1v7up4`,
       },
     ],
+  ],
+});
+
+export const ArrowRightIcon = createLucideIcon({
+  name: `arrow-right`,
+  size: 24,
+  node: [
+    [`path`, { d: `M5 12h14`, key: `1ays0h` }],
+    [`path`, { d: `m12 5 7 7-7 7`, key: `xquz4c` }],
+  ],
+});
+
+export const PauseIcon = createLucideIcon({
+  name: `pause`,
+  size: 24,
+  node: [
+    [`rect`, { x: `14`, y: `3`, width: `5`, height: `18`, rx: `1`, key: `kaeet6` }],
+    [`rect`, { x: `5`, y: `3`, width: `5`, height: `18`, rx: `1`, key: `1wsw3u` }],
   ],
 });

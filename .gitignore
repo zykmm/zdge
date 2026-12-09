@@ -22,3 +22,7 @@ runtime/
 *.log
 playwright-report/
 test-results/
+
+# Ajustes de cada PC (se crea desde config.default.json)
+config.json
+setup/target/

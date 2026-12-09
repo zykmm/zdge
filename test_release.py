@@ -1,6 +1,8 @@
 """Release/onboarding regressions. No administrator rights or system changes."""
 import json
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -45,34 +47,149 @@ class Onboarding(unittest.TestCase):
 
 
 class Cleanup(unittest.TestCase):
-    def test_preview_lists_only_regenerable_paths(self):
+    def _run(self, files: dict[str, float], ids=("user_temp",)):
+        """Crea archivos con su antigüedad en horas y limpia una carpeta falsa; devuelve (carpeta, resultado)."""
         import cleanup
-        items = cleanup.find()
-        for it in items:
-            self.assertTrue(it["files"] >= 0)
-            self.assertNotIn("Program Files", it["path"].lower())
-            self.assertNotIn("\\system32", it["path"].lower())
+        d = tempfile.mkdtemp()
+        root = Path(d)
+        now = time.time()
+        for rel, hours in files.items():
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x" * 100)
+            os.utime(f, (now - hours * 3600, now - hours * 3600))
+        with mock.patch.object(cleanup, "LOCATIONS", [("user_temp", "t", "t", lambda: root)]):
+            res = cleanup.apply([{"id": i} for i in ids])
+        return root, res
 
-    def test_apply_reports_bytes_and_skips_live_names(self):
+    def test_only_old_files_are_removed_and_root_survives(self):
+        root, res = self._run({"old.tmp": 48, "new.tmp": 1, "sub/old.bin": 72})
+        self.assertTrue(root.is_dir(), "la carpeta raíz nunca se borra")
+        self.assertFalse((root / "old.tmp").exists())
+        self.assertTrue((root / "new.tmp").exists(), "lo reciente (menos de 24 h) se respeta")
+        self.assertFalse((root / "sub").exists(), "las subcarpetas vacías sí se quitan")
+        self.assertEqual(res["user_temp"]["files"], 2)
+
+    def test_logs_and_live_databases_are_kept(self):
+        root, _ = self._run({"app.log": 99, "x.lock": 99, "db.db-wal": 99})
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["app.log", "db.db-wal", "x.lock"])
+
+    def test_empty_root_is_not_deleted(self):
+        root, _ = self._run({"a.tmp": 48})
+        self.assertTrue(root.is_dir())
+
+    def test_unselected_categories_are_untouched(self):
+        root, res = self._run({"a.tmp": 48}, ids=("minidumps",))
+        self.assertTrue((root / "a.tmp").exists())
+
+    def test_never_lists_prefetch_program_files_or_zdge_data(self):
         import cleanup
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "a.tmp").write_bytes(b"x" * 1000)
-            (root / "zdge.log").write_text("live")
-            items = [{"id": "user_temp", "title": "t", "path": str(root), "bytes": 1000, "files": 1}]
-            saved = cleanup.LOCATIONS
-            cleanup.LOCATIONS = [("user_temp", "t", lambda: root)]
-            try:
-                res = cleanup.apply(items)
-            finally:
-                cleanup.LOCATIONS = saved
-            self.assertGreaterEqual(res["user_temp"]["files"], 1)
-            self.assertTrue((root / "zdge.log").exists())
+        roots = [str(loc() or "").lower() for *_, loc in cleanup.LOCATIONS]
+        self.assertFalse(any("prefetch" in r for r in roots))
+        self.assertFalse(any("program files" in r or "\\system32" in r for r in roots))
+        self.assertTrue(cleanup._forbidden(Path.home()))
+        self.assertTrue(cleanup._forbidden(Path("C:\\")))
 
     def test_service_repair_commands_are_gone(self):
         import audit
         self.assertFalse(hasattr(audit, "set_manual"))
         self.assertFalse(hasattr(audit, "restore_services"))
+
+
+class LocalServer(unittest.TestCase):
+    """La API local: solo 127.0.0.1, con token, y sin entregar el token a otra web (DNS rebinding)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        from http.server import ThreadingHTTPServer
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), ui_server.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def _get(self, path, host=None, headers=None, method="GET"):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        h = {"Host": host or f"127.0.0.1:{self.port}", **(headers or {})}
+        c.request(method, path, body=b"{}" if method == "POST" else None, headers=h)
+        r = c.getresponse()
+        return r.status, r.read()
+
+    def test_index_needs_token(self):
+        if not (ui_server.DIST / "index.html").exists():
+            self.skipTest("ui/dist sin compilar")
+        self.assertEqual(self._get("/")[0], 403)
+        code, body = self._get(f"/?t={ui_server.TOKEN}")
+        self.assertEqual(code, 200)
+        self.assertIn(ui_server.TOKEN.encode(), body)
+
+    def test_foreign_host_is_rejected_even_with_token(self):
+        self.assertEqual(self._get(f"/?t={ui_server.TOKEN}", host=f"evil.example:{self.port}")[0], 403)
+        self.assertEqual(self._get("/invoke/app_version", host=f"evil.example:{self.port}", method="POST",
+                                   headers={"X-ZDGE": ui_server.TOKEN})[0], 403)
+
+    def test_commands_need_token_and_unknown_ones_fail(self):
+        self.assertEqual(self._get("/invoke/app_version", method="POST")[0], 403)
+        ok = self._get("/invoke/app_version", method="POST", headers={"X-ZDGE": ui_server.TOKEN})
+        self.assertEqual(ok[0], 200)
+        self.assertEqual(self._get("/invoke/debloat_list", method="POST", headers={"X-ZDGE": ui_server.TOKEN})[0], 404)
+
+    def test_open_url_only_opens_project_links(self):
+        with mock.patch.object(ui_server.os, "startfile", create=True) as start:
+            ui_server.open_url({"url": "https://evil.example/"})
+            ui_server.open_url({"url": "file:///C:/Windows/System32/calc.exe"})
+            start.assert_not_called()
+            ui_server.open_url({"url": "https://github.com/zykmm/zdge/issues"})
+            start.assert_called_once()
+
+
+class Paths(unittest.TestCase):
+    def test_program_files_install_keeps_data_in_localappdata(self):
+        import paths
+        with mock.patch.dict(os.environ, {"ProgramFiles": "C:\\Program Files", "LOCALAPPDATA": "C:\\U\\Local"}), \
+                mock.patch.object(paths, "APP", Path("C:\\Program Files\\ZDGE")):
+            os.environ.pop("ZDGE_HOME", None)
+            self.assertEqual(paths._home(), Path("C:\\U\\Local\\ZDGE"))
+
+    def test_source_checkout_keeps_data_next_to_code(self):
+        import paths
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ZDGE_HOME", None)
+            with mock.patch.object(paths, "APP", Path("D:\\src\\zdge")):
+                self.assertEqual(paths._home(), Path("D:\\src\\zdge"))
+
+
+class Icons(unittest.TestCase):
+    def test_store_asset_prefers_largest_unplated(self):
+        import appinfo
+        with tempfile.TemporaryDirectory() as d:
+            a = Path(d) / "Assets"
+            a.mkdir()
+            for n in ("AppList.png", "AppList.targetsize-48.png", "AppList.targetsize-256.png",
+                      "AppList.targetsize-256_altform-unplated.png", "AppList.targetsize-256_altform-lightunplated.png"):
+                (a / n).write_bytes(b"")
+            self.assertEqual(appinfo._best_asset(Path(d), "Assets\\AppList.png").name,
+                             "AppList.targetsize-256_altform-unplated.png")
+
+    def test_package_logo_found_from_manifest(self):
+        import appinfo
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            (pkg / "Assets").mkdir()
+            Image.new("RGBA", (64, 64), (0, 200, 0, 255)).save(pkg / "Assets" / "Logo.scale-200.png")
+            (pkg / "bin").mkdir()
+            exe = pkg / "bin" / "app.exe"
+            exe.write_bytes(b"")
+            (pkg / "AppxManifest.xml").write_text('<Package><Applications><Application Executable="bin\\app.exe">'
+                                                  '<uap:VisualElements Square44x44Logo="Assets\\Logo.png"/>'
+                                                  '</Application></Applications></Package>')
+            self.assertEqual(appinfo.package_logo(str(exe)).name, "Logo.scale-200.png")
+            self.assertTrue(appinfo.icon_png(str(exe), generic=False).startswith(b"\x89PNG"))
 
 
 if __name__ == '__main__':

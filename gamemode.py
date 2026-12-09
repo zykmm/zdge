@@ -20,6 +20,7 @@ import culprit
 import games
 import native
 import pacing
+import paths
 from audit import is_third_party
 
 NORMAL, BELOW, ABOVE = psutil.NORMAL_PRIORITY_CLASS, psutil.BELOW_NORMAL_PRIORITY_CLASS, psutil.ABOVE_NORMAL_PRIORITY_CLASS
@@ -42,9 +43,9 @@ HIBERNATE_SAFE = ["WSearch", "DoSvc", "wuauserv", "UsoSvc", "BITS", "WerSvc", "D
 # Opt-in ("aggressive_services": true): sin beneficio medido o cuestan alguna función (Phone Link, impresora...).
 HIBERNATE_AGGRESSIVE = ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "edgeupdatem", "gupdate", "gupdatem", "Spooler"]
 # Solo si consumen: StorSvc gastó un 8 % de un núcleo en una partida y nada en las demás.
-# GhostTuneSensors (los sensores de otro optimizador, Ghost Tune): en reposo no gasta nada, pero al detectar un juego
+# GhostTuneSensors (el servicio de sensores de Ghost Tune, la app anterior del mismo autor): en reposo no gasta nada, pero al detectar un juego
 # lee los sensores con un driver de kernel (PawnIO) y llegó al 68 % de un núcleo; con él instalado, Fortnite pasó de
-# 3,5 a 6,8 ms de CPU por fotograma (de ~250 a ~142 FPS). Pausarlo no rompe nada: Ghost Tune solo deja de ver sensores.
+# 3,5 a 6,8 ms de CPU por fotograma (de ~250 a ~142 FPS). Pausarlo no rompe nada: Ghost Tune solo deja de ver sensores hasta que acaba la partida.
 REACTIVE = ["StorSvc", "CDPSvc", "GhostTuneSensors"]
 REACTIVE_CPU, REACTIVE_HOT_S = 0.03, 20  # >3 % de un núcleo durante 20 s seguidos
 
@@ -407,7 +408,7 @@ class Session:
                     print(f"[+] {name} gastaba CPU durante la partida: hibernado hasta que cierres el juego")
 
     def _start_presentmon(self) -> None:
-        exe = sorted(glob.glob(str(self.data_dir.parent / "tools" / "PresentMon*.exe")))
+        exe = bench.find_presentmon(paths.tool_dirs())
         if not exe:
             return
         self.pm_csv = self.report_dir / time.strftime("frames-%Y%m%d-%H%M%S.csv")

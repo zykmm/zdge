@@ -42,32 +42,53 @@ def _signer(path: Path) -> tuple[str, str]:
     return status, subject
 
 
-def ensure_presentmon(tools: Path) -> Path:
-    """Descarga la última versión de consola de PresentMon (Intel) si no está. Verifica SHA-256 contra la API de
-    GitHub y la firma Authenticode de Intel antes de dejar el .exe en tools/; si algo no cuadra, no lo instala."""
-    have = sorted(tools.glob("PresentMon-*-x64.exe"))
-    if have:
-        return have[-1]
+INTEL_SIGNER = "O=Intel Corporation"
+
+
+def _trusted(path: Path) -> bool:
+    status, subject = _signer(path)
+    return status == "Valid" and INTEL_SIGNER in subject
+
+
+def find_presentmon(dirs: list[Path]) -> list[str]:
+    """PresentMon listo para usar. El de la carpeta del programa (la primera) viene en el instalador y solo lo cambia
+    un administrador; el de cualquier otra carpeta se vuelve a comprobar (firma de Intel) antes de cada uso, porque el
+    motor lo lanza con permisos de administrador."""
+    for i, d in enumerate(dirs):
+        for exe in sorted(d.glob("PresentMon-*-x64.exe"), reverse=True):
+            if i == 0 or _trusted(exe):
+                return [str(exe)]
+    return []
+
+
+def ensure_presentmon(dirs: list[Path] | Path) -> Path:
+    """Devuelve PresentMon; si no está, descarga la última versión de consola (Intel). Verifica el SHA-256 que publica
+    GitHub y la firma Authenticode de Intel antes de dejarlo en la última carpeta; si algo no cuadra, no lo instala."""
+    dirs = [dirs] if isinstance(dirs, Path) else list(dirs)
+    if have := find_presentmon(dirs):
+        return Path(have[0])
+    tools = dirs[-1]
     req = urllib.request.Request(PM_API, headers={"Accept": "application/vnd.github+json", "User-Agent": "zdge"})
     with urllib.request.urlopen(req, timeout=30) as r:
         rel = json.load(r)
     asset = next((a for a in rel["assets"] if re.fullmatch(r"PresentMon-[\d.]+-x64\.exe", a["name"])), None)
     if not asset:
         raise RuntimeError(f"la release {rel.get('tag_name')} no trae PresentMon-x.y.z-x64.exe")
+    digest = asset.get("digest") or ""
+    if not digest.startswith("sha256:"):
+        raise RuntimeError("GitHub no publica el SHA-256 de esta descarga: no se instala")
     with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "zdge"}),
                                 timeout=120) as r:
         data = r.read()
-    digest = asset.get("digest") or ""
-    if digest.startswith("sha256:") and hashlib.sha256(data).hexdigest() != digest[7:]:
+    if hashlib.sha256(data).hexdigest() != digest[7:]:
         raise RuntimeError("el SHA-256 descargado no coincide con el publicado por GitHub")
     staging = tools / ".download"
     staging.mkdir(parents=True, exist_ok=True)
     tmp = staging / asset["name"]
     tmp.write_bytes(data)
-    status, subject = _signer(tmp)
-    if status != "Valid" or "Intel" not in subject:
+    if not _trusted(tmp):
         tmp.unlink()
-        raise RuntimeError(f"firma no válida ({status}, {subject or 'sin firmante'}): descarga descartada")
+        raise RuntimeError("firma de Intel no válida: descarga descartada")
     final = tools / asset["name"]
     tmp.replace(final)
     staging.rmdir()

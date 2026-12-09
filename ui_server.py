@@ -25,7 +25,10 @@ from pathlib import Path
 import psutil
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+sys.path.insert(0, str(ROOT))
+import paths  # noqa: E402
+
+DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
 UI_SETTINGS = DATA / "ui_settings.json"
 VERSION = "1.0.0"
@@ -136,11 +139,11 @@ DETECTION = {"check_ms": 1500, "start_delay_ms": 2500, "rescan_secs": 5, "freeze
 
 
 def _cfg() -> dict:
-    return json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    return json.loads(paths.ensure_config().read_text(encoding="utf-8-sig"))
 
 
 def _save_cfg(cfg: dict) -> None:
-    (ROOT / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    paths.ensure_config().write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def _settings() -> dict:
@@ -298,14 +301,14 @@ def gm_status(_a=None):
             now = matchlog.current(st["game"], _installed_paths().get(st["game"].lower(), ""))
             if now and now["since"] >= st.get("started", 0) - 60:  # del log de ESTA sesión
                 phase = now["state"]
-    return {"running": running, "outdated": _engine_outdated(running, svc), "active": active,
+    installed = autostart.registered() is not None
+    return {"installed": installed, "enabled": installed and autostart.enabled(), "running": running,
+            "outdated": _engine_outdated(running, svc), "active": active,
             "game": st.get("game") if active else None, "phase": phase,
             "game_name": _pretty(st["game"]) if active else None,
-            "profile": "", "processes": st.get("processes", 0) if active else 0,
-            "frozen": st.get("frozen", 0) if active else 0, "ram_freed_mb": 0,
-            "applied": ["services"] if active and st.get("services") else [], "failed": [], "freeze_failed": 0,
-            "explorer_closed": False, "elevated": bool(svc.get("elevated")), "standby_mb": 0,
-            "free_mb": vm.available // 2**20, "standby_cleans": 0}
+            "processes": st.get("processes", 0) if active else 0, "frozen": st.get("frozen", 0) if active else 0,
+            "applied": ["services"] if active and st.get("services") else [],
+            "elevated": bool(svc.get("elevated")), "free_mb": vm.available // 2**20}
 
 
 def gm_state(_a=None):
@@ -314,8 +317,8 @@ def gm_state(_a=None):
     except OSError:
         hybrid = False
     s = _settings()
-    return {"settings": s, "status": gm_status(), "icons": {},
-            "apps": _apps_meta(s.get("games", []) + s.get("freeze_apps", [])), "helper_found": True,
+    return {"settings": s, "status": gm_status(),
+            "apps": _apps_meta(s.get("games", []) + s.get("freeze_apps", [])),
             "autostart": autostart.registered() is not None, "hybrid": hybrid,
             "total_ram_mb": psutil.virtual_memory().total // 2**20}
 
@@ -324,10 +327,6 @@ def gm_apply(a):
     """Guarda los ajustes. Encender/apagar no se hace desde aquí: Game Mode está siempre activo y solo se apaga en
     Administrador de tareas › Aplicaciones de arranque."""
     _apply_settings(a.get("settings") or {})
-    return {"settings": _settings(), "status": gm_status(), "warning": None}
-
-
-def gm_set_enabled(_a=None):
     return {"settings": _settings(), "status": gm_status(), "warning": None}
 
 
@@ -344,34 +343,6 @@ def _flag(name: str):
     (DATA / name).write_text("1", encoding="utf-8")
     time.sleep(1.5)
     return gm_status()
-
-
-def gm_sessions(_a=None):
-    out = []
-    path = DATA / "sessions.jsonl"
-    if not path.exists():
-        return out
-    for line in path.read_text(encoding="utf-8").splitlines()[-30:]:
-        with contextlib.suppress(ValueError, KeyError, TypeError):
-            r = json.loads(line)
-            m = r.get("metrics") or {}
-            started = time.mktime(time.strptime(r["ts"], "%Y-%m-%d %H:%M"))
-            tags = []
-            if m.get("avg_fps"):
-                tags += [f"{m['avg_fps']:.0f} FPS", f"1 % low {m.get('p1_low', 0):.0f}"]
-            if m.get("stutter_per_min") is not None:
-                tags.append(f"{m['stutter_per_min']} tirones/min")
-            neck = (m.get("pacing") or {}).get("bottleneck") or {}
-            if neck.get("cpu_ceiling"):
-                cpu = round(100 - neck["gpu_bound_pct"], 1)
-                tags.append(f"limita la {'CPU' if cpu >= 50 else 'GPU'} ({max(cpu, 100 - cpu):.0f} %)")
-            cap = (m.get("pacing") or {}).get("cap")
-            if cap:
-                tags.append(f"límite estable {cap} FPS")
-            failed = [f"culpable: {c['name']}" for c in m.get("culprits") or []]
-            out.append({"game": r["game"], "profile": "", "started": started, "ended": started + 60 * r["minutes"],
-                        "frozen_processes": 0, "ram_freed": 0, "applied": tags, "failed": failed})
-    return out[::-1]
 
 
 PRETTY = {"fortniteclient": "Fortnite", "valorant": "Valorant", "left4dead2": "Left 4 Dead 2", "javaw": "Minecraft",
@@ -586,19 +557,32 @@ def zdge_timeline(a):
 
 
 # ---------------------------------------------------------------- lo que ZDGE va haciendo, en palabras sencillas
-SERVICE_NAMES = {
-    "wsearch": "Búsqueda de Windows", "dosvc": "Optimización de distribución", "wuauserv": "Windows Update",
-    "usosvc": "Orquestador de actualizaciones", "bits": "Descargas en segundo plano (BITS)",
-    "wersvc": "Informes de errores", "diagtrack": "Telemetría de Microsoft", "mapsbroker": "Mapas sin conexión",
-    "inventorysvc": "Inventario de apps", "sysmain": "SysMain (precarga de apps)",
-    "cdpsvc": "Dispositivos conectados", "pcasvc": "Asistente de compatibilidad", "edgeupdate": "Actualizador de Edge",
-    "edgeupdatem": "Actualizador de Edge", "gupdate": "Actualizador de Google", "gupdatem": "Actualizador de Google",
-    "spooler": "Cola de impresión", "storsvc": "Servicio de almacenamiento",
+SERVICE_NAMES = {  # nombre del servicio -> (español, inglés)
+    "wsearch": ("Búsqueda de Windows", "Windows Search"), "dosvc": ("Optimización de distribución", "Delivery Optimization"),
+    "wuauserv": ("Windows Update", "Windows Update"), "usosvc": ("Orquestador de actualizaciones", "Update Orchestrator"),
+    "bits": ("Descargas en segundo plano (BITS)", "Background downloads (BITS)"),
+    "wersvc": ("Informes de errores", "Error Reporting"), "diagtrack": ("Telemetría de Microsoft", "Microsoft telemetry"),
+    "mapsbroker": ("Mapas sin conexión", "Offline Maps"), "inventorysvc": ("Inventario de apps", "App Inventory"),
+    "sysmain": ("SysMain (precarga de apps)", "SysMain (app prefetch)"),
+    "cdpsvc": ("Dispositivos conectados", "Connected Devices"), "pcasvc": ("Asistente de compatibilidad", "Compatibility Assistant"),
+    "edgeupdate": ("Actualizador de Edge", "Edge updater"), "edgeupdatem": ("Actualizador de Edge", "Edge updater"),
+    "gupdate": ("Actualizador de Google", "Google updater"), "gupdatem": ("Actualizador de Google", "Google updater"),
+    "spooler": ("Cola de impresión", "Print Spooler"), "storsvc": ("Servicio de almacenamiento", "Storage Service"),
 }
 
 
-def _svc(name: str) -> str:
-    return SERVICE_NAMES.get(name.lower(), name)
+def _b(es: str, en: str) -> dict:
+    """Texto en los dos idiomas: la interfaz elige el suyo (español o inglés)."""
+    return {"es": es, "en": en}
+
+
+def _svc(name: str, lang: str = "es") -> str:
+    es, en = SERVICE_NAMES.get(name.lower(), (name, name))
+    return en if lang == "en" else es
+
+
+def _svc_b(name: str) -> dict:
+    return _b(_svc(name), _svc(name, "en"))
 
 
 def _app(name: str) -> str:
@@ -607,30 +591,36 @@ def _app(name: str) -> str:
 
 def _line(e: dict) -> dict | None:
     k, n = e.get("kind"), e.get("name", "")
+    g, ap, sv, sve = _pretty(n), _app(n), _svc(n), _svc(n, "en")
     text = {
-        "start": f"{_pretty(n)} detectado: empieza la optimización",
-        "ram": f"Memoria liberada para el juego: {e.get('mb', 0)} MB",
-        "prio": f"Prioridad alta para {_pretty(n)}",
-        "prio_denied": f"Windows no dejó subir la prioridad de {_pretty(n)}",
-        "anticheat": "Juego con anticheat: no se toca, solo se aparta lo demás",
-        "measure": "Midiendo tus FPS en segundo plano",
-        "app": f"{_app(n)} → núcleos de ahorro",
-        "frozen": f"{_app(n)} en pausa mientras juegas",
-        "resumed": f"{_app(n)} vuelve a funcionar (lo quitaste de la lista)",
-        "voice": f"{_app(n)} → núcleos de ahorro (sin tocar su audio)",
-        "svc_wait": f"Los servicios se pausan en {e.get('seconds', 0)} s, cuando el anticheat ya arrancó",
-        "no_admin": "Sin permisos de administrador: los servicios no se pueden pausar",
-        "svc_hot": f"{_svc(n)} gastaba CPU en plena partida: pausado",
-        "restore": f"Juego cerrado: {e.get('processes', 0)} apps y {e.get('services', 0)} servicios devueltos a la normalidad",
+        "start": _b(f"{g} detectado: empieza la optimización", f"{g} detected: optimization starts"),
+        "ram": _b(f"Memoria liberada para el juego: {e.get('mb', 0)} MB", f"Memory freed for the game: {e.get('mb', 0)} MB"),
+        "prio": _b(f"Prioridad alta para {g}", f"High priority for {g}"),
+        "prio_denied": _b(f"Windows no dejó subir la prioridad de {g}", f"Windows refused to raise {g}'s priority"),
+        "anticheat": _b("Juego con anticheat: no se toca, solo se aparta lo demás",
+                        "Anti-cheat game: left untouched, everything else is moved aside"),
+        "measure": _b("Midiendo tus FPS en segundo plano", "Measuring your FPS in the background"),
+        "app": _b(f"{ap} → núcleos de ahorro", f"{ap} → efficiency cores"),
+        "frozen": _b(f"{ap} en pausa mientras juegas", f"{ap} paused while you play"),
+        "resumed": _b(f"{ap} vuelve a funcionar (lo quitaste de la lista)", f"{ap} resumed (you removed it from the list)"),
+        "voice": _b(f"{ap} → núcleos de ahorro (sin tocar su audio)", f"{ap} → efficiency cores (audio untouched)"),
+        "svc_wait": _b(f"Los servicios se pausan en {e.get('seconds', 0)} s, cuando el anticheat ya arrancó",
+                       f"Services pause in {e.get('seconds', 0)} s, once the anti-cheat is up"),
+        "no_admin": _b("Sin permisos de administrador: los servicios no se pueden pausar",
+                       "No administrator rights: services cannot be paused"),
+        "svc_hot": _b(f"{sv} gastaba CPU en plena partida: pausado", f"{sve} was using CPU mid-match: paused"),
+        "restore": _b(f"Juego cerrado: {e.get('processes', 0)} apps y {e.get('services', 0)} servicios devueltos a la normalidad",
+                      f"Game closed: {e.get('processes', 0)} apps and {e.get('services', 0)} services back to normal"),
     }.get(k)
     if k == "svc":
-        text = {"stopped": f"{_svc(n)}: pausado", "failed": f"{_svc(n)}: Windows no dejó pausarlo",
-                "skipped": f"{_svc(n)}: se deja en marcha ({e.get('why')})",
-                "idle": f"{_svc(n)}: ya estaba parado"}.get(e.get("result"))
+        why = str(e.get("why") or "")
+        text = {"stopped": _b(f"{sv}: pausado", f"{sve}: paused"),
+                "failed": _b(f"{sv}: Windows no dejó pausarlo", f"{sve}: Windows refused to pause it"),
+                "skipped": _b(f"{sv}: se deja en marcha ({why})", f"{sve}: left running ({why})"),
+                "idle": _b(f"{sv}: ya estaba parado", f"{sve}: already stopped")}.get(e.get("result"))
     if not text:
         return None
-    tone = "warn" if k in ("prio_denied", "no_admin") or e.get("result") == "failed" else \
-        "done" if k in ("restore",) else "ok"
+    tone = "warn" if k in ("prio_denied", "no_admin") or e.get("result") == "failed" else         "done" if k in ("restore",) else "ok"
     return {"t": e["t"], "kind": k, "text": text, "tone": tone}
 
 
@@ -662,7 +652,7 @@ def gm_activity(_a=None):
         "apps": sum(e.get("kind") in ("app", "voice") for e in events),
         "frozen": max(0, sum(e.get("kind") == "frozen" for e in events) - sum(e.get("kind") == "resumed" for e in events)),
         "svc_done": len(svc), "svc_total": total, "svc_stopped": sum(e.get("result") == "stopped" for e in svc),
-        "svc_current": _svc(current) if current else None,
+        "svc_current": _svc_b(current) if current else None,
         "svc_wait_until": next((e["t"] + e.get("seconds", 0) for e in events if e.get("kind") == "svc_wait"), None),
         "ram_mb": sum(e.get("mb", 0) for e in events if e.get("kind") == "ram"),
         "items": [x for x in map(_line, events[-150:]) if x][::-1],
@@ -693,9 +683,11 @@ def _scan_step(key: str) -> dict:
                 cpu += p.cpu_percent(None)
         cpu /= psutil.cpu_count()
         names = len({(p.info["name"] or "").lower() for p in procs})
-        return {"title": "Apps en segundo plano", "tone": "info",
-                "text": f"{names} apps abiertas usan ahora un {cpu:.0f} % de la CPU. Al jugar, ZDGE las aparta para que no "
-                        "le quiten potencia al juego."}
+        return {"title": _b("Apps en segundo plano", "Background apps"), "tone": "info",
+                "text": _b(f"{names} apps abiertas usan ahora un {cpu:.0f} % de la CPU. Al jugar, ZDGE las aparta para "
+                           "que no le quiten potencia al juego.",
+                           f"{names} open apps are using {cpu:.0f}% of the CPU right now. While you play, ZDGE moves "
+                           "them aside so they do not take power from the game.")}
     if key == "cores":
         try:
             topo = native.cpu_topology()
@@ -704,11 +696,15 @@ def _scan_step(key: str) -> dict:
             slow = len({c for e, c in topo.values() if e != top})
         except (OSError, ValueError):
             fast, slow = psutil.cpu_count(False), 0
+        title = _b("Núcleos del procesador", "CPU cores")
         if slow:
-            return {"title": "Núcleos del procesador", "tone": "ok",
-                    "text": f"Tu CPU tiene {fast} núcleos rápidos y {slow} de ahorro. ZDGE deja los rápidos solo para el juego."}
-        return {"title": "Núcleos del procesador", "tone": "info",
-                "text": "Tu CPU no tiene núcleos de ahorro: ZDGE baja la prioridad del resto de apps en su lugar."}
+            return {"title": title, "tone": "ok",
+                    "text": _b(f"Tu CPU tiene {fast} núcleos rápidos y {slow} de ahorro. ZDGE deja los rápidos solo "
+                               "para el juego.", f"Your CPU has {fast} performance cores and {slow} efficiency cores. "
+                               "ZDGE keeps the fast ones for the game.")}
+        return {"title": title, "tone": "info",
+                "text": _b("Tu CPU no tiene núcleos de ahorro: ZDGE baja la prioridad del resto de apps en su lugar.",
+                           "Your CPU has no efficiency cores: ZDGE lowers the priority of other apps instead.")}
     if key == "services":
         names = list(cfg.get("hibernate_services") or [])
         if cfg.get("aggressive_services"):
@@ -717,41 +713,67 @@ def _scan_step(key: str) -> dict:
         for n in names:
             with contextlib.suppress(psutil.Error, OSError):
                 if psutil.win_service_get(n).status() == "running":
-                    running.append(_svc(n))
+                    running.append(n)
+        title = _b("Servicios de Windows", "Windows services")
         if not names:
-            return {"title": "Servicios de Windows", "tone": "warn",
-                    "text": "La pausa de servicios está apagada. Actívala en Game Mode para quitar carga mientras juegas."}
-        return {"title": "Servicios de Windows", "tone": "ok" if running else "info",
-                "text": (f"{len(running)} servicios activos ({', '.join(running[:3])}{'…' if len(running) > 3 else ''}) "
-                         "se pausarán mientras juegas.") if running else "Ninguno de los servicios que molestan está activo ahora."}
+            return {"title": title, "tone": "warn",
+                    "text": _b("La pausa de servicios está apagada. Actívala en Game Mode para quitar carga mientras juegas.",
+                               "Service pausing is off. Turn it on in Game Mode to cut background load while you play.")}
+        if not running:
+            return {"title": title, "tone": "info",
+                    "text": _b("Ninguno de los servicios que molestan está activo ahora.",
+                               "None of the services that get in the way is running right now.")}
+        more = "…" if len(running) > 3 else ""
+        return {"title": title, "tone": "ok",
+                "text": _b(f"{len(running)} servicios activos ({', '.join(_svc(n) for n in running[:3])}{more}) se "
+                           "pausarán mientras juegas.",
+                           f"{len(running)} running services ({', '.join(_svc(n, 'en') for n in running[:3])}{more}) "
+                           "will be paused while you play.")}
     if key == "ram":
         vm = psutil.virtual_memory()
         free, total = vm.available / 2**30, vm.total / 2**30
-        return {"title": "Memoria RAM", "tone": "ok" if free >= 4 else "warn",
-                "text": f"{free:.1f} GB libres de {total:.1f} GB.".replace(".", ",", 2).replace("GB,", "GB.")
-                        + ("" if free >= 4 else " Va justa: cierra lo que no uses antes de jugar.")}
+        low = free < 4
+        es = f"{free:.1f} GB libres de {total:.1f} GB.".replace(".", ",", 2).replace("GB,", "GB.")
+        return {"title": _b("Memoria RAM", "Memory"), "tone": "warn" if low else "ok",
+                "text": _b(es + (" Va justa: cierra lo que no uses antes de jugar." if low else ""),
+                           f"{free:.1f} GB free of {total:.1f} GB." + (" Tight: close what you do not need before playing."
+                                                                       if low else ""))}
     if key == "clean":
         import cleanup
         items = cleanup.find()
+        title = _b("Limpieza", "Cleanup")
         if not items:
-            return {"title": "Limpieza", "tone": "ok", "text": "No hay temporales ni volcados que limpiar ahora."}
-        total = sum(i["bytes"] for i in items)
-        return {"title": "Limpieza", "tone": "info",
-                "text": f"{cleanup.fmt_size(total)} de temporales y volcados. python zdge.py clean --apply los borra."}
+            return {"title": title, "tone": "ok", "text": _b("No hay temporales ni volcados que limpiar ahora.",
+                                                             "No temporary files or dumps to clean right now.")}
+        total = cleanup.fmt_size(sum(i["bytes"] for i in items))
+        return {"title": title, "tone": "info", "action": "clean",
+                "text": _b(f"{total} de temporales y volcados que Windows regenera. Revísalos en Limpieza.",
+                           f"{total} of temporary files and dumps Windows recreates. Review them in Cleanup.")}
     if key == "games":
         s = [x for x in zdge_stats() if x["minutes"] >= 5]
+        title = _b("Tus partidas", "Your sessions")
         if not s:
-            return {"title": "Tus partidas", "tone": "info", "text": "Aún no hay partidas medidas. Juega con Game Mode activado."}
+            return {"title": title, "tone": "info", "text": _b("Aún no hay partidas medidas. Juega con Game Mode activado.",
+                                                               "No measured sessions yet. Play with Game Mode on.")}
         last = s[-1]
-        return {"title": "Tus partidas", "tone": "ok",
-                "text": f"{len(s)} partidas medidas. La última, {last['game']}: {last['avg']} FPS de media y "
-                        f"{last['p1']} en los peores momentos."}
+        return {"title": title, "tone": "ok",
+                "text": _b(f"{len(s)} partidas medidas. La última, {last['game']}: {last['avg']} FPS de media y "
+                           f"{last['p1']} en los peores momentos.",
+                           f"{len(s)} measured sessions. The last one, {last['game']}: {last['avg']} FPS on average "
+                           f"and {last['p1']} in the worst moments.")}
     if key == "service":
+        title = _b("Game Mode", "Game Mode")
         if _service_running():
-            return {"title": "Game Mode", "tone": "ok", "text": "Está activo y vigilando tus juegos."}
-        return {"title": "Game Mode", "tone": "warn",
-                "text": "Está apagado: actívalo en Inicio para que ZDGE optimice cada juego al abrirlo."}
-    return {"title": key, "tone": "info", "text": ""}
+            return {"title": title, "tone": "ok", "text": _b("Está activo y vigilando tus juegos.",
+                                                             "It is running and watching for your games.")}
+        if autostart.registered() is None:
+            return {"title": title, "tone": "warn", "action": "install",
+                    "text": _b("Aún no está activado en este PC. Actívalo en Inicio (un aviso de Windows).",
+                               "Not activated on this PC yet. Activate it from Overview (one Windows prompt).")}
+        return {"title": title, "tone": "warn",
+                "text": _b("Está apagado en el Administrador de tareas › Aplicaciones de arranque.",
+                           "It is turned off in Task Manager › Startup apps.")}
+    return {"title": _b(key, key), "tone": "info", "text": _b("", "")}
 
 
 def _scan_run() -> None:
@@ -761,7 +783,8 @@ def _scan_run() -> None:
         try:
             res = _scan_step(key)
         except Exception as e:  # una comprobación rota no tumba el resto
-            res = {"title": key, "tone": "info", "text": f"No se pudo comprobar ({e})."}
+            res = {"title": _b(key, key), "tone": "info",
+                   "text": _b(f"No se pudo comprobar ({e}).", f"Could not check ({e}).")}
         time.sleep(max(0.0, 0.5 - (time.time() - t0)))  # que cada paso se vea, sin alargar los que ya tardan
         SCAN["steps"].append({"key": key, **res})
     SCAN.update(running=False, done=True, current=None)
@@ -805,21 +828,28 @@ def _window_pids() -> set[int]:
     return pids
 
 
-ICON_PATHS: dict[str, str] = {}  # id del icono -> .exe (solo rutas que la propia interfaz ha listado)
+ICON_PATHS: dict[str, list[str]] = {}  # id del icono -> fuentes (solo rutas que la propia interfaz ha listado)
+PRETTY_EXACT = {"osu!": "osu!", "javaw": "Minecraft", "robloxplayerbeta": "Roblox", "r5apex": "Apex Legends",
+                "r5apex_dx12": "Apex Legends", "tslgame": "PUBG: Battlegrounds", "cs2": "Counter-Strike 2",
+                "gta5": "Grand Theft Auto V", "gta5_enhanced": "Grand Theft Auto V", "rdr2": "Red Dead Redemption 2",
+                "league of legends": "League of Legends", "fortniteclient-win64-shipping": "Fortnite",
+                "valorant-win64-shipping": "Valorant"}
 
 
-def _app_meta(name: str, path: str = "", icon_src: str = "") -> dict:
+def _app_meta(name: str, path: str = "", icon_src: str = "", icon_alt: str = "") -> dict:
     """Nombre e icono originales de una app, para enseñarla como en Windows: 'Brave Browser' con su león.
-    icon_src: un icono mejor que el del .exe (Riot guarda el de 256 px aparte; el del .exe es de 32)."""
+    icon_src: un icono mejor que el del .exe (Riot guarda el de 256 px aparte; el del .exe es de 32).
+    icon_alt: el de la tienda, solo si el .exe no trae (Steam, GOG)."""
     base = name.rsplit(".", 1)[0]
-    known = PRETTY.get(base.replace("-Win64-Shipping", "").replace("_", " ").lower().replace(" ", ""))
+    known = PRETTY_EXACT.get(base.lower()) or PRETTY.get(
+        base.replace("-Win64-Shipping", "").replace("_", " ").lower().replace(" ", ""))
     title = known or (appinfo.title(path, name) if path else appinfo.pretty_stem(base))
-    icon_src = icon_src or _installed_icons().get(name.lower(), "")
+    inst = _installed_icons().get(name.lower(), ("", ""))
+    sources = [icon_src or inst[0], path, icon_alt or inst[1]]
     icon = None
-    if path or icon_src:
-        src = icon_src or path
-        iid = hashlib.sha1(src.lower().encode()).hexdigest()[:16]
-        ICON_PATHS[iid] = src
+    if any(sources):
+        iid = hashlib.sha1("|".join(sources).lower().encode()).hexdigest()[:16]
+        ICON_PATHS[iid] = sources
         icon = f"/icon/{iid}.png?t={TOKEN}"
     return {"title": title, "icon": icon}
 
@@ -877,8 +907,8 @@ def _installed() -> list[dict]:
     return _INSTALLED[1]
 
 
-def _installed_icons() -> dict[str, str]:
-    return {g["exe"].lower(): g["icon"] for g in _INSTALLED[1] if g.get("icon")}  # sin forzar la búsqueda
+def _installed_icons() -> dict[str, tuple[str, str]]:
+    return {g["exe"].lower(): (g.get("icon", ""), g.get("icon_alt", "")) for g in _INSTALLED[1]}  # sin forzar la búsqueda
 
 
 def _installed_paths() -> dict[str, str]:
@@ -889,9 +919,9 @@ def games_installed(_a=None):
     """Para "Añadir juego": tus juegos instalados con su nombre e icono originales, sin tener que abrirlos."""
     out = []
     for g in _installed():
-        meta = _app_meta(g["exe"], g["path"], g.get("icon", ""))
+        meta = _app_meta(g["exe"], g["path"], g.get("icon", ""), g.get("icon_alt", ""))
         out.append({"name": g["exe"], "path": g["path"], "store": g["store"],
-                    "title": g["title"] if g["store"] != "Windows" and g["title"] else meta["title"],
+                    "title": g["title"] if g["store"] not in ("Windows", "Riot Games") and g["title"] else meta["title"],
                     "icon": meta["icon"]})
     return out
 
@@ -946,38 +976,41 @@ def gm_list_processes(_a=None):
 
 def cleanup_preview(_a=None):
     import cleanup
-    return {"items": cleanup.find()}
+    return {"items": cleanup.find(), "min_age_hours": cleanup.MIN_AGE_HOURS}
 
 
-def cleanup_apply(_a=None):
+def cleanup_apply(a=None):
+    """Borra solo las categorías elegidas en la interfaz (todas si no se elige ninguna)."""
     import cleanup
-    items = cleanup.find()
+    wanted = set((a or {}).get("ids") or [])
+    items = [i for i in cleanup.find() if not wanted or i["id"] in wanted]
     if not items:
-        return {"items": [], "files": 0, "bytes": 0}
+        return {"files": 0, "bytes": 0, "errors": 0}
     res = cleanup.apply(items)
-    return {"items": [], "files": sum(v["files"] for v in res.values()),
-            "bytes": sum(v["bytes"] for v in res.values()),
+    return {"files": sum(v["files"] for v in res.values()), "bytes": sum(v["bytes"] for v in res.values()),
             "errors": sum(v["errors"] for v in res.values())}
 
 
 def history_list(_a=None):
-    """Solo lo que ZDGE hizo en sesiones de juego (y ya restauró). No hay 'arreglos' permanentes que deshacer."""
+    """Lo que ZDGE hizo en las últimas sesiones de juego, en palabras: cada cambio y su restauración al cerrar el juego.
+    No hay 'arreglos' permanentes que deshacer: todo se deshace solo."""
     out = []
     path = DATA / "activity.jsonl"
     if path.exists():
-        import json as _json
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]:
-            with contextlib.suppress(ValueError, KeyError):
-                e = _json.loads(line)
-                if e.get("kind") in ("restore", "frozen", "resumed", "app", "voice"):
-                    out.append({"id": str(e.get("t")), "kind": e.get("kind"), "title": e.get("name") or e.get("kind"),
-                                "at": e.get("t"), "undone": e.get("kind") == "restore"})
-    return out
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]:
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                if (x := _line(json.loads(line))) and x["kind"] != "measure":
+                    out.append(x)
+    return out[::-1][:150]
+
+
+OPEN_HOSTS = ("https://github.com/zykmm/zdge",)
 
 
 def open_url(a):
+    """Solo abre enlaces del propio proyecto: nadie puede usar la interfaz para lanzar otras URL."""
     url = str(a.get("url", ""))
-    if url.startswith(("https://", "http://")):
+    if url.startswith(OPEN_HOSTS):
         os.startfile(url)
 
 
@@ -985,16 +1018,13 @@ COMMANDS = {
     "system_stats": system_stats,
     "app_version": lambda a: VERSION,
     "open_url": open_url,
-    "set_language": lambda a: None,
     "gm_get_state": gm_state,
     "gm_get_status": gm_status,
     "gm_apply": gm_apply,
-    "gm_set_enabled": gm_set_enabled,
     "gm_install": gm_install,
     "gm_open_taskmgr": gm_open_taskmgr,
     "gm_stop_now": lambda a: _flag("stop.flag"),
     "gm_unfreeze_now": lambda a: _flag("unfreeze.flag"),
-    "gm_sessions": gm_sessions,
     "zdge_stats": zdge_stats,
     "zdge_timeline": zdge_timeline,
     "gm_activity": gm_activity,
@@ -1007,33 +1037,30 @@ COMMANDS = {
     "history_list": history_list,
     "cleanup_preview": cleanup_preview,
     "cleanup_apply": cleanup_apply,
-    "update_supported": lambda a: False,
-    "update_check": lambda a: {"kind": "none"},
 }
 
 
-def _default(cmd: str):
-    """Comandos de pantallas que ZDGE no tiene: una respuesta vacía con la forma esperada, para que nada se rompa."""
-    if cmd in ("network_list", "cpu_list", "gpu_list", "opts_list", "sec_list"):
-        return {"tweaks": [], "recommended": [], "vendor": None, "brand": None}
-    if cmd.endswith(("_list", "_backups", "_sessions", "_installs", "_profiles", "_users", "_leftovers",
-                     "_largest", "_children", "_drives", "_caches")) or cmd in ("tweaks_status", "games_detect",
-                                                                                "exe_icons", "bench_list"):
-        return []
-    if cmd.endswith(("_exists", "_is_running", "_has_backup")):
-        return False
-    return None
-
-
-UNKNOWN: set[str] = set()
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # silencioso: nada de consola
         pass
 
+    def _local_host(self) -> bool:
+        """Contra DNS rebinding: una web maliciosa que apunte su dominio a 127.0.0.1 manda su propio Host."""
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_address[1]
+        return any(host == f"{h}:{port}" for h in LOCAL_HOSTS)
+
+    def _token(self) -> str:
+        if t := self.headers.get("X-ZDGE"):
+            return t
+        q = self.path.partition("?")[2]
+        return next((v for k, _, v in (p.partition("=") for p in q.split("&")) if k == "t"), "")
+
     def _ok(self) -> bool:
-        if self.headers.get("X-ZDGE") == TOKEN or f"t={TOKEN}" in self.path:
+        if self._local_host() and secrets.compare_digest(self._token(), TOKEN):
             return True
         self.send_error(403)
         return False
@@ -1055,15 +1082,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith("/invoke/"):
             return self.send_error(404)
         cmd = self.path[len("/invoke/"):]
-        args = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        size = int(self.headers.get("Content-Length") or 0)
+        if size > 1 << 20:
+            return self.send_error(413)
+        try:
+            args = json.loads(self.rfile.read(size) or b"{}")
+        except ValueError:
+            return self.send_error(400)
         fn = COMMANDS.get(cmd)
-        if fn is None:
-            if cmd not in UNKNOWN:
-                UNKNOWN.add(cmd)
-                with contextlib.suppress(OSError):
-                    with open(DATA / "ui_unknown.log", "a", encoding="utf-8") as f:
-                        f.write(cmd + "\n")
-            return self._json(200, {"result": _default(cmd)})
+        if fn is None or not isinstance(args, dict):
+            return self._json(404, {"error": f"unknown command: {cmd}"})
         try:
             self._json(200, {"result": fn(args)})
         except Exception as e:  # el error llega a la interfaz como texto, igual que con Tauri
@@ -1074,8 +1102,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/icon/"):
             if not self._ok():
                 return
-            exe = ICON_PATHS.get(path[len("/icon/"):].removesuffix(".png"))
-            png = appinfo.icon_png(exe, DATA / "icons") if exe else None
+            sources = ICON_PATHS.get(path[len("/icon/"):].removesuffix(".png"))
+            png = appinfo.best_icon(sources, DATA / "icons") if sources else None
             if not png:
                 return self.send_error(404)
             self.send_response(200)
@@ -1107,9 +1135,13 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 EVENTS.remove(q)
             return
+        if not self._local_host():
+            return self.send_error(403)
         f = (DIST / path.lstrip("/")).resolve()
         if path == "/" or not f.is_file() or DIST.resolve() not in f.parents:
             f = DIST / "index.html"
+            if not self._ok():  # la página lleva el token dentro: solo se entrega a quien ya lo tiene
+                return
         body = f.read_bytes()
         if f.name == "index.html":
             body = body.replace(b"<head>", f"<head><script>window.__ZDGE_TOKEN='{TOKEN}'</script>".encode(), 1)

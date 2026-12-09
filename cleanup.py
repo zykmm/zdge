@@ -1,104 +1,130 @@
-"""Limpieza de archivos que Windows puede recrear: temporales, volcados, caché de miniaturas.
+"""Limpieza de archivos que Windows y las apps recrean solos: temporales, volcados de error, caché de miniaturas.
 
-Solo rutas que el sistema regenera. No toca juegos, controladores, el registro de servicios ni nada
-que ZDGE haya cambiado en una partida: eso se restaura solo al cerrar el juego.
+Reglas que no se saltan:
+  · Solo carpetas de esta lista, todas regenerables. Nada de Program Files, System32, juegos, Prefetch (acelera el
+    arranque de tus apps: borrarlo las hace más lentas la próxima vez) ni los datos de ZDGE.
+  · Solo archivos con más de MIN_AGE_HOURS horas: nada que una app esté usando o que acabes de descargar.
+  · Nunca se borra la carpeta raíz (Temp, Minidump...), solo su contenido; las subcarpetas solo si quedan vacías.
+  · No se siguen enlaces ni uniones de directorio: no se puede salir de la carpeta elegida.
 """
 from __future__ import annotations
 
+import contextlib
 import os
-import shutil
+import stat
+import time
 from pathlib import Path
 
-# (id, etiqueta, carpeta o patrón). Nada bajo Program Files ni Windows\System32.
+import paths
+
+MIN_AGE_HOURS = 24
+
+
+def _env_dir(var: str, *rest: str) -> Path | None:
+    base = os.environ.get(var)
+    if not base or not os.path.isabs(base):
+        return None
+    return Path(base, *rest)
+
+
+# (id, español, inglés, carpeta)
 LOCATIONS = [
-    ("user_temp", "Temporales de tu usuario", lambda: Path(os.environ.get("TEMP") or Path.home() / "AppData/Local/Temp")),
-    ("windows_temp", "Temporales de Windows", lambda: Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Temp"),
-    ("minidumps", "Volcados de error (minidump)", lambda: Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Minidump"),
-    ("crashdumps", "Volcados de aplicaciones", lambda: Path(os.environ.get("LOCALAPPDATA", "")) / "CrashDumps"),
-    ("thumbnails", "Caché de miniaturas", lambda: Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Explorer"),
-    ("prefetch_report", "Informes de Prefetch", lambda: Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Prefetch"),
-    ("werr", "Informes de errores de Windows", lambda: Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/WER"),
+    ("user_temp", "Temporales de tu usuario", "Your temporary files", lambda: _env_dir("TEMP")),
+    ("windows_temp", "Temporales de Windows", "Windows temporary files", lambda: _env_dir("SystemRoot", "Temp")),
+    ("minidumps", "Volcados de error del sistema", "System crash dumps", lambda: _env_dir("SystemRoot", "Minidump")),
+    ("crashdumps", "Volcados de apps", "App crash dumps", lambda: _env_dir("LOCALAPPDATA", "CrashDumps")),
+    ("thumbnails", "Caché de miniaturas", "Thumbnail cache", lambda: _env_dir("LOCALAPPDATA", "Microsoft", "Windows",
+                                                                           "Explorer")),
+    ("wer", "Informes de errores de Windows", "Windows error reports", lambda: _env_dir("LOCALAPPDATA", "Microsoft",
+                                                                                     "Windows", "WER")),
 ]
+THUMB_PREFIXES = ("thumbcache_", "iconcache_")  # en Explorer solo las cachés, no el resto de su estado
+SKIP_DIRS = {"node_modules", ".git"}
+SKIP_SUFFIX = {".log", ".lock", ".db-wal", ".db-shm"}  # registros y bases vivas de otras apps: se dejan
 
-SKIP_NAMES = {"zdge.log", "zdge", "session_state.json", "status.json", "service.json"}
-SKIP_SUFFIX = {".log", ".json", ".db", ".lock"}  # datos vivíos de ZDGE u otros: solo basura suelta
+
+def _forbidden(root: Path) -> bool:
+    """Carpetas que nunca se limpian aunque una variable de entorno apunte a ellas."""
+    r = str(root.resolve()).lower().rstrip("\\")
+    bad = [paths.APP, paths.HOME, Path.home()]
+    for v in ("ProgramFiles", "ProgramFiles(x86)", "SystemRoot", "SystemDrive"):
+        if os.environ.get(v):
+            bad.append(Path(os.environ[v] + ("\\" if v == "SystemDrive" else "")))
+    if len(r) <= 3:  # C:\ entero
+        return True
+    return any(r == str(b.resolve()).lower().rstrip("\\") for b in bad)
 
 
-def _size_of(root: Path, max_age_s: float | None) -> tuple[int, int]:
-    """(bytes, archivos) de lo que se puede borrar. Omite lo que está en uso y lo más reciente si hay edad mínima."""
-    import time
+def _is_link(p: Path) -> bool:
+    try:
+        st = p.lstat()
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
-    total = files = 0
-    if not root.is_dir():
-        return 0, 0
+
+def _candidates(key: str, root: Path, min_age_s: float):
+    """(ruta, tamaño) de cada archivo borrable bajo root, sin seguir enlaces."""
     now = time.time()
-    for dirpath, dirnames, filenames in os.walk(root):
-        # no bajar a perfiles de otros usuarios ni a node_modules de nadie
-        dirnames[:] = [d for d in dirnames if d.lower() not in {"node_modules", ".git", "packages"}]
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS and not _is_link(Path(dirpath, d))]
         for name in filenames:
-            if name.lower() in SKIP_NAMES:
+            low = name.lower()
+            if key == "thumbnails" and not low.startswith(THUMB_PREFIXES):
                 continue
-            p = Path(dirpath) / name
+            if any(low.endswith(s) for s in SKIP_SUFFIX):
+                continue
+            p = Path(dirpath, name)
             try:
-                st = p.stat()
+                st = p.lstat()
             except OSError:
                 continue
-            if max_age_s is not None and now - st.st_mtime < max_age_s:
+            if stat.S_ISLNK(st.st_mode) or now - st.st_mtime < min_age_s:
                 continue
-            total += st.st_size
-            files += 1
-    return total, files
+            yield p, st.st_size
 
 
-def find(min_age_hours: float = 0) -> list[dict]:
-    """Qué se puede limpiar ahora. min_age_hours evita borrar algo que acabas de descargar."""
-    max_age_s = min_age_hours * 3600 if min_age_hours else None
-    out = []
-    for key, label, loc in LOCATIONS:
+def _roots():
+    for key, es, en, loc in LOCATIONS:
         root = loc()
-        if not str(root) or str(root) == ".":
-            continue
-        size, n = _size_of(root, max_age_s)
+        if root and root.is_dir() and not _is_link(root) and not _forbidden(root):
+            yield key, es, en, root
+
+
+def find(min_age_hours: float = MIN_AGE_HOURS) -> list[dict]:
+    """Qué se puede limpiar ahora, por categoría."""
+    out = []
+    for key, es, en, root in _roots():
+        size = n = 0
+        for _p, sz in _candidates(key, root, min_age_hours * 3600):
+            size += sz
+            n += 1
         if n:
-            out.append({"id": key, "title": label, "path": str(root), "bytes": size, "files": n})
+            out.append({"id": key, "title": {"es": es, "en": en}, "path": str(root), "bytes": size, "files": n})
     return out
 
 
-def apply(items: list[dict], min_age_hours: float = 0) -> dict:
-    """Borra lo listado. Devuelve {id: (bytes, archivos, errores)}. No usa la papelera: son temporales."""
-    max_age_s = min_age_hours * 3600 if min_age_hours else None
-    import time
-
-    now = time.time()
-    out: dict[str, dict] = {}
-    by_id = {k: loc for k, _lab, loc in LOCATIONS}
-    for it in items:
-        loc = by_id.get(it["id"])
-        if not loc:
-            out[it["id"]] = {"bytes": 0, "files": 0, "errors": 1}
+def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS) -> dict:
+    """Borra las categorías indicadas. Devuelve {id: {bytes, files, errors}}. Sin papelera: son temporales."""
+    wanted = {i["id"] for i in items}
+    out: dict[str, dict] = {i: {"bytes": 0, "files": 0, "errors": 0} for i in wanted}
+    for key, _es, _en, root in _roots():
+        if key not in wanted:
             continue
-        root = loc()
-        freed = n = 0
-        errors = 0
-        if root.is_dir():
-            for dirpath, dirnames, filenames in os.walk(root, topdown=False):
-                dirnames[:] = [d for d in dirnames if d.lower() not in {"node_modules", ".git", "packages"}]
-                for name in filenames:
-                    if name.lower() in SKIP_NAMES:
-                        continue
-                    p = Path(dirpath) / name
-                    try:
-                        st = p.stat()
-                        if max_age_s is not None and now - st.st_mtime < max_age_s:
-                            continue
-                        p.unlink()
-                        freed += st.st_size
-                        n += 1
-                    except OSError:
-                        errors += 1
-                with __import__("contextlib").suppress(OSError):
-                    Path(dirpath).rmdir()
-        out[it["id"]] = {"bytes": freed, "files": n, "errors": errors}
+        r = out[key]
+        for p, sz in list(_candidates(key, root, min_age_hours * 3600)):
+            try:
+                p.unlink()
+                r["bytes"] += sz
+                r["files"] += 1
+            except OSError:
+                r["errors"] += 1
+        # subcarpetas que hayan quedado vacías, de dentro afuera; la raíz nunca
+        for dirpath, _d, _f in sorted(os.walk(root, followlinks=False), key=lambda w: -len(w[0])):
+            d = Path(dirpath)
+            if d != root and not _is_link(d):
+                with contextlib.suppress(OSError):
+                    d.rmdir()
     return out
 
 

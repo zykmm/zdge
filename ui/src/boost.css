@@ -1,0 +1,504 @@
+/* Capa "boost": el lenguaje de Ghost Tune con la tensión del instalador. Monocromo + un solo acento lima,
+   cortes en ángulo, bordes de luz y movimiento que significa algo (el motor trabaja, algo cambia de sitio).
+   Espaciado en pasos de 4 px: 4 8 12 16 24 32 48 64. Todo el movimiento se apaga con "reducir movimiento".
+   GPL-3.0-only. */
+
+:root {
+  --volt: #d4ff3d;
+  --heat: #ff4d2e;
+  --cut: 18px;
+  --page-x: 48px;
+  --page-top: 44px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --edge-light: linear-gradient(135deg, rgb(212 255 61 / 0.5), rgb(255 255 255 / 0.12) 28%, rgb(255 255 255 / 0.05) 62%, rgb(255 255 255 / 0.14));
+}
+
+::selection {
+  background: var(--volt);
+  color: #000;
+}
+
+/* ---- fondo: la imagen difuminada de Ghost Tune y una luz lima arriba a la izquierda ---- */
+.app-bg {
+  background:
+    radial-gradient(900px 520px at 8% -10%, rgb(212 255 61 / 0.06) 0%, transparent 60%),
+    linear-gradient(180deg, rgb(0 0 0 / 0.5), rgb(0 0 0 / 0.86)),
+    url(/assets/backdrop.webp) center / cover no-repeat,
+    #000;
+}
+
+/* ---- tipografía ---- */
+.display-x {
+  font-variation-settings: "wdth" 125;
+  font-weight: 900;
+  letter-spacing: -0.025em;
+  word-spacing: 0.06em;
+  line-height: 0.95;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+.slant {
+  display: inline-block;
+  transform: skewX(-8deg);
+  transform-origin: 0 100%;
+}
+/* rótulo de dato (nunca encima de un título): pequeño, en mayúsculas, con aire entre letras */
+.label {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  color: var(--ash);
+}
+.lead {
+  max-width: 62ch;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--ash);
+  text-wrap: pretty;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- página: un solo ritmo para todas ---- */
+.page {
+  padding: var(--page-top) var(--page-x) 64px;
+}
+.page-head h1 {
+  font-size: 3rem;
+}
+.page-head .lead {
+  margin-top: 16px;
+}
+.section-title {
+  font-variation-settings: "wdth" 112;
+  font-size: 1.375rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+/* ---- cortes en ángulo y borde de luz (el lenguaje del instalador) ---- */
+.cut {
+  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
+}
+.cut-sm {
+  --cut: 10px;
+}
+.panel {
+  position: relative;
+  background:
+    radial-gradient(520px 320px at 0% 0%, rgb(212 255 61 / 0.05), transparent 60%),
+    linear-gradient(160deg, rgb(22 22 22 / 0.86), rgb(6 6 6 / 0.92));
+  -webkit-backdrop-filter: blur(22px) saturate(0);
+  backdrop-filter: blur(22px) saturate(0);
+}
+.panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  padding: 1px;
+  pointer-events: none;
+  clip-path: inherit;
+  background: var(--edge-light);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.panel > * {
+  position: relative;
+  z-index: 1;
+}
+.panel-live::before {
+  background: linear-gradient(135deg, rgb(212 255 61 / 0.9), rgb(212 255 61 / 0.25) 35%, rgb(255 255 255 / 0.06) 70%, rgb(212 255 61 / 0.45));
+}
+
+/* ---- botón principal: lima, inclinado, con barrido de luz al pasar ---- */
+.btn-boost {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: #000;
+  background: linear-gradient(180deg, #e6ff7a 0%, var(--volt) 45%, #b5ea12 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.7),
+    inset 0 -3px 0 rgb(0 0 0 / 0.22);
+  filter: drop-shadow(0 10px 18px rgb(140 190 0 / 0.28));
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  transition: transform 0.18s var(--ease-snap), filter 0.25s var(--ease-out);
+}
+.btn-boost::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 0.75) 50%, transparent 65%);
+  transform: translateX(-120%);
+}
+.btn-boost > svg {
+  transition: transform 0.3s var(--ease-out);
+}
+@media (hover: hover) {
+  .btn-boost:hover {
+    transform: translateY(-1px);
+    filter: drop-shadow(0 14px 22px rgb(140 190 0 / 0.36));
+  }
+  .btn-boost:hover::after {
+    transform: translateX(120%);
+    transition: transform 0.7s var(--ease-out);
+  }
+  .btn-boost:hover > svg {
+    transform: translateX(2px);
+  }
+}
+.btn-boost:active {
+  transform: translateY(1px) scale(0.98);
+  transition-duration: 0.08s;
+}
+.btn-boost:disabled {
+  filter: grayscale(1) brightness(0.6);
+  cursor: not-allowed;
+}
+.btn:active {
+  transform: scale(0.97);
+}
+
+/* ---- chip de estado inclinado ---- */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 14px;
+  font-size: 0.6875rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  text-transform: uppercase;
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+}
+.tag-volt {
+  background: var(--volt);
+  color: #000;
+}
+.tag-dim {
+  background: rgb(255 255 255 / 0.08);
+  color: var(--ash);
+}
+.tag-heat {
+  background: rgb(255 77 46 / 0.16);
+  color: #ffa08a;
+}
+
+/* ---- rotor (el mismo del instalador): gira según lo que hace el motor ---- */
+.rotor {
+  --spin: 14s;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.rotor > svg.rings {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.rotor .r-spin,
+.rotor .r-rev,
+.rotor .r-fast {
+  transform-origin: 50% 50%;
+  transform-box: view-box;
+}
+.rotor .r-spin { animation: spin var(--spin) linear infinite; }
+.rotor .r-rev { animation: spin calc(var(--spin) * 1.8) linear infinite reverse; }
+.rotor .r-fast { animation: spin calc(var(--spin) / 3) linear infinite; }
+.rotor .core {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 46%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 30%, #262626, #050505 70%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 0 0 1px rgb(255 255 255 / 0.07),
+    0 24px 40px -12px #000;
+}
+.rotor[data-mode="active"] { --spin: 1.8s; }
+.rotor[data-mode="ready"] { --spin: 9s; }
+.rotor[data-mode="off"] .accent { stroke: rgb(255 255 255 / 0.18); }
+.rotor[data-mode="off"] .accent-dot { fill: rgb(255 255 255 / 0.3); }
+.rotor[data-mode="off"] .r-spin,
+.rotor[data-mode="off"] .r-rev,
+.rotor[data-mode="off"] .r-fast { animation-play-state: paused; }
+.rotor[data-mode="warn"] { --spin: 20s; }
+.rotor[data-mode="warn"] .accent { stroke: var(--heat); }
+.rotor[data-mode="warn"] .accent-dot { fill: var(--heat); }
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---- marca: los carriles entran en su sitio; con el motor activo lo apartado se separa ---- */
+.mark path {
+  transform-box: fill-box;
+  transition: transform 0.6s var(--ease-out), opacity 0.4s;
+}
+.mark-parked { opacity: 0.3; }
+.mark-intro .mark-lane { animation: lane-in 0.9s var(--ease-out) both 0.15s; }
+.mark-intro .mark-top { animation: slab-in-l 0.7s var(--ease-out) both; }
+.mark-intro .mark-bottom { animation: slab-in-r 0.7s var(--ease-out) both 0.05s; }
+.mark-intro .mark-parked { animation: parked-in 0.8s var(--ease-out) both 0.35s; }
+.mark-live .mark-parked-a { transform: translateX(3px); opacity: 0.16; }
+.mark-live .mark-parked-b { transform: translateX(-3px); opacity: 0.16; }
+@keyframes lane-in {
+  from { transform: translateX(-40%); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes slab-in-l {
+  from { transform: translateX(-18%); opacity: 0; }
+}
+@keyframes slab-in-r {
+  from { transform: translateX(18%); opacity: 0; }
+}
+@keyframes parked-in {
+  from { opacity: 0; }
+  to { opacity: 0.3; }
+}
+
+/* ---- líneas de velocidad: solo mientras el juego corre ---- */
+.speed {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 35%, #000 70%, transparent 100%);
+}
+.speed i {
+  position: absolute;
+  left: 0;
+  height: 1px;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, rgb(212 255 61 / 0.45), transparent);
+  animation: streak 1.6s linear infinite;
+  opacity: 0;
+}
+@keyframes streak {
+  0% { transform: translateX(-120%); opacity: 0; }
+  12% { opacity: 1; }
+  100% { transform: translateX(320%); opacity: 0; }
+}
+
+/* ---- medidor de barra ---- */
+.gauge {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.06);
+  clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
+}
+.gauge > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #9fd400, var(--volt));
+  transition: width 0.6s var(--ease-out);
+}
+.gauge.hot > span {
+  background: linear-gradient(90deg, #ff8a3d, var(--heat));
+}
+
+/* ---- barra de título (ventana sin marco de Tauri) ---- */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ---- navegación: un solo indicador que viaja al elemento activo ---- */
+.nav {
+  position: relative;
+}
+.nav-pill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 40px;
+  border-radius: 12px;
+  pointer-events: none;
+  background: linear-gradient(#ffffff1f, #ffffff0a);
+  box-shadow:
+    inset 0 1px #ffffff2e,
+    inset 0 0 0 1px #ffffff1a,
+    inset 0 -2px #00000080;
+  transition: transform 0.42s var(--ease-out);
+}
+.nav .nav-item {
+  position: relative;
+  height: 40px;
+  border-radius: 12px;
+}
+.nav .nav-item[aria-current="page"] {
+  background: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  color: var(--paper);
+}
+.nav .nav-item svg {
+  transition: transform 0.3s var(--ease-out), color 0.2s;
+}
+.nav .nav-item[aria-current="page"] svg {
+  color: var(--volt);
+}
+@media (hover: hover) {
+  .nav .nav-item:not([aria-current="page"]):hover {
+    color: var(--paper);
+  }
+  .nav .nav-item:hover svg {
+    transform: translateX(2px);
+  }
+}
+
+/* ---- cambio de página con dirección: bajar en el menú entra desde abajo, subir desde arriba ---- */
+.page-enter {
+  animation: page-in 0.42s var(--ease-out) both;
+}
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(calc(var(--dir, 1) * 14px)); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+/* ---- lista que aparece como lista: escalonado corto, con tope ---- */
+.stagger > * {
+  animation: rise 0.5s var(--ease-out) both;
+}
+.stagger > *:nth-child(2) { animation-delay: 0.04s; }
+.stagger > *:nth-child(3) { animation-delay: 0.08s; }
+.stagger > *:nth-child(4) { animation-delay: 0.12s; }
+.stagger > *:nth-child(5) { animation-delay: 0.16s; }
+.stagger > *:nth-child(n + 6) { animation-delay: 0.2s; }
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.feed-in {
+  animation: feed-in 380ms var(--ease-out) both;
+}
+@keyframes feed-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+.pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+@keyframes pulse-dot {
+  50% { opacity: 0.35; }
+}
+
+/* selector de idioma: el mismo del instalador */
+.lang-toggle {
+  position: relative;
+  display: flex;
+  padding: 3px;
+  border-radius: 99px;
+  background: rgb(255 255 255 / 0.06);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+.lang-toggle button {
+  position: relative;
+  min-width: 38px;
+  padding: 6px 10px;
+  border-radius: 99px;
+  cursor: pointer;
+  font-size: 0.6875rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--ash);
+  transition: background 0.25s var(--ease-out), color 0.2s, transform 0.12s;
+}
+.lang-toggle button[aria-pressed="true"] {
+  background: var(--paper);
+  color: #000;
+}
+.lang-toggle button:not([aria-pressed="true"]):hover {
+  color: var(--paper);
+}
+.lang-toggle button:active {
+  transform: scale(0.94);
+}
+
+/* casilla en la paleta */
+.check {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22);
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s, transform 0.12s;
+}
+.check:checked {
+  background: var(--volt);
+  box-shadow: none;
+}
+.check:checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border: 2px solid #000;
+  border-top: 0;
+  border-right: 0;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+.check:active {
+  transform: scale(0.9);
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+}
+@media (max-width: 1080px) {
+  .hero-grid { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rotor .r-spin,
+  .rotor .r-rev,
+  .rotor .r-fast,
+  .speed i,
+  .stagger > *,
+  .feed-in,
+  .pulse-dot,
+  .btn-boost::after,
+  .mark path {
+    animation: none !important;
+  }
+  .page-enter {
+    animation: fade 0.2s both;
+  }
+  .nav-pill {
+    transition: none;
+  }
+  .speed { display: none; }
+}
+@keyframes fade {
+  from { opacity: 0; }
+}

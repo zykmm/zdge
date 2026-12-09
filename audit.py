@@ -143,8 +143,9 @@ def service_pids() -> dict[int, list[str]]:
 
 
 # Nunca se detienen, aunque alguien los ponga en config.json: red, audio/voz, mandos/Bluetooth, Xbox/Store,
-# seguridad, núcleo del sistema y antitrampas. Ghost Tune para varios de estos (NlaSvc, iphlpsvc, bthserv,
-# BTAGService, XboxGipSvc, wlidsvc...) y rompe mandos, micrófonos BT, el chat de grupo de Xbox o la Store.
+# seguridad, núcleo del sistema y antitrampas. Ghost Tune 0.3.0 (la versión anterior de este trabajo) paraba varios
+# (NlaSvc, iphlpsvc, bthserv, BTAGService, XboxGipSvc, wlidsvc...), lo que rompía mandos, micrófonos BT, el chat de
+# grupo de Xbox o la Store. ZDGE corrige esa lista.
 # Fuentes: reports/Servicios de Windows al jugar.md
 NEVER_STOP = frozenset(s.lower() for s in (
     "RpcSs", "RpcEptMapper", "DcomLaunch", "LSM", "CoreMessagingRegistrar", "Winmgmt", "BrokerInfrastructure",

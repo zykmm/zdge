@@ -165,6 +165,56 @@ def _steam_libraries() -> list[Path]:
     return [d for d in dict.fromkeys(p.resolve() for p in libs) if d.is_dir()]
 
 
+def _steam_icon(lib: Path, appid: str) -> str:
+    """El icono que enseña Steam en su biblioteca (appcache/librarycache/<appid>/<hash>.jpg), por si el .exe no trae."""
+    for cache in (lib.parent / "appcache" / "librarycache" / appid, lib.parent / "appcache" / "librarycache"):
+        with contextlib.suppress(OSError):
+            for f in cache.iterdir():
+                n = f.name.lower()
+                if re.fullmatch(r"[0-9a-f]{40}\.jpg", n) or n == f"{appid}_icon.jpg":
+                    return str(f)
+    return ""
+
+
+# Tiendas que instalan juegos y se registran en "Aplicaciones instaladas" de Windows: carpeta -> tienda
+STORE_DIRS = {"\\battle.net\\": "Battle.net", "\\blizzard": "Battle.net", "\\ea games\\": "EA", "\\origin games\\": "EA",
+              "\\electronic arts\\": "EA", "\\ubisoft game launcher\\games\\": "Ubisoft", "\\ubisoft\\": "Ubisoft",
+              "\\rockstar games\\": "Rockstar", "\\amazon games\\library\\": "Amazon", "\\wargaming.net\\games\\": "Wargaming",
+              "\\hoyoplay\\games\\": "HoYoverse", "\\gog games\\": "GOG", "\\gog galaxy\\games\\": "GOG",
+              "\\itch\\apps\\": "itch.io", "\\steamapps\\common\\": "Steam", "\\epic games\\": "Epic Games",
+              "\\riot games\\": "Riot Games", "\\xboxgames\\": "Xbox"}
+NOT_GAME_TITLES = ("launcher", "client", "redistributable", "runtime", "app", "desktop", "connect", "anti-cheat",
+                   "anticheat", "battleye", "vanguard", "toolkit", "sdk", "editor", "galaxy", "overlay")
+
+
+def _registered_games() -> list[tuple[str, str, str, str]]:
+    """(carpeta, nombre, tienda, icono) de los juegos que su instalador registró en Windows (Battle.net, EA, Ubisoft,
+    Rockstar...): Aplicaciones instaladas sabe su carpeta, su nombre bonito y su icono (DisplayIcon)."""
+    out = []
+    keys = [(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall")]
+    for hive, path in keys:
+        with contextlib.suppress(OSError), winreg.OpenKey(hive, path) as root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                with contextlib.suppress(OSError):
+                    with winreg.OpenKey(root, winreg.EnumKey(root, i)) as k:
+                        def val(n):
+                            with contextlib.suppress(OSError):
+                                return str(winreg.QueryValueEx(k, n)[0])
+                            return ""
+                        loc, title = val("InstallLocation").strip('" '), val("DisplayName")
+                        low = loc.lower().rstrip("\\") + "\\"
+                        store = next((v for d, v in STORE_DIRS.items() if d in low), None)
+                        if not (loc and title and store) or any(w in title.lower() for w in NOT_GAME_TITLES):
+                            continue
+                        if any(d in low for d in NOT_GAME_DIRS) or not os.path.isdir(loc):
+                            continue
+                        icon = val("DisplayIcon").split(",")[0].strip('" ')
+                        out.append((loc, title, store, icon if icon.lower().endswith((".ico", ".exe")) else ""))
+    return out
+
+
 STEAM_NOT_GAMES = ("steamworks common redistributables", "steamvr", "proton", "steam linux runtime",
                    "wallpaper engine", "soundpad", "lossless scaling", "blender", "steam audio")
 
@@ -174,11 +224,13 @@ def installed() -> list[dict]:
     GOG y lo que Windows ya reconoce como juego. Solo lee carpetas y registro; tarda ~1 s la primera vez."""
     found: dict[str, dict] = {}
 
-    def add(path: str, title: str, store: str, icon: str = "") -> None:
+    def add(path: str, title: str, store: str, icon: str = "", alt: str = "") -> None:
+        """icon: mejor que el del .exe (Riot guarda uno de 256 px aparte). alt: solo si el .exe no trae icono."""
         if path and os.path.isfile(path):
             found.setdefault(ntpath.basename(path).lower(), {"exe": ntpath.basename(path), "path": path,
                                                              "title": title, "store": store,
-                                                             "icon": icon if icon and os.path.isfile(icon) else ""})
+                                                             "icon": icon if icon and os.path.isfile(icon) else "",
+                                                             "icon_alt": alt if alt and os.path.isfile(alt) else ""})
 
     for lib in _steam_libraries():
         for acf in lib.glob("appmanifest_*.acf"):
@@ -186,8 +238,10 @@ def installed() -> list[dict]:
                 txt = acf.read_text(encoding="utf-8", errors="ignore")
                 name = re.search(r'"name"\s+"([^"]+)"', txt)
                 inst = re.search(r'"installdir"\s+"([^"]+)"', txt)
+                appid = re.search(r'"appid"\s+"(\d+)"', txt)
                 if name and inst and not any(n in name.group(1).lower() for n in STEAM_NOT_GAMES):
-                    add(_main_exe(lib / "common" / inst.group(1)), name.group(1), "Steam")
+                    add(_main_exe(lib / "common" / inst.group(1)), name.group(1), "Steam",
+                        alt=_steam_icon(lib, appid.group(1)) if appid else "")
     epic = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Epic/EpicGamesLauncher/Data/Manifests"
     for f in epic.glob("*.item"):
         with contextlib.suppress(OSError, ValueError, AttributeError):
@@ -223,7 +277,11 @@ def installed() -> list[dict]:
                 break
             i += 1
             with contextlib.suppress(OSError), winreg.OpenKey(gog, sub) as k:
-                add(str(winreg.QueryValueEx(k, "exe")[0]), str(winreg.QueryValueEx(k, "gameName")[0]), "GOG")
+                exe = str(winreg.QueryValueEx(k, "exe")[0])
+                ico = next(iter(sorted(Path(exe).parent.glob("goggame-*.ico"))), None)
+                add(exe, str(winreg.QueryValueEx(k, "gameName")[0]), "GOG", alt=str(ico or ""))
+    for loc, title, store, icon in _registered_games():
+        add(_main_exe(Path(loc)), title, store, icon=icon)
     for name, path in windows_games().items():
         add(path, "", "Windows")
     # Minecraft (Java): el juego es javaw.exe, que ZDGE reconoce por su línea de comandos; aquí, su launcher (icono)
@@ -234,7 +292,7 @@ def installed() -> list[dict]:
                             (Path(os.environ.get("ProgramFiles(x86)", "")) / "Minecraft Launcher" / "MinecraftLauncher.exe",
                              "Minecraft")):
         if launcher.is_file() and "javaw.exe" not in found:
-            found["javaw.exe"] = {"exe": "javaw.exe", "path": str(launcher), "title": title, "store": "Minecraft",
+            found["javaw.exe"] = {"exe": "javaw.exe", "path": str(launcher), "title": title, "store": "Minecraft", "icon_alt": "",
                                   "icon": ""}
     return sorted(found.values(), key=lambda g: (g["title"] or g["exe"]).lower())
 

@@ -6,6 +6,7 @@ import { useLang, useT } from "./i18n.js";
 import { fluidez, fluidezLabel, useGameIcons, useSessions } from "./stats.jsx";
 import { AppIcon } from "./gamemode-setup.jsx";
 import { ActivityPanel, ScanCard, useActivity } from "./effort.jsx";
+import { Mark, Rotor } from "./logo.jsx";
 import {
   ActivityIcon,
   ChartLineIcon,
@@ -21,7 +22,8 @@ import {
   SnowflakeIcon,
   TriangleExclamationPointIcon,
   WifiIcon,
-  ZapIcon,
+  ArrowRightIcon,
+  PauseIcon,
 } from "./icons.jsx";
 
 const HISTORY = 40;
@@ -57,13 +59,13 @@ function useGmStatus() {
 
 function LiveTile({ icon: Icon, label, value, unit, values, max, hint, tone }) {
   return (
-    <li className="surface flex flex-col rounded-3xl p-5">
+    <li className="flex min-w-0 flex-col p-5">
       <p className="flex items-center gap-2 text-sm text-ash">
         <Icon aria-hidden={true} className="size-4" strokeWidth={1.75} />
         {label}
       </p>
       <p className="mt-3 flex items-baseline gap-1">
-        <span className="wide text-3xl font-semibold tabular-nums">{value ?? "–"}</span>
+        <span className="num text-3xl font-bold tracking-[-0.02em]">{value ?? "–"}</span>
         {value != null && <span className="text-sm text-ash">{unit}</span>}
       </p>
       <p className="mt-1 truncate text-xs text-ash">{hint}</p>
@@ -80,7 +82,7 @@ function Shortcut({ icon: Icon, title, lead, onClick }) {
       <button
         type="button"
         onClick={onClick}
-        className="lift surface flex h-full w-full cursor-pointer items-start gap-4 rounded-3xl p-6 text-left"
+        className="lift surface flex h-full w-full cursor-pointer items-start gap-4 rounded-2xl p-6 text-left"
       >
         <span className="tile grid size-11 shrink-0 place-items-center rounded-xl">
           <Icon aria-hidden={true} className="size-5" strokeWidth={1.75} />
@@ -95,16 +97,39 @@ function Shortcut({ icon: Icon, title, lead, onClick }) {
   );
 }
 
-function Stat({ label, value, unit, warn }) {
+/** Una fila de lectura: dato a la izquierda, valor a la derecha. Tres seguidas se leen como un parte, no como fichas. */
+function Readout({ label, value, unit, warn }) {
   return (
-    <div>
-      <p className="text-xs text-graphite">{label}</p>
-      <p className={`mt-1 flex items-baseline gap-1 ${warn ? "text-amber-700" : ""}`}>
-        <span className="wide text-3xl font-semibold tabular-nums">{value}</span>
-        <span className="text-xs text-graphite">{unit}</span>
-      </p>
+    <div className="flex items-baseline justify-between gap-4 border-t border-white/[0.07] py-3 first:border-t-0">
+      <dt className="text-sm text-ash">{label}</dt>
+      <dd className={`num flex items-baseline gap-1.5 ${warn ? "text-amber-300" : "text-paper"}`}>
+        <span className="text-2xl font-bold tracking-[-0.01em]">{value ?? "–"}</span>
+        <span className="w-8 text-xs text-ash">{unit}</span>
+      </dd>
     </div>
   );
+}
+
+function Streaks() {
+  return (
+    <div className="speed" aria-hidden="true">
+      {[12, 26, 41, 58, 73, 88].map((top, i) => (
+        <i key={top} style={{ top: `${top}%`, animationDelay: `${i * 0.43}s` }} />
+      ))}
+    </div>
+  );
+}
+
+/** El estado real del motor: sin registrar, apagado en el Administrador de tareas, arrancando, listo o jugando. */
+let requestedAt = 0; // cuándo pidió el usuario activar el motor: hasta 40 s después se muestra «arrancando»
+
+export function engineMode(st) {
+  if (!st) return "loading";
+  if (st.active) return "active";
+  if (!st.installed) return "setup";
+  if (!st.enabled) return "off";
+  if (st.running) return "ready";
+  return Date.now() - requestedAt < 40000 ? "starting" : "stopped";
 }
 
 export function HomePage({ state }) {
@@ -116,7 +141,6 @@ export function HomePage({ state }) {
   const activity = useActivity();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  const on = !!state.gameMode;
   const now = live[live.length - 1];
   const lastSession = sessions?.filter((s) => s.minutes >= 5).at(-1);
   const gameIcons = useGameIcons(lastSession ? [lastSession] : []);
@@ -124,12 +148,17 @@ export function HomePage({ state }) {
   const trend = (sessions ?? []).filter((s) => s.minutes >= 5 && s.game === lastSession?.game).slice(-12);
   const mounted = useRef(true);
   useEffect(() => () => (mounted.current = false), []);
+  const mode = engineMode(st);
+  const pct = (s) => (s ? Math.round((s.mem_used / s.mem_total) * 100) : null);
 
-  // Siempre activo: no hay botón de apagar. Se desactiva en Administrador de tareas › Aplicaciones de arranque.
-  const openTaskmgr = async () => {
+  const run = async (cmd) => {
     setBusy(true);
+    setNote(null);
     try {
-      await invoke("gm_open_taskmgr");
+      await invoke(cmd);
+      if (cmd === "gm_install") requestedAt = Date.now();
+      if (cmd === "gm_install") mounted.current && setNote(t("Accept the Windows prompt. Game Mode starts right after.", "Acepta el aviso de Windows. Game Mode arranca justo después."));
+      setTimeout(refresh, 2500);
     } catch (e) {
       mounted.current && setNote(String(e));
     } finally {
@@ -137,155 +166,186 @@ export function HomePage({ state }) {
     }
   };
 
-  const active = st?.active;
-  const headline = active
-    ? t(`Optimizing ${st.game_name ?? st.game}`, `Optimizando ${st.game_name ?? st.game}`)
-    : on
-      ? t("Ready. Open a game.", "Listo. Abre un juego.")
-      : t("Game Mode is off.", "Game Mode está desactivado.");
-  const lead = active
-    ? t(
-        "Your game gets all the power. When you close it, everything goes back to how it was.",
-        "Tu juego tiene toda la potencia. Al cerrarlo, todo vuelve a como estaba.",
-      )
-    : on
-      ? t(
-          "Open any game and ZDGE gets to work on its own. You will see everything it does here.",
-          "Abre cualquier juego y ZDGE se pone a trabajar solo. Aquí verás todo lo que hace.",
-        )
-      : t(
-          "You turned it off in Task Manager. To turn it back on: Startup apps › ZDGE › Enable.",
-          "Lo desactivaste en el Administrador de tareas. Para volver a activarlo: Aplicaciones de arranque › ZDGE › Habilitar.",
-        );
+  const copy = {
+    loading: [t("Connecting…", "Conectando…"), ""],
+    setup: [
+      t("Activate Game Mode", "Activa Game Mode"),
+      t(
+        "One Windows prompt and ZDGE stays on: every game you open gets the fast cores, background work steps aside, and everything is restored when you close it.",
+        "Un aviso de Windows y ZDGE queda activo: cada juego que abras tendrá los núcleos rápidos, el trabajo de fondo se aparta y todo se restaura al cerrarlo.",
+      ),
+    ],
+    off: [
+      t("Game Mode is off", "Game Mode apagado"),
+      t(
+        "You turned it off in Task Manager. To turn it back on: Startup apps › ZDGE › Enable.",
+        "Lo apagaste en el Administrador de tareas. Para encenderlo: Aplicaciones de arranque › ZDGE › Habilitar.",
+      ),
+    ],
+    starting: [t("Starting engine", "Arrancando motor"), t("A few seconds and it is ready.", "Unos segundos y estará listo.")],
+    stopped: [
+      t("Engine stopped", "Motor parado"),
+      t(
+        "Game Mode is registered but its engine is not running right now. Start it again: one Windows prompt and it stays on.",
+        "Game Mode está registrado pero su motor no está en marcha ahora mismo. Vuelve a arrancarlo: un aviso de Windows y queda activo.",
+      ),
+    ],
+    ready: [
+      t("Armed. Open a game.", "Listo. Abre un juego."),
+      t(
+        "ZDGE kicks in the moment a game starts and shows you every move here. Close the game and Windows is back to how it was.",
+        "ZDGE entra en acción en cuanto arranca un juego y aquí verás cada paso. Cierra el juego y Windows vuelve a como estaba.",
+      ),
+    ],
+    active: [
+      t(`Boosting ${st?.game_name ?? ""}`, `Optimizando ${st?.game_name ?? ""}`),
+      t(
+        "Your game owns the fast cores. Everything else waits its turn until you close it.",
+        "Tu juego tiene los núcleos rápidos. Todo lo demás espera su turno hasta que lo cierres.",
+      ),
+    ],
+  }[mode];
 
-  const pct = (s) => (s ? Math.round((s.mem_used / s.mem_total) * 100) : null);
+  const badge = {
+    loading: ["tag-dim", t("Connecting", "Conectando")],
+    setup: ["tag-heat", t("Not active", "Sin activar")],
+    off: ["tag-dim", t("Off", "Apagado")],
+    starting: ["tag-dim", t("Starting", "Arrancando")],
+    stopped: ["tag-heat", t("Stopped", "Parado")],
+    ready: ["tag-volt", t("Armed", "Activo")],
+    active: [
+      "tag-volt",
+      { m: t("In match", "En partida"), l: t("In the lobby", "En el lobby"), c: t("Loading", "Cargando"), f: t("Minimized", "Minimizado") }[
+        st?.phase
+      ] ?? t("Playing", "Jugando"),
+    ],
+  }[mode];
+
+  const rotorMode = mode === "active" ? "active" : mode === "ready" ? "ready" : mode === "setup" || mode === "stopped" ? "warn" : "off";
 
   return (
-    <div className="px-10 py-10">
-      <section className={`overflow-hidden rounded-3xl ${on ? "surface-light on-paper text-ink" : "surface"}`}>
-        <div className="hero-grid">
-          <div className="p-10">
-            <p
-              className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${
-                on ? "bg-ink text-paper" : "bg-white/10 text-ash"
-              }`}
-            >
-              <span className={`size-2 rounded-full ${active ? "animate-pulse bg-emerald-400" : on ? "bg-paper" : "bg-graphite"}`} />
-              {active
-                ? {
-                    m: t("In match", "En partida"),
-                    l: t("In the lobby", "En el lobby"),
-                    c: t("Loading", "Cargando"),
-                    f: t("Game minimized", "Juego minimizado"),
-                  }[st.phase] ?? t("Playing", "Jugando")
-                : on
-                  ? t("Game Mode on", "Game Mode activado")
-                  : t("Game Mode off", "Game Mode desactivado")}
-            </p>
-            <h1 className="display mt-6 text-5xl">{headline}</h1>
-            <p className={`mt-4 max-w-xl leading-relaxed ${on ? "text-graphite" : "text-ash"}`}>{lead}</p>
-
-            {active && (
-              <ul className="mt-6 flex flex-wrap gap-2 text-sm">
-                <li className="flex items-center gap-2 rounded-full bg-ink px-3 py-1.5 text-paper">
-                  <CpuIcon aria-hidden={true} className="size-4" /> {t(`${st.processes} apps set aside`, `${st.processes} apps apartadas`)}
-                </li>
-                {st.frozen > 0 && (
-                  <li className="flex items-center gap-2 rounded-full bg-ink px-3 py-1.5 text-paper">
-                    <SnowflakeIcon aria-hidden={true} className="size-4" /> {t(`${st.frozen} paused`, `${st.frozen} en pausa`)}
-                  </li>
-                )}
-                {st.applied?.includes("services") && (
-                  <li className="flex items-center gap-2 rounded-full bg-ink px-3 py-1.5 text-paper">
-                    <ZapIcon aria-hidden={true} className="size-4" /> {t("services paused", "servicios en pausa")}
-                  </li>
-                )}
-              </ul>
-            )}
-
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              {!on && (
-                <button type="button" disabled={busy} onClick={openTaskmgr} className="btn btn-solid px-6 py-3 text-base">
-                  {busy ? (
-                    <LoaderCircleIcon aria-hidden={true} className="size-5 animate-spin" />
-                  ) : (
-                    <PowerIcon aria-hidden={true} className="size-5" />
-                  )}
-                  {t("Open Task Manager", "Abrir Administrador de tareas")}
-                </button>
+    <div className="page">
+      <section className={`panel cut relative overflow-hidden ${mode === "active" ? "panel-live" : ""}`}>
+        {mode === "active" && <Streaks />}
+        <div className="hero-grid relative">
+          <div className="flex flex-col items-start gap-8 p-10 xl:flex-row xl:items-center xl:gap-12">
+            <Rotor mode={rotorMode} className="size-40 2xl:size-48">
+              {mode === "loading" || mode === "starting" ? (
+                <LoaderCircleIcon aria-hidden={true} className="size-7 animate-spin text-ash" strokeWidth={1.75} />
+              ) : (
+                <Mark className="size-10 text-paper" live={mode === "active"} />
               )}
-              <button
-                type="button"
-                onClick={() => state.go(`game-mode`)}
-                className={`btn ${on ? "bg-ink px-6 py-3 text-base text-paper" : "btn-ghost"}`}
-              >
-                <SlidersHorizontalIcon aria-hidden={true} className="size-4" />
-                {t("Game Mode settings", "Ajustes de Game Mode")}
-              </button>
-            </div>
-            {on && st && !st.running && (
-              <p className="mt-5 flex items-center gap-2 text-sm text-graphite">
-                <LoaderCircleIcon aria-hidden={true} className="size-4 shrink-0 animate-spin" />
-                {t("Starting Game Mode…", "Arrancando Game Mode…")}
-              </p>
-            )}
-            {on && st?.running && st.outdated && active && (
-              <p className="mt-5 max-w-xl text-sm text-graphite">
-                {t(
-                  "ZDGE was updated. The new version takes effect as soon as you finish this match.",
-                  "ZDGE se actualizó. Lo nuevo empezará a funcionar en cuanto termines esta partida.",
+            </Rotor>
+            <div className="min-w-0">
+              <span className={`tag ${badge[0]}`}>
+                <span className={`size-1.5 rounded-full ${mode === "active" || mode === "ready" ? "bg-black" : "bg-current"} ${mode === "active" ? "pulse-dot" : ""}`} />
+                {badge[1]}
+              </span>
+              <h1 className="display-x mt-5 text-[2.75rem]">
+                <span className="slant">{copy[0]}</span>
+              </h1>
+              <p className="lead mt-4 max-w-[52ch]">{copy[1]}</p>
+
+              {mode === "active" && (
+                <ul className="mt-6 flex flex-wrap gap-2 text-sm">
+                  <li className="tag tag-dim">
+                    <CpuIcon aria-hidden={true} className="size-3.5" /> {t(`${st.processes} apps set aside`, `${st.processes} apps apartadas`)}
+                  </li>
+                  {st.frozen > 0 && (
+                    <li className="tag tag-dim">
+                      <SnowflakeIcon aria-hidden={true} className="size-3.5" /> {t(`${st.frozen} paused`, `${st.frozen} en pausa`)}
+                    </li>
+                  )}
+                  {st.applied?.includes("services") && (
+                    <li className="tag tag-dim">
+                      <PauseIcon aria-hidden={true} className="size-3.5" /> {t("services paused", "servicios en pausa")}
+                    </li>
+                  )}
+                </ul>
+              )}
+
+              <div className="mt-8 flex flex-wrap items-center gap-3">
+                {(mode === "setup" || mode === "stopped") && (
+                  <button type="button" disabled={busy} onClick={() => run("gm_install")} className="btn-boost px-7 py-3.5 text-base">
+                    {mode === "stopped" ? t("Start Game Mode", "Arrancar Game Mode") : t("Activate Game Mode", "Activar Game Mode")}
+                    {busy ? <LoaderCircleIcon aria-hidden={true} className="size-5 animate-spin" /> : <ArrowRightIcon aria-hidden={true} className="size-5" />}
+                  </button>
                 )}
-              </p>
-            )}
-            {note && <p className={`mt-5 text-sm ${on ? "text-graphite" : "text-ash"}`}>{note}</p>}
+                {mode === "off" && (
+                  <button type="button" disabled={busy} onClick={() => run("gm_open_taskmgr")} className="btn btn-solid px-6 py-3 text-base">
+                    <PowerIcon aria-hidden={true} className="size-5" />
+                    {t("Open Task Manager", "Abrir Administrador de tareas")}
+                  </button>
+                )}
+                <button type="button" onClick={() => state.go("game-mode")} className="btn btn-ghost px-5 py-3">
+                  <SlidersHorizontalIcon aria-hidden={true} className="size-4" />
+                  {t("Game Mode settings", "Ajustes de Game Mode")}
+                </button>
+              </div>
+              {st?.running && st.outdated && mode === "active" && (
+                <p className="mt-5 max-w-xl text-sm text-ash">
+                  {t(
+                    "ZDGE was updated. The new version takes effect as soon as you finish this match.",
+                    "ZDGE se actualizó. Lo nuevo empezará a funcionar en cuanto termines esta partida.",
+                  )}
+                </p>
+              )}
+              {note && (
+                <p className="mt-5 flex items-start gap-2 text-sm text-ash" role="status">
+                  <TriangleExclamationPointIcon aria-hidden={true} className="mt-0.5 size-4 shrink-0" />
+                  {note}
+                </p>
+              )}
+            </div>
           </div>
 
-          <div className={`flex flex-col p-10 ${on ? "bg-black/5" : "bg-white/[0.03]"}`}>
-            <p className={`text-sm font-semibold ${on ? "text-graphite" : "text-ash"}`}>{t("Your last session", "Tu última partida")}</p>
+          <div className="flex flex-col border-t border-white/[0.06] bg-white/[0.02] p-10 [@media(min-width:1081px)]:border-t-0 [@media(min-width:1081px)]:border-l">
+            <h2 className="text-sm font-semibold text-ash">{t("Last session", "Última partida")}</h2>
             {lastSession ? (
               <>
-                <p className="wide mt-2 flex items-center gap-3 text-2xl font-semibold">
-                  <AppIcon meta={gameIcons[lastSession.game]} className="size-9" />
-                  {lastSession.game}
+                <div className="mt-4 flex items-center gap-3">
+                  <AppIcon meta={gameIcons[lastSession.game]} className="size-10 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="truncate text-xl font-bold leading-tight">{lastSession.game}</p>
+                    <p className="num mt-1 text-xs text-ash">
+                      {fmtDateTime(lastSession.t, lang)} · {Math.round(lastSession.minutes)} min
+                    </p>
+                  </div>
+                </div>
+                <p className="mt-6 text-sm text-ash">{t("Smoothness", "Fluidez")}</p>
+                <p className="mt-1 flex items-baseline gap-2">
+                  <span className="num text-4xl font-black tracking-[-0.02em] text-volt">{fluidez(lastSession)}</span>
+                  <span className="text-sm text-ash">/ 100</span>
+                  <span className="ml-2 text-sm font-semibold text-paper">{fluidezLabel(fluidez(lastSession), t).text}</span>
                 </p>
-                <p className="mt-1 text-sm font-semibold">
-                  {t("Smoothness", "Fluidez")} {fluidez(lastSession)}/100 · {fluidezLabel(fluidez(lastSession), t).text}
-                </p>
-                <p className={`text-xs ${on ? "text-graphite" : "text-ash"}`}>
-                  {fmtDateTime(lastSession.t, lang)} · {Math.round(lastSession.minutes)} min
-                </p>
-                <div className="mt-6 flex flex-wrap gap-x-8 gap-y-4">
-                  <Stat label={t("Average FPS", "FPS medio")} value={lastSession.avg} unit="FPS" />
-                  <Stat label={t("At its worst", "En lo peor")} value={lastSession.p1} unit="FPS" />
-                  <Stat
+                <dl className="mt-5">
+                  <Readout label={t("Average FPS", "FPS medio")} value={lastSession.avg} unit="FPS" />
+                  <Readout label={t("1% low", "1 % bajo")} value={lastSession.p1 || null} unit="FPS" />
+                  <Readout
                     label={t("Stutters", "Tirones")}
                     value={fmtNum(lastSession.stutter, 1, lang)}
                     unit="/min"
                     warn={lastSession.stutter > 15}
                   />
-                </div>
-                <div className="mt-6">
-                  <p className={`mb-2 text-xs ${on ? "text-graphite" : "text-ash"}`}>
-                    {t(`FPS in your recent ${lastSession.game} sessions`, `FPS en tus últimas partidas de ${lastSession.game}`)}
-                  </p>
-                  <div className={on ? "rounded-xl bg-ink p-3" : ""}>
-                    <Sparkline values={trend.map((s) => s.avg)} height={56} />
+                </dl>
+                {trend.length > 1 && (
+                  <div className="mt-5">
+                    <p className="mb-2 text-xs text-ash">
+                      {t(`Average FPS, last ${trend.length} sessions`, `FPS medio, últimas ${trend.length} partidas`)}
+                    </p>
+                    <Sparkline values={trend.map((s) => s.avg)} height={48} />
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => state.go(`stats`)}
-                  className={`btn mt-auto self-start ${on ? "mt-6 text-ink hover:bg-black/5" : "btn-ghost mt-6"}`}
-                >
+                )}
+                <button type="button" onClick={() => state.go("stats")} className="btn btn-ghost mt-6 self-start">
                   <ChartLineIcon aria-hidden={true} className="size-4" />
-                  {t("See all stats", "Ver todas las estadísticas")}
+                  {t("All sessions", "Todas las partidas")}
                 </button>
               </>
             ) : (
-              <p className={`mt-3 text-sm leading-relaxed ${on ? "text-graphite" : "text-ash"}`}>
+              <p className="lead mt-3">
                 {t(
-                  "Play with Game Mode on and you will see how it went here.",
-                  "Cuando juegues con Game Mode activado, aquí verás cómo te fue.",
+                  "Play with Game Mode on and your FPS, stutters and smoothness show up here.",
+                  "Juega con Game Mode activo y aquí verás tus FPS, tirones y fluidez.",
                 )}
               </p>
             )}
@@ -294,16 +354,16 @@ export function HomePage({ state }) {
       </section>
 
       <ActivityPanel activity={activity} />
-      {!activity?.active && <ScanCard />}
+      {!activity?.active && <ScanCard go={state.go} />}
 
-      <div className="mt-10 flex items-end justify-between">
-        <h2 className="wide text-2xl font-semibold">{t("Your PC right now", "Tu PC ahora")}</h2>
+      <div className="mt-12 flex items-end justify-between gap-6">
+        <h2 className="section-title">{t("Your PC right now", "Tu PC ahora")}</h2>
         <button type="button" className="btn btn-ghost" onClick={() => state.go(`resources`)}>
           {t("More detail", "Más detalle")}
           <ChevronRightIcon aria-hidden={true} className="size-4" />
         </button>
       </div>
-      <ul className="mt-4 grid grid-cols-5 gap-4">
+      <ul className="panel cut mt-4 grid grid-cols-5 divide-x divide-white/[0.06]">
         <LiveTile
           icon={CpuIcon}
           label={t("Processor", "Procesador")}
@@ -358,34 +418,7 @@ export function HomePage({ state }) {
         />
       </ul>
 
-      <h2 className="wide mt-10 text-2xl font-semibold">{t("What else is here", "Qué más hay")}</h2>
-      <ul className="mt-4 grid grid-cols-3 gap-4">
-        <Shortcut
-          icon={ChartLineIcon}
-          title={t("Stats", "Estadísticas")}
-          lead={t("How your games run, session by session.", "Cómo van tus juegos, partida a partida.")}
-          onClick={() => state.go(`stats`)}
-        />
-        <Shortcut
-          icon={ActivityIcon}
-          title={t("Resources", "Recursos")}
-          lead={t("Which apps are using your PC right now.", "Qué apps están usando tu PC ahora mismo.")}
-          onClick={() => state.go(`resources`)}
-        />
-        <Shortcut
-          icon={ScrollTextIcon}
-          title={t("Change history", "Historial de cambios")}
-          lead={t("What ZDGE changed in Windows, so you can undo it.", "Lo que ZDGE cambió en Windows, para deshacerlo.")}
-          onClick={() => state.go(`history`)}
-        />
-        <Shortcut
-          icon={SnowflakeIcon}
-          title={t("Cleanup", "Limpieza")}
-          lead={t("Temp files and dumps Windows can recreate.", "Temporales y volcados que Windows puede regenerar.")}
-          onClick={() => state.go(`clean`)}
-        />
-      </ul>
-      <p className="mt-10 flex items-center gap-2 text-xs text-graphite">
+      <p className="mt-8 flex items-center gap-2 text-xs text-ash">
         <Gamepad2Icon aria-hidden={true} className="size-4" />
         {t(
           "ZDGE never touches games with anti-cheat: it only sets everything else aside.",

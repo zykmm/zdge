@@ -17,12 +17,13 @@ Bugs that are not security issues go in the
 
 Knowing the boundaries makes reports easier to judge:
 
-- Installing registers ZDGE to run at sign-in and needs administrator rights. Game Mode
+- Installing needs administrator rights: the code goes to `C:\Program Files\ZDGE`, which standard users cannot
+  change, and ZDGE is registered to run at sign-in. Game Mode
   runs elevated too, because pausing services and changing process affinities requires it.
 - During a game session ZDGE pauses a fixed list of Windows and third-party services and
   moves third-party processes to the efficiency cores. Everything is restored when the
-  game closes: the previous state is written to `data/` before anything is changed, and
-  `python zdge.py restore` reverts an interrupted session.
+  game closes: the previous state is written to `%LOCALAPPDATA%\ZDGE\data` before anything is changed, and
+  the next start (or `runtime\python.exe zdge.py restore` in the install folder) reverts an interrupted session.
 - ZDGE never reads or writes game memory, never touches the game process when an anti-cheat
   is present, and never stops networking, audio, Bluetooth, controllers, Defender or
   anti-cheat services.
@@ -73,13 +74,13 @@ Los fallos que no son de seguridad van en el
 
 Conocer los límites hace los informes más fáciles de valorar:
 
-- La instalación registra ZDGE para arrancar con la sesión y necesita derechos de
-  administrador. El Modo juego también funciona elevado, porque pausar servicios y cambiar
+- La instalación necesita derechos de administrador: el código va a `C:\Program Files\ZDGE`, que un usuario
+  estándar no puede cambiar, y ZDGE se registra para arrancar con la sesión. El Modo juego también funciona elevado, porque pausar servicios y cambiar
   afinidades de procesos lo exige.
 - Durante una partida, ZDGE pausa una lista fija de servicios de Windows y de terceros y
   mueve los procesos de terceros a los núcleos de eficiencia. Todo se devuelve al cerrar el
-  juego: el estado anterior se guarda en `data/` antes de tocar nada y
-  `python zdge.py restore` revierte una sesión interrumpida.
+  juego: el estado anterior se guarda en `%LOCALAPPDATA%\ZDGE\data` antes de tocar nada, y el
+  siguiente arranque (o `runtime\python.exe zdge.py restore` en la carpeta de instalación) revierte una sesión interrumpida.
 - ZDGE nunca lee ni escribe memoria del juego, nunca toca el proceso del juego cuando hay
   anti-cheat y nunca detiene red, audio, Bluetooth, mandos, Defender ni servicios de
   anti-cheat.

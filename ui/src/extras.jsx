@@ -2,16 +2,19 @@
 // Copyright (C) 2026 ZDGE contributors. GPL-3.0-only.
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useT, useLang, numberFmt, dateTimeFmt } from "./i18n.js";
+import { useL, useT, useLang, numberFmt, dateTimeFmt } from "./i18n.js";
 import { Sparkline, fmtNum } from "./charts.jsx";
 import {
   ActivityIcon,
+  BrushIcon,
   CircleCheckIcon,
   CpuIcon,
   GpuIcon,
   LoaderCircleIcon,
   MemoryStickIcon,
   ScrollTextIcon,
+  ShieldCheckIcon,
+  TriangleExclamationPointIcon,
   WifiIcon,
 } from "./icons.jsx";
 
@@ -36,9 +39,11 @@ export function ResourcesPage() {
   const pct = (s) => (s ? Math.round((s.mem_used / s.mem_total) * 100) : null);
 
   return (
-    <div className="px-10 py-10">
-      <h1 className="display text-5xl">{t("Your PC now", "Tu PC ahora")}</h1>
-      <p className="mt-4 max-w-2xl leading-relaxed text-ash">
+    <div className="page">
+      <h1 className="display-x text-5xl">
+        <span className="slant">{t("Monitor", "Monitor")}</span>
+      </h1>
+      <p className="lead mt-4">
         {t(
           "Live load from this machine. ZDGE reads these numbers while it isolates background work.",
           "Carga en directo de esta máquina. ZDGE lee estos datos mientras aparta el trabajo de fondo.",
@@ -93,13 +98,13 @@ export function ResourcesPage() {
               hint: now.gpu_temp >= 80 ? t("Hot", "Caliente") : t("Normal", "Normal"),
             },
           ].map((tile) => (
-            <li key={tile.label} className="surface rounded-3xl p-5">
+            <li key={tile.label} className="panel cut cut-sm flex flex-col p-5">
               <p className="flex items-center gap-2 text-sm text-ash">
                 <tile.icon aria-hidden="true" className="size-4" strokeWidth={1.75} />
                 {tile.label}
               </p>
               <p className="wide mt-3 flex items-baseline gap-1">
-                <span className="text-3xl font-semibold tabular-nums">{tile.value ?? "–"}</span>
+                <span className="display-x text-4xl tabular-nums">{tile.value ?? "–"}</span>
                 <span className="text-sm text-ash">{tile.unit}</span>
               </p>
               <p className="mt-1 truncate text-xs text-ash">{tile.hint}</p>
@@ -114,8 +119,11 @@ export function ResourcesPage() {
   );
 }
 
+const HISTORY_ICON = { done: ShieldCheckIcon, warn: TriangleExclamationPointIcon };
+
 export function HistoryPage() {
   const t = useT();
+  const L = useL();
   const lang = useLang();
   const [rows, setRows] = useState(null);
   const [error, setError] = useState(null);
@@ -126,12 +134,14 @@ export function HistoryPage() {
   }, []);
 
   return (
-    <div className="px-10 py-10">
-      <h1 className="display text-5xl">{t("Change history", "Historial de cambios")}</h1>
-      <p className="mt-4 max-w-2xl leading-relaxed text-ash">
+    <div className="page">
+      <h1 className="display-x text-5xl">
+        <span className="slant">{t("History", "Historial")}</span>
+      </h1>
+      <p className="lead mt-4">
         {t(
-          "What ZDGE changed in Windows, in order. Session changes are restored when the game closes; install registration stays until you uninstall.",
-          "Lo que ZDGE cambió en Windows, en orden. Los cambios de sesión se restauran al cerrar el juego; el registro de instalación se mantiene hasta que desinstales.",
+          "Every move ZDGE made in your last sessions, newest first. Each change is undone when the game closes: the green shield marks the restore.",
+          "Cada paso que dio ZDGE en tus últimas partidas, lo más reciente primero. Cada cambio se deshace al cerrar el juego: el escudo marca la restauración.",
         )}
       </p>
       {error && (
@@ -139,26 +149,39 @@ export function HistoryPage() {
           {error}
         </p>
       )}
+      {!rows && !error && (
+        <p className="mt-10 flex items-center gap-2 text-ash" role="status">
+          <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
+          {t("Loading…", "Cargando…")}
+        </p>
+      )}
       {rows && !rows.length && (
-        <div className="surface mt-10 max-w-2xl rounded-3xl p-8">
+        <div className="panel cut mt-10 max-w-2xl p-8">
           <ScrollTextIcon aria-hidden="true" className="size-8 text-ash" />
           <h2 className="wide mt-4 text-xl font-semibold">{t("Nothing recorded yet", "Todavía no hay nada registrado")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-ash">
             {t(
-              "Play a session with Game Mode on. When you close the game, the restored snapshot appears here.",
-              "Juega una partida con Game Mode activado. Al cerrar el juego, la foto restaurada aparecerá aquí.",
+              "Play a session with Game Mode on. What ZDGE does, and its restore, will show up here.",
+              "Juega una partida con Game Mode activo. Aquí aparecerá lo que hizo ZDGE y su restauración.",
             )}
           </p>
         </div>
       )}
       {!!rows?.length && (
-        <ul className="surface mt-8 divide-y divide-white/5 rounded-3xl">
-          {rows.map((r, i) => (
-            <li key={i} className="flex items-start gap-4 px-6 py-4 text-sm">
-              <span className="w-36 shrink-0 text-ash tabular-nums">{r.t ? dateTimeFmt(r.t, lang) : ""}</span>
-              <span className="min-w-0 flex-1 leading-relaxed">{r.text ?? r.summary ?? JSON.stringify(r)}</span>
-            </li>
-          ))}
+        <ul className="panel cut mt-8 divide-y divide-white/5">
+          {rows.map((r, i) => {
+            const Icon = HISTORY_ICON[r.tone] ?? CircleCheckIcon;
+            return (
+              <li key={`${r.t}-${i}`} className="flex items-center gap-4 px-6 py-3 text-sm">
+                <Icon
+                  aria-hidden="true"
+                  className={`size-4 shrink-0 ${r.tone === "done" ? "text-volt" : r.tone === "warn" ? "text-amber-300" : "text-ash"}`}
+                />
+                <span className={`min-w-0 flex-1 leading-relaxed ${r.tone === "done" ? "font-semibold" : ""}`}>{L(r.text)}</span>
+                <span className="shrink-0 text-xs text-graphite tabular-nums">{dateTimeFmt(r.t, lang)}</span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -167,16 +190,23 @@ export function HistoryPage() {
 
 export function CleanupPage() {
   const t = useT();
+  const L = useL();
   const lang = useLang();
-  const [items, setItems] = useState(null);
+  const [data, setData] = useState(null);
+  const [picked, setPicked] = useState(new Set());
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const [done, setDone] = useState(null);
 
   const load = useCallback(() => {
     setError(null);
+    setData(null);
     invoke("cleanup_preview")
-      .then((r) => setItems(Array.isArray(r) ? r : r?.items ?? []))
+      .then((r) => {
+        setData(r);
+        setPicked(new Set((r?.items ?? []).map((i) => i.id)));
+      })
       .catch((e) => setError(String(e)));
   }, []);
 
@@ -184,13 +214,24 @@ export function CleanupPage() {
     load();
   }, [load]);
 
+  const items = data?.items ?? [];
+  const chosen = items.filter((i) => picked.has(i.id));
+  const total = chosen.reduce((s, i) => s + (i.bytes || 0), 0);
+  const mb = (b) => fmtNum(b / 2 ** 20, b >= 2 ** 30 ? 0 : 0, lang);
+  const toggle = (id) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+
   const run = async () => {
+    setConfirm(false);
     setBusy(true);
     setDone(null);
     try {
-      const r = await invoke("cleanup_apply");
-      setDone(r);
-      setItems([]);
+      setDone(await invoke("cleanup_apply", { ids: [...picked] }));
+      load();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -198,15 +239,15 @@ export function CleanupPage() {
     }
   };
 
-  const total = (items ?? []).reduce((s, i) => s + (i.bytes || 0), 0);
-
   return (
-    <div className="px-10 py-10">
-      <h1 className="display text-5xl">{t("Cleanup", "Limpieza")}</h1>
-      <p className="mt-4 max-w-2xl leading-relaxed text-ash">
+    <div className="page">
+      <h1 className="display-x text-5xl">
+        <span className="slant">{t("Cleanup", "Limpieza")}</span>
+      </h1>
+      <p className="lead mt-4">
         {t(
-          "Temporary files and crash dumps Windows can recreate. Games, drivers and Game Mode are untouched.",
-          "Temporales y volcados que Windows puede regenerar. Juegos, drivers y Game Mode no se tocan.",
+          `Temporary files and crash dumps that Windows and your apps recreate on their own. Only files older than ${data?.min_age_hours ?? 24} hours. Games, drivers, Prefetch and ZDGE's data are never touched.`,
+          `Temporales y volcados de error que Windows y tus apps vuelven a crear solos. Solo archivos de más de ${data?.min_age_hours ?? 24} horas. Juegos, drivers, Prefetch y los datos de ZDGE no se tocan nunca.`,
         )}
       </p>
       {error && (
@@ -215,57 +256,79 @@ export function CleanupPage() {
         </p>
       )}
       {done && (
-        <p className="surface mt-6 rounded-2xl px-5 py-4 text-sm text-paper" role="status">
-          {t("Cleanup finished.", "Limpieza terminada.")}{" "}
-          {t(`Freed ${done.files ?? 0} files`, `${done.files ?? 0} archivos borrados`)}
-          {done.bytes ? ` · ${fmtNum(done.bytes / 2 ** 20, lang, 0)} MB` : ""}
+        <p className="panel cut cut-sm mt-6 flex items-center gap-3 px-5 py-4 text-sm" role="status">
+          <CircleCheckIcon aria-hidden="true" className="size-5 text-volt" />
+          <span>
+            {t(`Freed ${mb(done.bytes ?? 0)} MB in ${fmtNum(done.files ?? 0, 0, lang)} files.`, `Liberados ${mb(done.bytes ?? 0)} MB en ${fmtNum(done.files ?? 0, 0, lang)} archivos.`)}
+            {done.errors ? ` ${t(`${done.errors} were in use and stayed.`, `${done.errors} estaban en uso y se quedaron.`)}` : ""}
+          </span>
         </p>
       )}
-      {!items && (
+      {!data && !error && (
         <p className="mt-10 flex items-center gap-2 text-ash" role="status">
           <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
           {t("Scanning…", "Revisando…")}
         </p>
       )}
-      {items && !items.length && !done && (
-        <div className="surface mt-10 max-w-2xl rounded-3xl p-8">
-          <CircleCheckIcon aria-hidden="true" className="size-8 text-ash" />
-          <h2 className="wide mt-4 text-xl font-semibold">{t("Nothing to clean", "No hay nada que limpiar")}</h2>
+      {data && !items.length && (
+        <div className="panel cut mt-10 max-w-2xl p-8">
+          <CircleCheckIcon aria-hidden="true" className="size-8 text-volt" />
+          <h2 className="wide mt-4 text-xl font-semibold">{t("Already clean", "Ya está limpio")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-ash">
-            {t(
-              "Temp folders and dumps are empty or already up to date.",
-              "Las carpetas de temporales y los volcados están vacíos o al día.",
-            )}
+            {t("Nothing old enough to remove right now.", "Ahora mismo no hay nada con antigüedad suficiente para borrar.")}
           </p>
         </div>
       )}
-      {!!items?.length && (
+      {!!items.length && (
         <>
-          <ul className="surface mt-8 divide-y divide-white/5 rounded-3xl">
+          <ul className="panel cut mt-8 divide-y divide-white/5">
             {items.map((it) => (
-              <li key={it.id} className="flex items-center gap-4 px-6 py-4 text-sm">
-                <span className="min-w-0 flex-1">
-                  <span className="block font-semibold">{it.title}</span>
-                  <span className="mt-1 block truncate text-xs text-ash">{it.path}</span>
-                </span>
-                <span className="w-28 shrink-0 text-right tabular-nums">
-                  {fmtNum((it.bytes || 0) / 2 ** 20, lang, 0)} MB
-                </span>
-                <span className="w-24 shrink-0 text-right text-xs text-ash">
-                  {fmtNum(it.files || 0, lang)} {t("files", "archivos")}
-                </span>
+              <li key={it.id}>
+                <label className="flex cursor-pointer items-center gap-4 px-6 py-4 text-sm hover:bg-white/[0.03]">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-[#d4ff3d]"
+                    checked={picked.has(it.id)}
+                    onChange={() => toggle(it.id)}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">{L(it.title)}</span>
+                    <span className="mt-1 block truncate text-xs text-graphite">{it.path}</span>
+                  </span>
+                  <span className="w-28 shrink-0 text-right font-bold tabular-nums">{mb(it.bytes || 0)} MB</span>
+                  <span className="w-28 shrink-0 text-right text-xs text-ash tabular-nums">
+                    {fmtNum(it.files || 0, 0, lang)} {t("files", "archivos")}
+                  </span>
+                </label>
               </li>
             ))}
           </ul>
-          <button type="button" className="btn btn-solid mt-8 px-6 py-3" disabled={busy} onClick={run}>
-            {busy ? t("Cleaning…", "Limpiando…") : t("Clean now", "Limpiar ahora")}
-          </button>
-          <p className="mt-3 text-xs text-ash">
-            {t(
-              "Or run: python zdge.py clean --apply",
-              "O ejecuta: python zdge.py clean --apply",
+          <div className="mt-8 flex flex-wrap items-center gap-4">
+            {!confirm ? (
+              <button type="button" className="btn-boost px-7 py-3.5" disabled={busy || !chosen.length} onClick={() => setConfirm(true)}>
+                {busy ? <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" /> : <BrushIcon aria-hidden="true" className="size-5" />}
+                {busy ? t("Cleaning…", "Limpiando…") : t(`Clean ${mb(total)} MB`, `Limpiar ${mb(total)} MB`)}
+              </button>
+            ) : (
+              <div className="panel cut cut-sm flex flex-wrap items-center gap-4 px-5 py-3" role="alertdialog" aria-label={t("Confirm cleanup", "Confirmar limpieza")}>
+                <span className="text-sm">
+                  {t(
+                    `Delete ${fmtNum(chosen.reduce((s, i) => s + i.files, 0), 0, lang)} files for good? They do not go to the Recycle Bin.`,
+                    `¿Borrar ${fmtNum(chosen.reduce((s, i) => s + i.files, 0), 0, lang)} archivos para siempre? No van a la papelera.`,
+                  )}
+                </span>
+                <button type="button" className="btn-boost px-5 py-2" onClick={run}>
+                  {t("Delete", "Borrar")}
+                </button>
+                <button type="button" className="btn btn-ghost px-4 py-2" onClick={() => setConfirm(false)}>
+                  {t("Cancel", "Cancelar")}
+                </button>
+              </div>
             )}
-          </p>
+            <button type="button" className="btn btn-ghost px-4 py-2 text-sm" onClick={load} disabled={busy}>
+              {t("Scan again", "Revisar otra vez")}
+            </button>
+          </div>
         </>
       )}
     </div>

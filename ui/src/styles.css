@@ -1,0 +1,21 @@
+/* ZDGE · hoja de estilos fuente. Tailwind genera las utilidades a partir del JSX (nunca más clases que no existen).
+   ghost.css: componentes de Ghost Tune (mismo autor). boost.css: la capa agresiva de optimizador. GPL-3.0-only. */
+@import "tailwindcss";
+@import "./ghost.css";
+@import "./boost.css";
+
+@theme {
+  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --color-ink: #000;
+  --color-paper: #fff;
+  --color-ash: #a3a3a3;
+  --color-graphite: #5c5c5c;
+  --color-rule: #2a2a2a;
+  --color-smoke: #e5e5e5;
+  --color-volt: #d4ff3d;
+  --color-volt-deep: #9fdc00;
+  --color-heat: #ff4d2e;
+  --ease-soft: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+

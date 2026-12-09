@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [string]$Python = 'python',
-    [string]$ISCC = 'ISCC.exe',
     [switch]$SkipCompile
 )
 $ErrorActionPreference = 'Stop'
@@ -44,18 +43,29 @@ Expand-Archive -LiteralPath $archive -DestinationPath $runtime
 @('python314.zip','.', '..','Lib/site-packages','import site') | Set-Content (Join-Path $runtime 'python314._pth') -Encoding ascii
 Run-Native $Python @('-m','pip','install','--disable-pip-version-check','--ignore-installed','--no-compile','--only-binary=:all:','--platform','win_amd64','--python-version','3.14','--implementation','cp','--abi','cp314','--abi','abi3','--target',(Join-Path $runtime 'Lib/site-packages'),'-r','requirements.txt')
 
-$modules = @('appinfo','audit','autostart','bench','culprit','doctor','fixes','frames','gamemode','games','irq','matchlog','native','noise','pacing','ui_server','zdge')
+$modules = @('appinfo','audit','autostart','bench','cleanup','culprit','doctor','fixes','frames','gamemode','games','irq','matchlog','native','noise','pacing','paths','ui_server','zdge')
 foreach ($module in $modules) { Copy-Item -LiteralPath "$module.py" -Destination $stage }
 Copy-Item -LiteralPath 'app/target/release/zdge.exe' -Destination (Join-Path $stage 'ZDGE.exe')
 foreach ($file in @('config.default.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.es.md')) { Copy-Item -LiteralPath $file -Destination $stage }
-Rename-Item -LiteralPath (Join-Path $stage 'config.default.json') -NewName 'config.json'
 New-Item -ItemType Directory -Path (Join-Path $stage 'ui') | Out-Null
 Copy-Item -LiteralPath 'ui/dist' -Destination (Join-Path $stage 'ui') -Recurse
-Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, ui_server, gamemode; print(1)')
+Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, ui_server, gamemode, zdge; print(1)')
 
-Run-Native $ISCC @('/Qp', "/DAppVersion=$version", "/DSourceDir=$stage", "/DOutputDir=$output", 'installer/zdge.iss')
+# Instalador propio (setup/): el paquete va dentro del .exe; ZDGE_PAYLOAD_BYTES alimenta la barra de progreso.
+$payload = Join-Path $root 'build/payload.zip'
+if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload }
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $payload -CompressionLevel Optimal
+$env:ZDGE_PAYLOAD = $payload
+$env:ZDGE_PAYLOAD_BYTES = [string]((Get-ChildItem -LiteralPath $stage -Recurse -File | Measure-Object Length -Sum).Sum)
+$env:CARGO_TARGET_DIR = Join-Path $root 'build/setup-target'
+try {
+    Run-Native 'cargo.exe' @('build','--release','--locked','--manifest-path','setup/Cargo.toml')
+} finally {
+    Remove-Item Env:ZDGE_PAYLOAD, Env:ZDGE_PAYLOAD_BYTES, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+}
+Copy-Item -LiteralPath (Join-Path $root 'build/setup-target/release/zdge-setup.exe') -Destination (Join-Path $output "ZDGE-$version-setup.exe") -Force
 $zip = Join-Path $output "ZDGE-$version-windows-x64.zip"
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+Copy-Item -LiteralPath $payload -Destination $zip -Force
 $assets = @((Join-Path $output "ZDGE-$version-setup.exe"), $zip)
 $assets | ForEach-Object { $h=Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLower())  $([IO.Path]::GetFileName($_))" } | Set-Content (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
 Write-Host "Release built in $output"

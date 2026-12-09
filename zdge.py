@@ -49,14 +49,15 @@ import gamemode
 import native
 import noise
 import pacing
+import paths
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+DATA = paths.DATA
 BASELINE = DATA / "baseline.json"
 
 
 def load_cfg() -> dict:
-    return json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    return json.loads(paths.ensure_config().read_text(encoding="utf-8-sig"))
 
 
 def need_admin() -> None:
@@ -88,13 +89,14 @@ def cmd_audit(a) -> None:
 def cmd_clean(a) -> None:
     items = cleanup.find()
     if not items:
-        print("No hay temporales ni volcados que limpiar.")
+        print(f"No hay temporales ni volcados de más de {cleanup.MIN_AGE_HOURS} h que limpiar.")
         return
     for it in items:
-        print(f"  {it['title']:32} {cleanup.fmt_size(it['bytes']):>8}  {it['files']} archivos  {it['path']}")
+        print(f"  {it['title']['es']:32} {cleanup.fmt_size(it['bytes']):>8}  {it['files']} archivos  {it['path']}")
     total = sum(i["bytes"] for i in items)
     if not a.apply:
-        print(f"\nTotal: {cleanup.fmt_size(total)}. Para borrar: python zdge.py clean --apply")
+        print(f"\nTotal: {cleanup.fmt_size(total)} (archivos de más de {cleanup.MIN_AGE_HOURS} h). "
+              "Para borrar: python zdge.py clean --apply")
         return
     res = cleanup.apply(items)
     freed = sum(v["bytes"] for v in res.values())
@@ -106,7 +108,7 @@ def cmd_clean(a) -> None:
 def cmd_watch(a) -> None:
     if not native.is_admin():
         print("Aviso: sin Administrador solo se aíslan tus propios procesos y no se purga la Standby List.")
-    gamemode.watch(load_cfg(), DATA, ROOT / "config.json")
+    gamemode.watch(load_cfg(), DATA, paths.ensure_config())
 
 
 def cmd_restore(a) -> None:
@@ -167,7 +169,7 @@ def cmd_noise(a) -> None:
     print(f"Calibración: juego -> {new_game} · fondo -> {new_bg}  (núcleos físicos ruidosos cedidos al fondo)")
     if a.calibrate:
         cfg["game_cpus"], cfg["background_cpus"] = new_game, new_bg
-        (ROOT / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        paths.CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
         print("Guardado en config.json (pon ambos a null para volver a la detección automática).")
     else:
         print("Aplícalo con --calibrate y compáralo con `zdge bench`.")
@@ -373,7 +375,7 @@ def cmd_auto(a) -> None:
               "Usa ZDGE.bat (se eleva solo).")
     print("\n=== 1/4 PresentMon (captura de FPS)")
     try:
-        print(f"OK: {bench.ensure_presentmon(ROOT / 'tools').name} (firma de Intel verificada)")
+        print(f"OK: {bench.ensure_presentmon(paths.tool_dirs()).name} (firma de Intel verificada)")
     except Exception as e:  # sin red o sin GitHub: el resto funciona igual, solo sin FPS en el historial
         print(f"No disponible ({e}). Se seguirá sin medir FPS.")
     print("\n=== 2/4 Línea base del sistema")
@@ -387,7 +389,7 @@ def cmd_auto(a) -> None:
     print("\n=== 3/4 Diagnóstico")
     cmd_doctor(a)
     print("\n=== 4/4 Modo juego")
-    gamemode.watch(load_cfg(), DATA, ROOT / "config.json")
+    gamemode.watch(load_cfg(), DATA, paths.ensure_config())
 
 
 TASK = "ZDGE"
@@ -406,13 +408,13 @@ def _q(s) -> str:
 
 def cmd_service(a) -> None:
     """Lo que ejecuta la tarea programada: modo juego sin ventana, con registro en data/zdge.log."""
-    DATA.mkdir(exist_ok=True)
+    DATA.mkdir(parents=True, exist_ok=True)
     if LOG.exists() and LOG.stat().st_size > 5 * 2**20:
         LOG.replace(LOG.with_suffix(".log.1"))
     sys.stdout = sys.stderr = open(LOG, "a", encoding="utf-8", buffering=1)
     print(f"\n=== ZDGE en segundo plano · {time.strftime('%Y-%m-%d %H:%M:%S')} · admin={native.is_admin()}")
     try:
-        bench.ensure_presentmon(ROOT / "tools")
+        bench.ensure_presentmon(paths.tool_dirs())
     except Exception as e:
         print(f"PresentMon no disponible ({e}). Se seguirá sin medir FPS.")
     started, parent = time.time(), None
@@ -432,7 +434,7 @@ def cmd_service(a) -> None:
 
     while True:
         try:
-            why = gamemode.watch(load_cfg(), DATA, ROOT / "config.json", stop_when)
+            why = gamemode.watch(load_cfg(), DATA, paths.ensure_config(), stop_when)
             print(f"{time.strftime('%H:%M:%S')} Fin: {why or 'normal'}")
             if why == UPDATED:
                 if parent:

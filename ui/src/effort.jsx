@@ -1,7 +1,7 @@
 // Lo que ZDGE hace, a la vista: el trabajo en directo durante la partida y la revisión del PC paso a paso.
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { timeFmt, useLang, useT } from "./i18n.js";
+import { timeFmt, useL, useLang, useT } from "./i18n.js";
 import {
   CircleCheckIcon,
   CircleExclamationPointIcon,
@@ -13,6 +13,7 @@ import {
   SnowflakeIcon,
   TimerIcon,
   TriangleExclamationPointIcon,
+  PauseIcon,
   ZapIcon,
 } from "./icons.jsx";
 
@@ -41,24 +42,21 @@ export function useActivity() {
 function Bar({ value, max, pulse }) {
   const pct = max ? Math.min(100, (value / max) * 100) : 0;
   return (
-    <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10">
-      <div
-        className={`h-full rounded-full bg-paper ${pulse ? "animate-pulse" : ""}`}
-        style={{ width: `${pulse && !pct ? 100 : pct}%`, transition: "width 600ms ease" }}
-      />
+    <div className="gauge mt-4">
+      <span className={pulse ? "pulse-dot" : ""} style={{ width: `${pulse && !pct ? 100 : pct}%` }} />
     </div>
   );
 }
 
 function Step({ icon: Icon, title, value, sub, children }) {
   return (
-    <li className="rounded-2xl bg-white/5 p-5">
+    <li className="min-w-0 px-6 first:pl-0 last:pr-0">
       <p className="flex items-center gap-2 text-sm text-ash">
-        <Icon aria-hidden={true} className="size-4" strokeWidth={1.75} />
+        <Icon aria-hidden={true} className="size-4 shrink-0" strokeWidth={1.75} />
         {title}
       </p>
-      <p className="wide mt-2 text-3xl font-semibold tabular-nums">{value}</p>
-      <p className="mt-1 min-h-5 truncate text-xs text-ash">{sub}</p>
+      <p className="num mt-3 text-3xl font-bold tracking-[-0.02em]">{value}</p>
+      <p className="mt-1.5 min-h-5 truncate text-xs text-ash">{sub}</p>
       {children}
     </li>
   );
@@ -68,13 +66,14 @@ const TONE_ICON = { ok: CircleCheckIcon, done: ShieldCheckIcon, warn: TriangleEx
 
 function Feed({ items }) {
   const lang = useLang();
+  const L = useL();
   return (
     <ul className="mt-5 max-h-72 space-y-1 overflow-y-auto pr-1" aria-live="polite">
       {items.map((it, i) => {
         const Icon = TONE_ICON[it.tone] ?? CircleCheckIcon;
         return (
           <li
-            key={`${it.t}-${it.text}`}
+            key={`${it.t}-${it.kind}-${i}`}
             className={`feed-in flex items-center gap-3 rounded-xl px-3 py-2 text-sm ${i === 0 ? "bg-white/5" : ""}`}
           >
             <Icon
@@ -82,7 +81,7 @@ function Feed({ items }) {
               className={`size-4 shrink-0 ${it.tone === "warn" ? "text-amber-300" : "text-paper"}`}
               strokeWidth={2}
             />
-            <span className="min-w-0 flex-1 truncate">{it.text}</span>
+            <span className="min-w-0 flex-1 truncate">{L(it.text)}</span>
             <span className="shrink-0 text-xs tabular-nums text-graphite">
               {timeFmt(it.t, lang)}
             </span>
@@ -96,6 +95,7 @@ function Feed({ items }) {
 /** Panel "ZDGE está trabajando": barras de progreso y lista de lo que va haciendo. */
 export function ActivityPanel({ activity: a }) {
   const t = useT();
+  const L = useL();
   const [now, setNow] = useState(Date.now() / 1000);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -106,16 +106,13 @@ export function ActivityPanel({ activity: a }) {
   const svcRunning = a.active && a.svc_total && a.svc_done < a.svc_total && !waiting;
   const minutes = a.since ? Math.max(0, Math.round((now - a.since) / 60)) : 0;
   return (
-    <section className="surface mt-6 rounded-3xl p-7">
+    <section className={`panel cut mt-6 p-8 ${a.active ? "panel-live" : ""}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="wide flex items-center gap-3 text-xl font-semibold">
+        <h2 className="section-title flex items-center gap-3">
           {a.active ? (
-            <span className="relative flex size-3">
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-              <span className="relative inline-flex size-3 rounded-full bg-emerald-400" />
-            </span>
+            <span className="pulse-dot inline-flex size-2.5 rounded-full bg-volt" />
           ) : (
-            <ShieldCheckIcon aria-hidden={true} className="size-5" />
+            <ShieldCheckIcon aria-hidden={true} className="size-5 text-volt" />
           )}
           {a.active
             ? t(`ZDGE is working for ${a.game}`, `ZDGE está trabajando para ${a.game}`)
@@ -127,7 +124,7 @@ export function ActivityPanel({ activity: a }) {
         {a.active && <span className="text-sm text-ash">{t(`${minutes} min of play`, `${minutes} min de partida`)}</span>}
       </div>
 
-      <ul className="mt-6 grid grid-cols-3 gap-4">
+      <ul className="mt-6 grid grid-cols-3 divide-x divide-white/[0.07]">
         <Step
           icon={CpuIcon}
           title={t("Apps kept away from the game", "Apps apartadas del juego")}
@@ -137,7 +134,7 @@ export function ActivityPanel({ activity: a }) {
           <Bar value={a.apps} max={Math.max(a.apps, 1)} />
         </Step>
         <Step
-          icon={ZapIcon}
+          icon={PauseIcon}
           title={t("Services paused", "Servicios en pausa")}
           value={a.svc_total ? `${a.svc_stopped}` : a.svc_legacy ? t("Yes", "Sí") : "–"}
           sub={
@@ -148,8 +145,8 @@ export function ActivityPanel({ activity: a }) {
                 )
               : svcRunning
                 ? t(
-                    `Pausing ${a.svc_current ?? "…"} (${a.svc_done}/${a.svc_total})`,
-                    `Pausando ${a.svc_current ?? "…"} (${a.svc_done}/${a.svc_total})`,
+                    `Pausing ${L(a.svc_current) || "…"} (${a.svc_done}/${a.svc_total})`,
+                    `Pausando ${L(a.svc_current) || "…"} (${a.svc_done}/${a.svc_total})`,
                   )
                 : a.svc_total
                   ? t(`${a.svc_done} of ${a.svc_total} checked`, `${a.svc_done} revisados de ${a.svc_total}`)
@@ -207,8 +204,9 @@ function scanLabel(key, t) {
 }
 
 /** "Revisar mi PC": comprobaciones reales, una detrás de otra, con barra de progreso. */
-export function ScanCard() {
+export function ScanCard({ go }) {
   const t = useT();
+  const L = useL();
   const [s, setS] = useState(null);
   useEffect(() => {
     invoke("pc_scan_status").then((r) => r.steps.length && setS(r)).catch(() => {});
@@ -223,7 +221,7 @@ export function ScanCard() {
   const pct = s ? Math.round(((s.steps.length + (s.running ? 0.5 : 0)) / s.total) * 100) : 0;
 
   return (
-    <section className="surface mt-6 rounded-3xl p-7">
+    <section className="panel cut mt-6 p-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="wide flex items-center gap-3 text-xl font-semibold">
@@ -272,8 +270,13 @@ export function ScanCard() {
                     strokeWidth={2}
                   />
                   <span className="min-w-0">
-                    <span className="block font-semibold">{x.title}</span>
-                    <span className="mt-1 block text-sm leading-relaxed text-ash">{x.text}</span>
+                    <span className="block font-semibold">{L(x.title)}</span>
+                    <span className="mt-1 block text-sm leading-relaxed text-ash">{L(x.text)}</span>
+                    {x.action === "clean" && go && (
+                      <button type="button" className="link-u mt-2 text-sm font-semibold text-paper" onClick={() => go("clean")}>
+                        {t("Open Cleanup", "Abrir Limpieza")} →
+                      </button>
+                    )}
                   </span>
                 </li>
               );

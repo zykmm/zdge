@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 
 // La interfaz habla con el motor de ZDGE (ui_server.py) en vez de con Tauri: los módulos de Tauri se
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const bridge = fileURLToPath(new URL('./src/zdge-bridge.js', import.meta.url));
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   clearScreen: false,
   resolve: {
     alias: {

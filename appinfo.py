@@ -2,8 +2,9 @@
 
 - Nombre: la "Descripción del archivo" del .exe (Brave Browser, Epic Games Launcher...), o el nombre del producto si
   la descripción no sirve (vacía, o solo repite el nombre del .exe).
-- Icono: el del propio .exe a 256x256 (nítido en pantallas 4K), como PNG con transparencia. Se guarda en
-  data/icons/ para no volver a extraerlo.
+- Icono: el del propio .exe a 256x256 (nítido en pantallas 4K), como PNG con transparencia; si el .exe no trae
+  (apps de la Store y del sistema), el logo que declara su paquete; y si tampoco, el icono genérico de aplicación
+  de Windows, como hace el Administrador de tareas. Se guarda en data/icons/ para no volver a extraerlo.
 """
 import contextlib
 import ctypes
@@ -160,26 +161,136 @@ def _hicon_to_png(hicon) -> bytes | None:
                 _gdi32.DeleteObject(hbm)
 
 
-def icon_png(path: str, cache_dir: Path | None = None) -> bytes | None:
-    """Icono del .exe a 256x256 en PNG, o None si no tiene (apps de la Store, procesos protegidos...)."""
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+
+
+def _image_png(path: Path) -> bytes | None:
+    """Una imagen (.png/.jpg del launcher o de la Store) como icono cuadrado de 256 px con transparencia."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGBA")
+    except (OSError, ValueError):
+        return None
+    if (bbox := im.getchannel("A").getbbox()) is None:
+        return None
+    im = im.crop(bbox)  # los logos de la Store traen margen transparente: el icono llena su hueco como los demás
+    side = max(im.size)
+    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    sq.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+    sq = sq.resize((ICON_SIZE, ICON_SIZE), Image.LANCZOS)
+    out = io.BytesIO()
+    sq.save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+
+def _exe_png(path: Path) -> bytes | None:
+    hicon, iid = wintypes.HICON(), wintypes.UINT()
+    n = _user32.PrivateExtractIconsW(str(path), 0, ICON_SIZE, ICON_SIZE, ctypes.byref(hicon), ctypes.byref(iid), 1, 0)
+    if n in (0, 0xFFFFFFFF) or not hicon:
+        return None
+    try:
+        return _hicon_to_png(hicon)
+    finally:
+        _user32.DestroyIcon(hicon)
+
+
+_QUAL = re.compile(r"\.(?:(?:scale|targetsize)-(\d+))?(?:_altform-([a-z]+))?(?:_[a-z]+-[a-z]+)*$", re.I)
+
+
+def _best_asset(folder: Path, logo: str) -> Path | None:
+    """'Assets\\AppList.png' -> la variante más nítida que exista: AppList.targetsize-256_altform-unplated.png, ...
+    'unplated' es el icono sin la placa de color de fondo, el que Windows enseña en la barra de tareas."""
+    rel = Path(logo.replace("\\", "/"))
+    base, ext = rel.stem.lower(), rel.suffix.lower()
+    exact = folder / rel
+    best, score = (exact if exact.is_file() else None), -1.0
+    with contextlib.suppress(OSError):
+        for f in (folder / rel.parent).iterdir():
+            n = f.name.lower()
+            if not (n.startswith(base + ".") and n.endswith(ext)):
+                continue
+            m = _QUAL.search(n[len(base):-len(ext)] if ext else n[len(base):])
+            if not m:
+                continue
+            size, alt = int(m.group(1) or 100), (m.group(2) or "").lower()
+            sc = size + (1000 if alt == "unplated" else 0) - (2000 if alt in ("lightunplated", "colorful") else 0)
+            sc -= 500 if "theme-light" in n or "contrast" in n else 0
+            if sc > score:
+                best, score = f, sc
+    return best
+
+
+def package_logo(path: str) -> Path | None:
+    """Logo de una app de la Store o del sistema (WindowsApps, SystemApps): el .exe no trae icono, lo declara el
+    AppxManifest.xml de su paquete. Busca el manifiesto subiendo desde el .exe y elige el logo de su aplicación."""
+    p = Path(path)
+    for folder in list(p.parents)[:12]:
+        xml = ""
+        for name in ("AppxManifest.xml", "MicrosoftGame.config"):  # MicrosoftGame.config: juegos de Xbox para PC
+            with contextlib.suppress(OSError):
+                xml = (folder / name).read_text(encoding="utf-8", errors="ignore")
+                break
+        if not xml:
+            continue
+        rel = str(p.relative_to(folder)).replace("/", "\\").lower()
+        apps = re.findall(r"<Application\b(.*?)</Application>", xml, re.S | re.I) or [xml]
+        app = next((a for a in apps if f'executable="{rel}"' in a.lower()), apps[0])
+        for attr in ("Square44x44Logo", "Square150x150Logo", "StoreLogo", "Logo"):
+            if m := re.search(rf'\b{attr}="([^"]+)"', app) or re.search(rf"<{attr}>([^<]+)</{attr}>", xml):
+                if found := _best_asset(folder, m.group(1)):
+                    return found
+        return None
+    return None
+
+
+@lru_cache(maxsize=1)
+def generic_png() -> bytes | None:
+    """El icono genérico de aplicación de Windows (shell32.dll, índice 2)."""
+    import os
+
+    hicon, iid = wintypes.HICON(), wintypes.UINT()
+    dll = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "shell32.dll")
+    n = _user32.PrivateExtractIconsW(dll, 2, ICON_SIZE, ICON_SIZE, ctypes.byref(hicon), ctypes.byref(iid), 1, 0)
+    if n in (0, 0xFFFFFFFF) or not hicon:
+        return None
+    try:
+        return _hicon_to_png(hicon)
+    finally:
+        _user32.DestroyIcon(hicon)
+
+
+def icon_png(path: str, cache_dir: Path | None = None, generic: bool = True) -> bytes | None:
+    """Icono a 256x256 en PNG con transparencia: de un .exe/.ico, de una imagen, o del logo de su paquete de la Store.
+    None si de verdad no tiene (procesos protegidos del sistema)."""
     p = Path(path)
     try:
-        key = hashlib.sha1(f"{p}|{p.stat().st_mtime_ns}|{ICON_SIZE}".encode()).hexdigest()[:20]
+        key = hashlib.sha1(f"v2|{p}|{p.stat().st_mtime_ns}|{ICON_SIZE}|{generic}".encode()).hexdigest()[:20]
     except OSError:
         return None
     cached = cache_dir / f"{key}.png" if cache_dir else None
     if cached and cached.exists():
         return cached.read_bytes() or None  # vacío = ya se intentó y no tiene icono
-    hicon, iid = wintypes.HICON(), wintypes.UINT()
-    n = _user32.PrivateExtractIconsW(str(p), 0, ICON_SIZE, ICON_SIZE, ctypes.byref(hicon), ctypes.byref(iid), 1, 0)
-    png = None
-    if n not in (0, 0xFFFFFFFF) and hicon:
-        try:
-            png = _hicon_to_png(hicon)
-        finally:
-            _user32.DestroyIcon(hicon)
+    if p.suffix.lower() in IMAGE_SUFFIXES:
+        png = _image_png(p)
+    else:
+        png = _exe_png(p)
+        if png is None and (logo := package_logo(str(p))):
+            png = _image_png(logo)
+        if png is None and generic and p.suffix.lower() == ".exe":
+            png = generic_png()  # como el Administrador de tareas: el icono de aplicación de Windows
     if cached:
         with contextlib.suppress(OSError):
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_bytes(png or b"")
     return png
+
+
+def best_icon(sources: list[str], cache_dir: Path | None = None) -> bytes | None:
+    """El primer icono de verdad entre varias fuentes (icono del launcher, .exe, caché de la tienda); si ninguna lo
+    tiene, el genérico de Windows."""
+    for src in sources:
+        if src and (png := icon_png(src, cache_dir, generic=False)):
+            return png
+    return generic_png() if any(sources) else None

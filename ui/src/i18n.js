@@ -58,3 +58,8 @@ export function LanguageProvider({ children, value, onChange }) {
   };
   return createElement(Language.Provider, { value: lang }, typeof children === "function" ? children(lang, set) : children);
 }
+/** Textos que manda el motor en los dos idiomas ({es, en}): elige el de la interfaz. Acepta texto plano también. */
+export function useL() {
+  const lang = useLang();
+  return useMemo(() => (v) => (v && typeof v === "object" ? (v[lang] ?? v.es ?? "") : (v ?? "")), [lang]);
+}

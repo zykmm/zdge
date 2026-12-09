@@ -1,9 +1,10 @@
 // Ayuda de ZDGE: qué hace, qué no toca y cómo salir de un apuro. Copyright (C) 2026 ZDGE contributors. GPL-3.0-only.
+import { invoke } from "@tauri-apps/api/core";
 import { useT } from "./i18n.js";
 import {
   CircleCheckIcon,
   ExternalLinkIcon,
-  InfoIcon,
+  PlusIcon,
   ShieldCheckIcon,
   TriangleExclamationPointIcon,
   XIcon,
@@ -11,7 +12,7 @@ import {
 
 function Section({ title, lead, children }) {
   return (
-    <section className="surface mt-6 rounded-3xl p-7">
+    <section className="panel cut mt-6 p-7">
       <h2 className="wide text-xl font-semibold">{title}</h2>
       {lead && <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ash">{lead}</p>}
       <div className="mt-5">{children}</div>
@@ -21,11 +22,11 @@ function Section({ title, lead, children }) {
 
 function Faq({ q, a }) {
   return (
-    <details className="group rounded-2xl bg-white/5 px-5 py-4">
+    <details className="group rounded-2xl bg-white/5 px-5 py-4 open:bg-white/[0.07]">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-sm font-semibold">
         {q}
-        <span className="text-ash transition-transform group-open:rotate-45">
-          <InfoIcon aria-hidden="true" className="size-4" />
+        <span className="text-ash transition-transform duration-300 group-open:rotate-45">
+          <PlusIcon aria-hidden="true" className="size-4" />
         </span>
       </summary>
       <p className="mt-3 text-sm leading-relaxed text-ash">{a}</p>
@@ -36,9 +37,9 @@ function Faq({ q, a }) {
 export function HelpPage({ go }) {
   const t = useT();
   return (
-    <div className="px-10 py-10">
-      <h1 className="display text-5xl">{t("Help", "Ayuda")}</h1>
-      <p className="mt-4 max-w-2xl leading-relaxed text-ash">
+    <div className="page">
+      <h1 className="display-x text-5xl"><span className="slant">{t("Help", "Ayuda")}</span></h1>
+      <p className="lead mt-4">
         {t(
           "ZDGE measures your PC while you play, isolates noise, and puts everything back when you close the game. If something looks wrong, start here.",
           "ZDGE mide tu PC mientras juegas, aparta el ruido y lo deja todo como estaba al cerrar el juego. Si algo va mal, empieza aquí.",
@@ -144,8 +145,8 @@ export function HelpPage({ go }) {
           <li className="flex items-start gap-3 rounded-2xl bg-white/5 px-4 py-3">
             <XIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ash" strokeWidth={2} />
             {t(
-              "To remove ZDGE: Task Manager > Startup apps > Disable, then run python zdge.py uninstall from the install folder.",
-              "Para quitar ZDGE: Administrador de tareas > Aplicaciones de arranque > Deshabilitar, y luego ejecuta python zdge.py uninstall desde la carpeta de instalación.",
+              "To remove ZDGE: Settings › Apps › Installed apps › ZDGE › Uninstall. It restores any active session first.",
+              "Para quitar ZDGE: Configuración › Aplicaciones › Aplicaciones instaladas › ZDGE › Desinstalar. Antes restaura cualquier sesión activa.",
             )}
           </li>
         </ul>
@@ -154,18 +155,18 @@ export function HelpPage({ go }) {
       <Section
         title={t("Command line", "Línea de comandos")}
         lead={t(
-          "Useful when the window will not open. Run these from the install folder.",
-          "Útiles cuando la ventana no abre. Ejecútalas desde la carpeta de instalación.",
+          "For advanced checks. Open a terminal in the install folder; the installer ships its own Python in runtime\\.",
+          "Para comprobaciones avanzadas. Abre una terminal en la carpeta de instalación; el instalador trae su propio Python en runtime\\.",
         )}
       >
         <ul className="grid gap-2 font-mono text-sm">
           {[
-            "python zdge.py clean --apply",
-            "python zdge.py doctor",
-            "python zdge.py noise",
-            "python zdge.py blame",
-            "python zdge.py history",
-            "python zdge.py pacing",
+            "runtime\\python.exe zdge.py clean --apply",
+            "runtime\\python.exe zdge.py doctor",
+            "runtime\\python.exe zdge.py noise",
+            "runtime\\python.exe zdge.py blame",
+            "runtime\\python.exe zdge.py history",
+            "runtime\\python.exe zdge.py pacing",
           ].map((cmd) => (
             <li key={cmd} className="rounded-xl bg-black/40 px-4 py-3 text-paper">
               {cmd}
@@ -177,8 +178,10 @@ export function HelpPage({ go }) {
           <a
             className="inline-flex items-center gap-1 text-paper underline decoration-transparent underline-offset-2 hover:decoration-paper"
             href="https://github.com/zykmm/zdge"
-            target="_blank"
-            rel="noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              invoke("open_url", { url: "https://github.com/zykmm/zdge" });
+            }}
           >
             github.com/zykmm/zdge
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
