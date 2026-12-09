@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-09
+
+### Changed
+
+- Cleanup starts deleting right away. "Clean" reuses the scan already on screen instead of scanning the whole disk
+  again (the bar sat at 0 % for about a minute), deletes while it walks each folder on 8 threads, and shows a progress
+  bar. Cleaned items leave the list without another scan.
+
+### Fixed
+
+- Switching tabs during a cleanup lost it: the scan, your selection, the progress and the result now stay when you
+  come back. The Apps tab keeps its list and measured sizes too.
+- Opening `uninstall.exe` from the ZDGE folder showed the installer. It now opens the uninstaller, as it already did
+  from Settings > Apps > Installed apps.
+
 ## [1.1.2] - 2026-12-09
 
 ### Changed

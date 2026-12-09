@@ -28,8 +28,18 @@ fn arg_value(name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+/// Desinstalar: con --uninstall (lo pasa «Aplicaciones instaladas» de Windows) o al abrir a mano el uninstall.exe
+/// que queda en la carpeta de ZDGE, que no recibe argumentos.
+fn is_uninstall() -> bool {
+    arg("--uninstall")
+        || env::current_exe()
+            .ok()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().eq_ignore_ascii_case("uninstall")))
+            .unwrap_or(false)
+}
+
 fn mode() -> &'static str {
-    if arg("--uninstall") {
+    if is_uninstall() {
         "uninstall"
     } else if arg("--demo") || PAYLOAD.is_empty() {
         "demo"
@@ -287,7 +297,7 @@ fn info() -> Value {
     let dir = install_dir();
     json!({
         "mode": mode(),
-        "demo_of": if arg("--uninstall") { "uninstall" } else { "install" },
+        "demo_of": if is_uninstall() { "uninstall" } else { "install" },
         "version": VERSION,
         "dir": dir.display().to_string(),
         "upgrade": dir.join("ZDGE.exe").is_file(),
@@ -331,7 +341,7 @@ fn open_repo() {
 
 /// El desinstalador no puede borrar la carpeta desde la que corre: se copia a %TEMP% y sigue desde ahí.
 fn relaunch_from_temp() -> bool {
-    if !arg("--uninstall") || arg("--dir") {
+    if !is_uninstall() || arg("--dir") {
         return false;
     }
     let Ok(me) = env::current_exe() else { return false };
