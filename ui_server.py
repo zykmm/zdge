@@ -974,21 +974,52 @@ def gm_list_processes(_a=None):
 
 # ---------------------------------------------------------------- historial: lo que ZDGE cambió y se puede deshacer
 
+_CLEAN = {"at": 0.0, "items": []}  # último escaneo de Limpieza: «Limpiar» lo reutiliza en vez de volver a medir
+_CLEAN_LOCK = threading.Lock()
+CLEAN_FRESH_S = 15 * 60
+
+
 def cleanup_preview(_a=None):
     import cleanup
-    return {"items": cleanup.find(), "min_age_hours": cleanup.MIN_AGE_HOURS}
+    items = cleanup.find()
+    _CLEAN.update(at=time.time(), items=items)
+    return {"items": items, "min_age_hours": cleanup.MIN_AGE_HOURS}
 
 
 def cleanup_apply(a=None):
-    """Borra solo las categorías elegidas en la interfaz (todas si no se elige ninguna)."""
+    """Borra solo las categorías elegidas en la interfaz (todas si no se elige ninguna). Usa el escaneo que ya ve la
+    interfaz si es reciente (medir todo otra vez tardaba un minuto con la barra parada en 0 %); si no, mide solo las
+    categorías elegidas. Emite cleanup://progress mientras borra."""
     import cleanup
-    wanted = set((a or {}).get("ids") or [])
-    items = [i for i in cleanup.find() if not wanted or i["id"] in wanted]
+    if not _CLEAN_LOCK.acquire(blocking=False):
+        raise RuntimeError("Ya hay una limpieza en marcha")
+    try:
+        return _cleanup_apply(cleanup, set((a or {}).get("ids") or []))
+    finally:
+        _CLEAN_LOCK.release()
+
+
+def _cleanup_apply(cleanup, wanted: set[str]):
+    if time.time() - _CLEAN["at"] < CLEAN_FRESH_S and _CLEAN["items"]:
+        items = [i for i in _CLEAN["items"] if not wanted or i["id"] in wanted]
+    else:
+        emit("cleanup://progress", {"pct": 0, "bytes": 0, "total": 0, "measuring": True})
+        items = cleanup.find(only=wanted or None)
     if not items:
-        return {"files": 0, "bytes": 0, "errors": 0}
-    res = cleanup.apply(items)
-    return {"files": sum(v["files"] for v in res.values()), "bytes": sum(v["bytes"] for v in res.values()),
-            "errors": sum(v["errors"] for v in res.values())}
+        return {"files": 0, "bytes": 0, "errors": 0, "by_id": {}}
+    total = sum(i.get("bytes", 0) for i in items)
+
+    def progress(done_bytes, total_bytes, pct):
+        emit("cleanup://progress", {"pct": pct, "bytes": done_bytes, "total": total_bytes})
+
+    emit("cleanup://progress", {"pct": 0, "bytes": 0, "total": total})
+    res = cleanup.apply(items, progress=progress)
+    out = {"files": sum(v["files"] for v in res.values()), "bytes": sum(v["bytes"] for v in res.values()),
+           "errors": sum(v["errors"] for v in res.values()), "by_id": res}
+    # el escaneo guardado ya no vale para lo que se acaba de limpiar
+    _CLEAN["items"] = [i for i in _CLEAN["items"] if i["id"] not in res]
+    emit("cleanup://progress", {"pct": 100, "bytes": out["bytes"], "total": total, "done": True})
+    return out
 
 
 # ---------------------------------------------------------------- apps instaladas: desinstalar por peso y quitar restos

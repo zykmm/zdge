@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ZDGE contributors. GPL-3.0-only.
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useL, useT, useLang, numberFmt, dateTimeFmt } from "./i18n.js";
 import { Sparkline, fmtNum } from "./charts.jsx";
 import { PageHead } from "./page.jsx";
@@ -195,54 +196,85 @@ const GROUP_NOTE = {
   apps: (t) => t("App cache", "Caché de app"),
 };
 
+// Limpieza vive fuera de la página: el escaneo, lo elegido, la limpieza en marcha (con su barra) y el resultado
+// siguen ahí aunque cambies de pestaña a mitad, porque React desmonta la página al salir de ella.
+const clean = { data: null, picked: new Set(), error: null, done: null, scanning: false, job: null };
+const cleanSubs = new Set();
+const setClean = (patch) => {
+  Object.assign(clean, patch);
+  cleanSubs.forEach((f) => f());
+};
+
+function useClean() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    cleanSubs.add(f);
+    return () => cleanSubs.delete(f);
+  }, []);
+  return clean;
+}
+
+function scanClean() {
+  if (clean.scanning || clean.job) return;
+  setClean({ scanning: true, error: null, data: null, done: null });
+  invoke("cleanup_preview")
+    .then((r) => setClean({ data: r, picked: new Set((r?.items ?? []).filter((i) => i.default).map((i) => i.id)) }))
+    .catch((e) => setClean({ error: String(e) }))
+    .finally(() => setClean({ scanning: false }));
+}
+
+async function runClean(ids, total) {
+  if (clean.job) return;
+  setClean({ done: null, error: null, job: { pct: 0, bytes: 0, total } });
+  const off = await listen("cleanup://progress", ({ payload }) => clean.job && setClean({ job: { ...clean.job, ...payload } }));
+  try {
+    const res = await invoke("cleanup_apply", { ids });
+    // lo limpiado sale de la lista sin volver a medir todo (eso costaba otro minuto); lo que quedó en uso se queda
+    const by = res?.by_id ?? {};
+    const items = (clean.data?.items ?? []).flatMap((i) => {
+      const r = by[i.id];
+      if (!r) return [i];
+      const left = Math.max(0, (i.bytes || 0) - (r.bytes || 0));
+      return r.errors && left ? [{ ...i, bytes: left, files: r.errors }] : [];
+    });
+    const still = new Set(items.map((i) => i.id));
+    setClean({ done: res, data: clean.data && { ...clean.data, items }, picked: new Set([...clean.picked].filter((id) => still.has(id))) });
+  } catch (e) {
+    setClean({ error: String(e) });
+  } finally {
+    off();
+    setClean({ job: null });
+  }
+}
+
 export function CleanupPage() {
   const t = useT();
   const L = useL();
   const lang = useLang();
-  const [data, setData] = useState(null);
-  const [picked, setPicked] = useState(new Set());
-  const [error, setError] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const S = useClean();
   const [confirm, setConfirm] = useState(false);
-  const [done, setDone] = useState(null);
-
-  const load = useCallback(() => {
-    setError(null);
-    setData(null);
-    invoke("cleanup_preview")
-      .then((r) => {
-        setData(r);
-        setPicked(new Set((r?.items ?? []).filter((i) => i.default).map((i) => i.id)));
-      })
-      .catch((e) => setError(String(e)));
-  }, []);
+  const { data, picked, error, done } = S;
+  const prog = S.job;
+  const busy = !!S.job;
+  const load = scanClean;
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!clean.data && !clean.scanning && !clean.error) scanClean(); // al volver a la pestaña no se repite: «Revisar otra vez»
+  }, []);
 
   const items = data?.items ?? [];
   const chosen = items.filter((i) => picked.has(i.id));
   const total = chosen.reduce((s, i) => s + (i.bytes || 0), 0);
-  const toggle = (id) =>
-    setPicked((p) => {
-      const n = new Set(p);
-      n.has(id) ? n.delete(id) : n.add(id);
-      return n;
-    });
+  const toggle = (id) => {
+    const n = new Set(clean.picked);
+    n.has(id) ? n.delete(id) : n.add(id);
+    setClean({ picked: n });
+  };
 
-  const run = async () => {
+  const run = () => {
     setConfirm(false);
-    setBusy(true);
-    setDone(null);
-    try {
-      setDone(await invoke("cleanup_apply", { ids: [...picked] }));
-      load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+    runClean([...picked], total);
   };
 
   return (
@@ -267,6 +299,23 @@ export function CleanupPage() {
             {done.errors ? ` ${t(`${fmtNum(done.errors, 0, lang)} were in use or need administrator rights and stayed.`, `${fmtNum(done.errors, 0, lang)} estaban en uso o necesitan permisos de administrador y se quedaron.`)}` : ""}
           </span>
         </p>
+      )}
+      {busy && prog && (
+        <div className="panel cut cut-sm mt-6 max-w-2xl p-5" role="status" aria-live="polite">
+          <div className="flex items-center justify-between text-sm">
+            <span className="flex items-center gap-2 font-semibold">
+              <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin text-volt" />
+              {prog.measuring ? t("Measuring what you picked…", "Midiendo lo elegido…") : t("Cleaning…", "Limpiando…")}
+            </span>
+            <span className="num font-bold tabular-nums">{prog.pct ?? 0}%</span>
+          </div>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10">
+            <div className="h-full rounded-full bg-volt transition-[width] duration-200 ease-out" style={{ width: `${prog.pct ?? 0}%` }} />
+          </div>
+          <p className="mt-2 text-xs text-ash tabular-nums">
+            {fmtBytes(prog.bytes ?? 0, lang)} / {fmtBytes(prog.total ?? 0, lang)}
+          </p>
+        </div>
       )}
       {!data && !error && (
         <p className="mt-10 flex items-center gap-2 text-ash" role="status">

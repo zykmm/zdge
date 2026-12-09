@@ -15,7 +15,9 @@ import contextlib
 import ctypes
 import os
 import stat
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from pathlib import Path
 
@@ -218,10 +220,12 @@ def to_recycle_bin(targets: list[Path]) -> bool:
 
 # ---------------------------------------------------------------- API
 
-def find(min_age_hours: float = MIN_AGE_HOURS) -> list[dict]:
-    """Qué se puede limpiar ahora, por categoría, de mayor a menor."""
+def find(min_age_hours: float = MIN_AGE_HOURS, only: set[str] | None = None) -> list[dict]:
+    """Qué se puede limpiar ahora, por categoría, de mayor a menor. `only`: medir solo esas categorías."""
     out = []
     for key, group, es, en, default, roots in _roots():
+        if only is not None and key not in only:
+            continue
         size = n = 0
         for root in roots:
             for _p, sz in _candidates(key, root, min_age_hours * 3600):
@@ -231,7 +235,7 @@ def find(min_age_hours: float = MIN_AGE_HOURS) -> list[dict]:
             out.append({"id": key, "group": group, "title": {"es": es, "en": en},
                         "path": str(roots[0]) + (f"  (+{len(roots) - 1})" if len(roots) > 1 else ""),
                         "bytes": size, "files": n, "default": default, "recycle": key == "old_installers"})
-    size, n = _recycle_bin()
+    size, n = _recycle_bin() if only is None or "recycle_bin" in only else (0, 0)
     if n:
         group, es, en, default = SPECIAL["recycle_bin"]
         out.append({"id": "recycle_bin", "group": group, "title": {"es": es, "en": en}, "path": "",
@@ -240,31 +244,66 @@ def find(min_age_hours: float = MIN_AGE_HOURS) -> list[dict]:
     return out
 
 
-def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS) -> dict:
+def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None) -> dict:
     """Limpia las categorías indicadas. Devuelve {id: {bytes, files, errors}}.
-    Regenerables: borrado directo. Instaladores de Descargas: a la papelera. Papelera: se vacía."""
+    Regenerables: borrado directo en paralelo. Instaladores de Descargas: a la papelera. Papelera: se vacía.
+    progress(bytes_hechos, bytes_totales, pct) se llama cuando el porcentaje avanza, para la barra de la interfaz."""
     wanted = {i["id"] for i in items}
     out: dict[str, dict] = {i: {"bytes": 0, "files": 0, "errors": 0} for i in wanted}
+    total = sum(i.get("bytes", 0) for i in items) or 1
+    lock = threading.Lock()
+    done = 0
+    last_pct = -1
+
+    def report() -> None:
+        nonlocal last_pct
+        if not progress:
+            return
+        pct = min(100, int(done * 100 / total))
+        if pct != last_pct:
+            last_pct = pct
+            progress(min(done, total), total, pct)
+
+    report()  # 0 %
     for key, _g, _es, _en, _d, roots in _roots():
         if key not in wanted:
             continue
         r = out[key]
         for root in roots:
-            found = list(_candidates(key, root, min_age_hours * 3600))
             if key == "old_installers":
+                found = list(_candidates(key, root, min_age_hours * 3600))
                 if to_recycle_bin([p for p, _ in found]):
                     r["files"] += len(found)
-                    r["bytes"] += sum(sz for _, sz in found)
+                    b = sum(sz for _, sz in found)
+                    r["bytes"] += b
+                    with lock:
+                        done += b
+                        report()
                 else:
                     r["errors"] += len(found)
                 continue
-            for p, sz in found:
+
+            def rm(item):  # noqa: B023  (r/root son de esta iteración; el pool termina antes de la siguiente)
+                nonlocal done
+                p, sz = item
                 try:
                     p.unlink()
-                    r["bytes"] += sz
-                    r["files"] += 1
+                    ok = True
                 except OSError:
-                    r["errors"] += 1
+                    ok = False
+                with lock:
+                    if ok:
+                        r["bytes"] += sz
+                        r["files"] += 1
+                        done += sz
+                    else:
+                        r["errors"] += 1
+                    report()
+
+            # se borra mientras se recorre la carpeta: map() encola cada archivo según aparece y los 8 hilos empiezan
+            # ya, así la barra avanza desde el primer segundo en vez de esperar a que acabe el recorrido
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                list(ex.map(rm, _candidates(key, root, min_age_hours * 3600)))
             # subcarpetas que hayan quedado vacías, de dentro afuera; la raíz nunca
             for dirpath, _d2, _f in sorted(os.walk(root, followlinks=False), key=lambda w: -len(w[0])):
                 d = Path(dirpath)
@@ -275,8 +314,13 @@ def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS) -> dict:
         size, n = _recycle_bin()
         if _empty_recycle_bin():
             out["recycle_bin"] = {"bytes": size, "files": n, "errors": 0}
+            with lock:
+                done += size
+                report()
         else:
             out["recycle_bin"] = {"bytes": 0, "files": 0, "errors": n}
+    if progress:
+        progress(total, total, 100)
     return out
 
 

@@ -30,13 +30,16 @@ const SORTS = [
   { id: "date", en: "Date", es: "Fecha" },
 ];
 
+// La lista de apps y los filtros se guardan a nivel de módulo para no re-medir los tamaños al cambiar de pestaña.
+const appsCache = { data: null, query: "", sort: "size" };
+
 export function AppsPage() {
   const t = useT();
   const lang = useLang();
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(appsCache.data);
   const [error, setError] = useState(null);
-  const [query, setQuery] = useState("");
-  const [sort, setSort] = useState("size");
+  const [query, setQuery] = useState(appsCache.query);
+  const [sort, setSort] = useState(appsCache.sort);
   const [confirm, setConfirm] = useState(null);
   const [job, setJob] = useState(null); // {id, name, state, leftovers, removed}
   const [picked, setPicked] = useState(new Set());
@@ -54,7 +57,13 @@ export function AppsPage() {
       .catch((e) => setError(String(e)));
   }, []);
   useEffect(() => {
-    load();
+    appsCache.data = data;
+    appsCache.query = query;
+    appsCache.sort = sort;
+  }, [data, query, sort]);
+
+  useEffect(() => {
+    if (appsCache.data == null || appsCache.data.sizing) load(); // sigue midiendo tamaños si quedaron a medias
     return () => clearTimeout(timer.current);
   }, [load]);
 
