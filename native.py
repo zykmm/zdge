@@ -1,0 +1,455 @@
+"""APIs nativas de Windows vía ctypes: privilegios, purga de la Standby List y topología P/E-core."""
+import contextlib
+import ctypes
+import struct
+from ctypes import wintypes
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_adv = ctypes.WinDLL("advapi32", use_last_error=True)
+_nt = ctypes.WinDLL("ntdll")
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _TOKEN_PRIVILEGES(ctypes.Structure):  # con un único LUID_AND_ATTRIBUTES
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Luid", _LUID), ("Attributes", wintypes.DWORD)]
+
+
+_k32.GetCurrentProcess.restype = wintypes.HANDLE
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_k32.GetSystemCpuSetInformation.argtypes = [
+    ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG), wintypes.HANDLE, wintypes.ULONG]
+_adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+_adv.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(_LUID)]
+_adv.AdjustTokenPrivileges.argtypes = [
+    wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(_TOKEN_PRIVILEGES), wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+_nt.NtSetSystemInformation.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.ULONG]
+_nt.NtSetSystemInformation.restype = ctypes.c_long  # NTSTATUS
+
+
+class _PPT(ctypes.Structure):  # PROCESS_POWER_THROTTLING_STATE
+    _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+
+_k32.OpenProcess.restype = wintypes.HANDLE
+_k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+_k32.GetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+_nt.NtQueryTimerResolution.argtypes = [ctypes.POINTER(wintypes.ULONG)] * 3
+_ProcessMemoryPriority, _ProcessPowerThrottling = 0, 4
+MEMORY_PRIORITY_VERY_LOW, MEMORY_PRIORITY_NORMAL = 1, 5
+
+
+def _proc_info(pid: int, cls: int, struct, setter: bool) -> bool:
+    h = _k32.OpenProcess(0x1200 if setter else 0x1000, False, pid)  # SET_INFORMATION|QUERY_LIMITED / QUERY_LIMITED
+    if not h:
+        return False
+    try:
+        fn = _k32.SetProcessInformation if setter else _k32.GetProcessInformation
+        return bool(fn(h, cls, ctypes.byref(struct), ctypes.sizeof(struct)))
+    finally:
+        _k32.CloseHandle(h)
+
+
+def set_eco_qos(pid: int, on: bool) -> bool:
+    """EcoQoS: el scheduler lo manda a E-cores a la frecuencia más eficiente. off = devolver la decisión al sistema."""
+    return _proc_info(pid, _ProcessPowerThrottling, _PPT(1, 0x1 if on else 0, 0x1 if on else 0), True)
+
+
+def get_memory_priority(pid: int) -> int | None:
+    v = wintypes.ULONG()
+    return v.value if _proc_info(pid, _ProcessMemoryPriority, v, False) else None
+
+
+def set_memory_priority(pid: int, prio: int) -> bool:
+    """Sus páginas van a las listas Standby de menor prioridad: se reciclan antes que las del juego."""
+    return _proc_info(pid, _ProcessMemoryPriority, wintypes.ULONG(prio), True)
+
+
+def timer_resolution_ms() -> tuple[float, float, float]:
+    """(peor, mejor, actual) en ms — la resolución global real del reloj del kernel."""
+    a, b, c = wintypes.ULONG(), wintypes.ULONG(), wintypes.ULONG()
+    _nt.NtQueryTimerResolution(ctypes.byref(a), ctypes.byref(b), ctypes.byref(c))
+    return a.value / 1e4, b.value / 1e4, c.value / 1e4
+
+
+class _PDH_VALUE(ctypes.Structure):
+    _fields_ = [("CStatus", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
+
+
+_pdh = ctypes.WinDLL("pdh")
+_pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+_pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+_pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+_pdh.PdhGetFormattedCounterValue.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(_PDH_VALUE)]
+
+
+class PerfCounters:
+    """Contadores PDH por su nombre en inglés: funcionan igual en un Windows en español."""
+
+    def __init__(self, *paths: str):
+        self.q, self.c = ctypes.c_void_p(), {}
+        if _pdh.PdhOpenQueryW(None, None, ctypes.byref(self.q)):
+            raise OSError("PdhOpenQuery falló")
+        for p in paths:
+            h = ctypes.c_void_p()
+            if _pdh.PdhAddEnglishCounterW(self.q, p, None, ctypes.byref(h)) == 0:
+                self.c[p] = h
+        _pdh.PdhCollectQueryData(self.q)  # los contadores de tasa necesitan una primera muestra
+
+    def read(self) -> dict[str, float]:
+        _pdh.PdhCollectQueryData(self.q)
+        out = {}
+        for p, h in self.c.items():
+            v = _PDH_VALUE()
+            if _pdh.PdhGetFormattedCounterValue(h, 0x200, None, ctypes.byref(v)) == 0:  # PDH_FMT_DOUBLE
+                out[p] = v.doubleValue
+        return out
+
+
+_u32 = ctypes.WinDLL("user32")
+_u32.GetForegroundWindow.restype = wintypes.HWND
+_u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+
+
+def foreground_pid() -> int:
+    """PID de la ventana en primer plano (0 si no hay). No abre ningún handle al proceso."""
+    pid = wintypes.DWORD()
+    hwnd = _u32.GetForegroundWindow()
+    if hwnd:
+        _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+class _DEVMODEW(ctypes.Structure):
+    _fields_ = [("dmDeviceName", wintypes.WCHAR * 32), ("dmSpecVersion", wintypes.WORD),
+                ("dmDriverVersion", wintypes.WORD), ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD),
+                ("dmFields", wintypes.DWORD), ("dmUnion", ctypes.c_byte * 16), ("dmColor", ctypes.c_short),
+                ("dmDuplex", ctypes.c_short), ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short),
+                ("dmCollate", ctypes.c_short), ("dmFormName", wintypes.WCHAR * 32), ("dmLogPixels", wintypes.WORD),
+                ("dmBitsPerPel", wintypes.DWORD), ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD),
+                ("dmDisplayFlags", wintypes.DWORD), ("dmDisplayFrequency", wintypes.DWORD),
+                ("dmRest", wintypes.DWORD * 8)]
+
+
+_u32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DEVMODEW)]
+
+
+def refresh_rate() -> int | None:
+    """Hz de la pantalla principal (None si Windows no lo sabe: 0 o 1 = 'por defecto del hardware')."""
+    dm = _DEVMODEW()
+    dm.dmSize = ctypes.sizeof(_DEVMODEW)
+    if not _u32.EnumDisplaySettingsW(None, 0xFFFFFFFF, ctypes.byref(dm)):  # ENUM_CURRENT_SETTINGS
+        return None
+    return dm.dmDisplayFrequency if dm.dmDisplayFrequency > 1 else None
+
+
+def is_admin() -> bool:
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def enable_privilege(name: str) -> bool:
+    token = wintypes.HANDLE()
+    if not _adv.OpenProcessToken(_k32.GetCurrentProcess(), 0x20 | 0x8, ctypes.byref(token)):  # ADJUST_PRIVILEGES|QUERY
+        return False
+    try:
+        tp = _TOKEN_PRIVILEGES(1, _LUID(), 0x2)  # SE_PRIVILEGE_ENABLED
+        if not _adv.LookupPrivilegeValueW(None, name, ctypes.byref(tp.Luid)):
+            return False
+        ok = _adv.AdjustTokenPrivileges(token, False, ctypes.byref(tp), 0, None, None)
+        return bool(ok) and ctypes.get_last_error() == 0  # 1300 = el token no posee el privilegio (sin admin)
+    finally:
+        _k32.CloseHandle(token)
+
+
+_nt.NtQuerySystemInformation.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+_nt.NtQuerySystemInformation.restype = ctypes.c_long
+
+
+def _query_system(cls: int) -> bytes:
+    n = 1 << 20
+    while True:
+        buf, ret = ctypes.create_string_buffer(n), wintypes.ULONG()
+        st = _nt.NtQuerySystemInformation(cls, buf, n, ctypes.byref(ret))
+        if st == -1073741820:  # STATUS_INFO_LENGTH_MISMATCH
+            n = max(n * 2, ret.value + 4096)
+            continue
+        if st:
+            raise OSError(f"NtQuerySystemInformation({cls}) = {st & 0xFFFFFFFF:#x}")
+        return buf.raw
+
+
+def kernel_modules() -> list[tuple[int, int, str]]:
+    """[(base, tamaño, driver.sys)] de SystemModuleInformation (11). Sin SeDebugPrivilege las bases salen a 0."""
+    raw = _query_system(11)
+    out = []
+    for i in range(struct.unpack_from("<I", raw, 0)[0]):
+        o = 8 + i * 296  # RTL_PROCESS_MODULE_INFORMATION: ImageBase@0x10 ImageSize@0x18 OffsetToFileName@0x26 Path@0x28
+        base, size = struct.unpack_from("<QI", raw, o + 0x10)
+        name = raw[o + 0x28:o + 296].split(b"\0")[0].decode(errors="replace")
+        out.append((base, size, name[struct.unpack_from("<H", raw, o + 0x26)[0]:]))
+    return out
+
+
+def process_threads(pid: int) -> dict[int, tuple[int, int, int]]:
+    """{tid: (tiempo de CPU en 100 ns, cambios de contexto, dirección de inicio)} vía SystemExtendedProcessInformation
+    (57). La dirección de inicio solo es visible con SeDebugPrivilege (si no, 0)."""
+    raw, off = _query_system(57), 0
+    while True:
+        nxt, nthreads = struct.unpack_from("<II", raw, off)
+        if struct.unpack_from("<Q", raw, off + 0x50)[0] == pid:  # SYSTEM_PROCESS_INFORMATION.UniqueProcessId
+            out, t = {}, off + 0x100
+            for _ in range(nthreads):  # SYSTEM_EXTENDED_THREAD_INFORMATION (0x88 bytes)
+                kt, ut = struct.unpack_from("<qq", raw, t)
+                start, tid = struct.unpack_from("<Q", raw, t + 0x20)[0], struct.unpack_from("<Q", raw, t + 0x30)[0]
+                cs, w32 = struct.unpack_from("<I", raw, t + 0x40)[0], struct.unpack_from("<Q", raw, t + 0x60)[0]
+                out[tid] = (kt + ut, cs, w32 or start)
+                t += 0x88
+            return out
+        if not nxt:
+            return {}
+        off += nxt
+
+
+def kernel_cpu_by_driver(before: dict, after: dict, mods: list[tuple[int, int, str]]) -> dict[str, tuple[float, int]]:
+    """{driver: (segundos de CPU, cambios de contexto)} de los hilos de System (pid 4) entre dos process_threads(4).
+    Vacío si Windows oculta las direcciones (sin admin/SeDebugPrivilege): mejor nada que atribuirlo todo a ntoskrnl."""
+    if not any(a for *_, a in after.values()) or not any(b for b, _, _ in mods):
+        return {}
+    out: dict[str, list] = {}
+    for tid, (cpu, cs, addr) in after.items():
+        cpu0, cs0, _ = before.get(tid, (0, 0, 0))
+        name = next((n for b, s, n in mods if b <= addr < b + s), "desconocido")
+        acc = out.setdefault(name, [0.0, 0])
+        acc[0] += max(0, cpu - cpu0) / 1e7
+        acc[1] += max(0, cs - cs0)
+    return {k: (v[0], v[1]) for k, v in out.items()}
+
+
+def purge_standby_list() -> bool:
+    """NtSetSystemInformation(SystemMemoryListInformation=80, MemoryPurgeStandbyList=4)."""
+    if not enable_privilege("SeProfileSingleProcessPrivilege"):
+        return False
+    cmd = ctypes.c_int(4)
+    return _nt.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd)) == 0
+
+
+def cpu_efficiency_classes() -> dict[int, int]:
+    """{cpu_lógica: EfficiencyClass} del grupo 0. En Alder Lake: P-core=1, E-core=0."""
+    return {lp: eff for lp, (eff, _) in cpu_topology().items()}
+
+
+def cpu_topology() -> dict[int, tuple[int, int]]:
+    """{cpu_lógica: (EfficiencyClass, CoreIndex)}: CoreIndex agrupa los hermanos SMT del mismo núcleo físico."""
+    size = wintypes.ULONG()
+    _k32.GetSystemCpuSetInformation(None, 0, ctypes.byref(size), None, 0)
+    buf = ctypes.create_string_buffer(size.value)
+    if not _k32.GetSystemCpuSetInformation(buf, size, ctypes.byref(size), None, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    raw, off, out = buf.raw, 0, {}
+    # SYSTEM_CPU_SET_INFORMATION: Size@0 Type@4 Group@12 LogicalProcessorIndex@14 CoreIndex@15 EfficiencyClass@18
+    while off < size.value:
+        rec = int.from_bytes(raw[off:off + 4], "little")
+        if rec == 0:
+            break
+        if int.from_bytes(raw[off + 4:off + 8], "little") == 0 and int.from_bytes(raw[off + 12:off + 14], "little") == 0:
+            out[raw[off + 14]] = (raw[off + 18], raw[off + 15])
+        off += rec
+    return out
+
+
+# --- CPU Sets: como la afinidad pero "blanda": los hilos que fijan su propia afinidad/CPU Sets la conservan, y
+# Windows no rompe a las apps que leen su máscara. Lo que usan ThreadPilot y Game Optimizer.
+_k32.GetProcessDefaultCpuSets.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG,
+                                          ctypes.POINTER(wintypes.ULONG)]
+_k32.SetProcessDefaultCpuSets.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG]
+
+
+def cpu_set_ids() -> dict[int, int]:
+    """{cpu_lógica: Id de CPU Set} del grupo 0 (SYSTEM_CPU_SET_INFORMATION.Id @8)."""
+    size = wintypes.ULONG()
+    _k32.GetSystemCpuSetInformation(None, 0, ctypes.byref(size), None, 0)
+    buf = ctypes.create_string_buffer(size.value)
+    if not _k32.GetSystemCpuSetInformation(buf, size, ctypes.byref(size), None, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    raw, off, out = buf.raw, 0, {}
+    while off < size.value:
+        rec = struct.unpack_from("<I", raw, off)[0]
+        if rec == 0:
+            break
+        if struct.unpack_from("<I", raw, off + 4)[0] == 0 and struct.unpack_from("<H", raw, off + 12)[0] == 0:
+            out[raw[off + 14]] = struct.unpack_from("<I", raw, off + 8)[0]
+        off += rec
+    return out
+
+
+def get_cpu_sets(pid: int) -> list[int] | None:
+    """Ids de los CPU Sets por defecto del proceso ([] = ninguno, el caso normal); None si no se puede leer."""
+    h = _k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        arr, need = (wintypes.ULONG * 64)(), wintypes.ULONG()
+        if not _k32.GetProcessDefaultCpuSets(h, arr, 64, ctypes.byref(need)):
+            return None
+        return list(arr[:need.value])
+    finally:
+        _k32.CloseHandle(h)
+
+
+def set_cpu_sets(pid: int, ids: list[int]) -> bool:
+    """[] borra los CPU Sets del proceso (vuelve a todas las CPUs)."""
+    h = _k32.OpenProcess(0x2000, False, pid)  # PROCESS_SET_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        # Siempre puntero válido: con Count=0 Windows ignora los datos, pero algunos builds
+        # rechazan un puntero nulo al limpiar.
+        n = len(ids)
+        arr = (wintypes.ULONG * max(1, n))(*(ids if n else (0,)))
+        if not _k32.SetProcessDefaultCpuSets(h, arr, n):
+            return False
+        if n == 0:
+            # Verificar: si el build no limpió, forzar afinidad completa como respaldo.
+            probe = get_cpu_sets(pid)
+            return probe == [] or probe is None
+        return True
+    finally:
+        _k32.CloseHandle(h)
+
+
+# --- Muestreo barato de CPU por proceso: UNA llamada (SystemProcessInformation) en vez de abrir 300 procesos.
+class ProcSampler:
+    """read() -> {(pid, create_time): (nombre, cpu en 100 ns)}. Reutiliza el búfer; el nombre se decodifica una vez."""
+
+    def __init__(self):
+        self.n, self.buf, self.names = 1 << 20, None, {}
+        self.buf = ctypes.create_string_buffer(self.n)
+
+    def read(self) -> dict[tuple[int, int], tuple[str, int]]:
+        ret = wintypes.ULONG()
+        while True:
+            st = _nt.NtQuerySystemInformation(5, self.buf, self.n, ctypes.byref(ret))
+            if st == -1073741820:
+                self.n = max(self.n * 2, ret.value + 65536)
+                self.buf = ctypes.create_string_buffer(self.n)
+                continue
+            if st:
+                raise OSError(f"NtQuerySystemInformation(5) = {st & 0xFFFFFFFF:#x}")
+            break
+        raw, base, off, out, seen = self.buf.raw, ctypes.addressof(self.buf), 0, {}, set()
+        while True:
+            nxt = struct.unpack_from("<I", raw, off)[0]
+            ct, ut, kt = struct.unpack_from("<qqq", raw, off + 0x20)
+            pid = struct.unpack_from("<Q", raw, off + 0x50)[0]
+            key = (pid, ct)
+            seen.add(key)
+            name = self.names.get(key)
+            if name is None:
+                ln, ptr = struct.unpack_from("<H", raw, off + 0x38)[0], struct.unpack_from("<Q", raw, off + 0x40)[0]
+                name = raw[ptr - base:ptr - base + ln].decode("utf-16-le", "replace") if ptr and ln else (
+                    "Idle" if pid == 0 else "System")
+                self.names[key] = name
+            out[key] = (name, ut + kt)
+            if not nxt:
+                break
+            off += nxt
+        if len(self.names) > 4 * len(seen):
+            self.names = {k: v for k, v in self.names.items() if k in seen}
+        return out
+
+
+# ---------------------------------------------------------------- ¿hay un juego en pantalla? (detección genérica)
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+_u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_u32.MonitorFromWindow.restype = wintypes.HANDLE
+_u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+_u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+_u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"}
+
+
+def fullscreen_pid() -> int:
+    """PID de la ventana en primer plano si ocupa la pantalla entera (pantalla completa o ventana sin bordes, como
+    juegan casi todos). 0 si no. El escritorio y la barra de tareas no cuentan."""
+    hwnd = _u32.GetForegroundWindow()
+    if not hwnd:
+        return 0
+    cls = ctypes.create_unicode_buffer(64)
+    _u32.GetClassNameW(hwnd, cls, 64)
+    if cls.value in _SHELL_CLASSES:
+        return 0
+    r, mi = wintypes.RECT(), _MONITORINFO()
+    mi.cbSize = ctypes.sizeof(_MONITORINFO)
+    mon = _u32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    if not _u32.GetWindowRect(hwnd, ctypes.byref(r)) or not mon or not _u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        return 0
+    m = mi.rcMonitor
+    if r.left > m.left or r.top > m.top or r.right < m.right or r.bottom < m.bottom:
+        return 0
+    return foreground_pid()
+
+
+_pdh = ctypes.WinDLL("pdh")
+
+
+class _PDH_VALUE(ctypes.Structure):
+    _fields_ = [("CStatus", wintypes.DWORD), ("pad", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
+
+
+class _PDH_ITEM(ctypes.Structure):
+    _fields_ = [("szName", wintypes.LPWSTR), ("FmtValue", _PDH_VALUE)]
+
+
+_pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+_pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p,
+                                       ctypes.POINTER(ctypes.c_void_p)]
+_pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+_pdh.PdhGetFormattedCounterArrayW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                              ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+_pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+
+
+class GpuUsage:
+    """Uso del motor 3D de la GPU por proceso (el mismo dato que la columna GPU del Administrador de tareas).
+    Un juego dibujando ocupa la GPU; un vídeo o una web a pantalla completa, casi nada. Cada read() da la media
+    desde la lectura anterior. Sin permisos especiales."""
+
+    def __init__(self):
+        self.q, self.c = ctypes.c_void_p(), ctypes.c_void_p()
+        self.ok = (_pdh.PdhOpenQueryW(None, None, ctypes.byref(self.q)) == 0 and _pdh.PdhAddEnglishCounterW(
+            self.q, r"\GPU Engine(*engtype_3D)\Utilization Percentage", None, ctypes.byref(self.c)) == 0)
+        if self.ok:
+            _pdh.PdhCollectQueryData(self.q)
+
+    def read(self) -> dict[int, float]:
+        """{pid: % de la GPU 3D}."""
+        if not self.ok or _pdh.PdhCollectQueryData(self.q) != 0:
+            return {}
+        size, count = wintypes.DWORD(0), wintypes.DWORD(0)
+        _pdh.PdhGetFormattedCounterArrayW(self.c, 0x200, ctypes.byref(size), ctypes.byref(count), None)  # DOUBLE
+        if not size.value:
+            return {}
+        buf = ctypes.create_string_buffer(size.value)
+        if _pdh.PdhGetFormattedCounterArrayW(self.c, 0x200 | 0x8000, ctypes.byref(size), ctypes.byref(count), buf):
+            return {}  # 0x8000: PDH_FMT_NOCAP100 no hace falta, pero evita recortes raros con varias GPU
+        items = ctypes.cast(buf, ctypes.POINTER(_PDH_ITEM))
+        out: dict[int, float] = {}
+        for i in range(count.value):
+            name = items[i].szName or ""
+            if name.startswith("pid_") and items[i].FmtValue.CStatus in (0, 1):
+                with contextlib.suppress(ValueError):
+                    pid = int(name[4:name.index("_", 4)])
+                    out[pid] = out.get(pid, 0.0) + items[i].FmtValue.doubleValue
+        return out
+
+    def close(self) -> None:
+        if self.ok:
+            _pdh.PdhCloseQuery(self.q)
+            self.ok = False

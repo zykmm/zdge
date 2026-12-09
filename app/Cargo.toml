@@ -1,0 +1,19 @@
+[package]
+name = "zdge"
+version = "1.0.0"
+description = "ZDGE: optimizador de juegos"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+# Ejecutable pequeño y rápido: la ventana no debe pesar mientras juegas.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZDGE · Ritmo de frames</title>
+<meta name="claude:search" content="Informe de investigación sobre frame pacing (ritmo de frames) en PC para el optimizador ZDGE. Compara limitadores como RTSS, Special K, ReLimiter, Reflex y Framepacer, y muestra con capturas reales de PresentMon cuánto bajaría la variación entre frames con un límite de FPS estable calculado por simulación. Estilo de boletín técnico con tablas y barras.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: boletín técnico sobrio; el hallazgo como título, datos primero, luego qué hacer.
+   IDEA: un boletín de banco central sobre "estabilidad" de frames: cifras, una gráfica, columna de notas.
+   PICTURE: barras antes/después de la variación entre frames por juego, grandes, en la primera pantalla.
+   COLOUR and TYPE: blanco, tinta #14161a, teal #0b5d63 para "con límite", gris para "sin límite"; Libre Caslon + Inter.
+   LAYOUT: título arriba, dos tercios gráfica, un tercio cifras; luego secciones con tablas y fuentes. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ebec);--mute:light-dark(#5b6168,#9aa6a9);--rule:light-dark(#dcdfe2,#26343a);--teal:light-dark(#0b5d63,#4fb8bf);--grey:light-dark(#b9bdc2,#46555b);--soft:light-dark(#f3f5f6,#132024)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.08;text-wrap:balance;margin:0 0 .4em}
+h1{font-size:clamp(32px,4.6vw,50px);max-width:20ch}h2{font-size:clamp(24px,2.6vw,32px);margin-top:.2em}
+p{max-width:70ch}.lede{font-size:18px;color:var(--mute);max-width:62ch}
+.top{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);margin-top:28px;border-top:2px solid var(--ink);padding-top:22px}
+.bars{display:grid;gap:22px}.game b{font-weight:600}.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 4.2em;align-items:center;gap:10px;font-size:14px;margin-top:6px}
+.track{height:18px;background:var(--soft);position:relative}.fill{position:absolute;inset:0 auto 0 0}.fill.g{background:var(--grey)}.fill.t{background:var(--teal)}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fig-note{font-size:13px;color:var(--mute);margin-top:14px}
+.side{border-left:1px solid var(--rule);padding-left:clamp(14px,2vw,28px)}.kv{border-bottom:1px solid var(--rule);padding:12px 0}.kv .v{font-family:"Libre Caslon Text",serif;font-size:34px;line-height:1.1}.kv .l{font-size:14px;color:var(--mute)}
+.nav{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;padding:10px 0;border-bottom:1px solid var(--rule)}.nav a{color:var(--teal);text-decoration:none}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:10px 0 6px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}th{font-weight:600;font-size:13.5px;color:var(--mute)}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.pick td{background:var(--soft)}.tag{color:var(--teal);font-weight:600;white-space:nowrap}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(18px,3vw,40px)}
+.src{columns:2 320px;column-gap:40px;font-size:14px;padding-left:1.2em}.src li{break-inside:avoid;margin-bottom:6px}.src a{color:var(--teal)}
+pre{background:var(--soft);padding:14px 16px;overflow-x:auto;font-size:14px}code{overflow-wrap:anywhere}
+.scroll{overflow-x:auto}html{scroll-padding-top:20px}
+footer{font-size:13px;color:var(--mute)}
+@media(max-width:820px){.top,.cols{grid-template-columns:minmax(0,1fr)}.side{border-left:0;padding-left:0;border-top:1px solid var(--rule)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}.row{grid-template-columns:5.5em minmax(0,1fr) 3.6em}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+<section class="band"><div class="wrap">
+<h1>Tus frames varían un 15–23 % de uno a otro; con un límite bien elegido bajaría a menos del 1 %</h1>
+<p class="lede">Investigación sobre frame pacing para ZDGE, comprobada con 384 minutos de tus partidas capturadas con PresentMon (monitor de 240 Hz, RTX 5060). Lo que sale de ella ya está en ZDGE: <code>python zdge.py pacing</code>.</p>
+<div class="top">
+  <div>
+    <div class="bars" id="bars"></div>
+    <p class="fig-note">Variación media entre frames consecutivos, en % del frame medio. Gris: tus partidas sin límite. Teal: simulación con el límite estable de ZDGE sobre esos mismos frames. Por debajo del 5 % el ritmo se percibe parejo.</p>
+  </div>
+  <div class="side">
+    <div class="kv"><div class="v">120</div><div class="l">FPS: límite estable para Fortnite (el PC lo cumple en el 99,2 % de los frames)</div></div>
+    <div class="kv"><div class="v">182</div><div class="l">FPS: Valorant · <b>198</b> en L4D2</div></div>
+    <div class="kv"><div class="v">225</div><div class="l">FPS: techo VRR a 240 Hz, el máximo sin salir de G-SYNC (mismo que Reflex)</div></div>
+    <div class="kv"><div class="v">0 %</div><div class="l">de frames limitados por GPU en Fortnite: va limitado por CPU</div></div>
+  </div>
+</div>
+</div></section>
+
+<nav class="band" style="padding-block:0"><div class="wrap nav scroll"><a href="#hallazgos">Hallazgos</a><a href="#tecnica">La técnica de ZDGE</a><a href="#limitadores">Limitadores</a><a href="#tu-pc">Tu PC</a><a href="#siguiente">Qué sigue</a><a href="#fuentes">Fuentes</a></div></nav>
+
+<section class="band" id="hallazgos"><div class="wrap">
+<h2>Lo que dice la investigación</h2>
+<div class="cols">
+<div>
+<p><b>Los FPS medios no miden la suavidad.</b> Intel añadió a PresentMon 2.1 la métrica <i>animation error</i>: la diferencia entre el ritmo al que el juego anima y el ritmo al que los frames llegan a pantalla. Gamers Nexus muestra tirones que se culpaban al frametime y eran animation error.</p>
+<p><b>El umbral visible es de pocos milisegundos.</b> Un estudio de NVIDIA Research añadió variaciones de 4 a 12 ms al tiempo de frame: a 12 ms la suavidad percibida cae claramente y a 4 ms mucho menos. No hay un umbral único publicado.</p>
+<p><b>Limitar por debajo de lo que el PC aguanta da ritmo parejo.</b> Es la base del post que compartiste, de los consejos de Blur Busters (2–3 FPS bajo el refresco con G-SYNC) y del límite automático de Reflex (Hz·3600/(Hz+3600)).</p>
+</div>
+<div>
+<p><b>Un buen limitador importa.</b> Special K tenía mejor consistencia que RTSS y NVIDIA v3 en un análisis de 2020. RTSS con <i>Front Edge Sync</i> cambia algo de latencia por mejor ritmo. ReLimiter v4 espera dentro de la llamada de Reflex, antes de leer la entrada. Framepacer no publica cómo funciona.</p>
+<p><b>Con VRR, un frametime plano no basta.</b> En OLED y VA el parpadeo y el judder del VRR empeoran con frametimes erráticos y con LFC. Limitar para que el límite mande casi siempre lo reduce.</p>
+<p><b>Inyectar un limitador propio en el juego no es viable aquí.</b> LatencyFleX y similares avisan de riesgo de baneo con antitrampas. Por eso ZDGE no toca el juego.</p>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="tecnica" style="background:var(--soft)"><div class="wrap">
+<h2>La técnica de ZDGE: el límite estable, simulado</h2>
+<p>Todas las herramientas revisadas te hacen adivinar el número: «justo bajo tus 1 % lows», «un 10–15 % menos que tu media», «el que sientas suave». ZDGE lo calcula. Con un límite de C FPS cada frame dura <code>max(trabajo, 1000/C)</code>: los que el PC termina antes esperan y los que no llegan tarde. ZDGE prueba cada límite sobre los frames reales de tus últimas partidas y elige el más alto que se cumple en el 99 % de ellos. Nunca pasa del techo VRR y solo propone valores que el juego acepta (en Fortnite, los del menú).</p>
+<pre>python zdge.py pacing                  # últimas 3 sesiones de cada juego
+python zdge.py pacing --game fortnite</pre>
+<p>Cada informe de sesión trae además la variación entre frames, el salto p99 y el modo de presentación. Si Windows compone la imagen (DWM) en vez de dejar que el juego la presente directamente, ZDGE lo avisa.</p>
+<p><b>Límite de la simulación:</b> supone que el trabajo de cada frame no cambia con el límite (cierto si el juego va limitado por CPU, como tu Fortnite) y no modela la precisión del limitador. Para confirmarlo hay que jugar con el límite y compararlo con <code>python zdge.py bench ANTES.csv DESPUES.csv</code>.</p>
+</div></section>
+
+<section class="band" id="limitadores"><div class="wrap">
+<h2>Fortnite: cada límite simulado sobre tus 74 minutos de partida</h2>
+<div class="scroll"><table>
+<thead><tr><th class="n">Límite</th><th class="n">Frames que fallan</th><th class="n">Variación</th><th class="n">FPS medios</th><th>Nota</th></tr></thead>
+<tbody id="fn"></tbody></table></div>
+<p style="font-size:14px;color:var(--mute)">Sin límite: 247 FPS de media y 23,2 % de variación. Con 120 la variación cae a 0,4 % pero pierdes la mitad de los FPS. En competitivo, el techo VRR (225) da más FPS con un ritmo menos parejo. El informe muestra las dos opciones: la elección es tuya.</p>
+
+<h2 style="margin-top:36px">Herramientas y métodos comparados</h2>
+<table class="stack"><thead><tr><th>Herramienta</th><th>Cómo actúa</th><th>Ritmo</th><th>Riesgo con antitrampas</th></tr></thead><tbody id="tools"></tbody></table>
+</div></section>
+
+<section class="band" id="tu-pc" style="background:var(--soft)"><div class="wrap">
+<h2>Lo que vimos en tu PC</h2>
+<table class="stack"><thead><tr><th>Punto</th><th>Estado</th><th>Qué significa</th></tr></thead><tbody id="pc"></tbody></table>
+</div></section>
+
+<section class="band" id="siguiente"><div class="wrap">
+<h2>Qué sigue</h2>
+<p><b>1. Prueba real.</b> Juega una sesión de Fortnite con el límite en 120 y otra en 144, y compáralas con <code>zdge bench</code>. Esa medición confirma o corrige la simulación.</p>
+<p><b>2. Animation error.</b> Tus CSV ya traen <code>MsAnimationError</code>. El siguiente paso es añadirlo al informe como segunda medida de suavidad, junto a la variación entre frames.</p>
+<p><b>3. Parpadeo de VRR.</b> Detectar sesiones con muchos cruces por el límite inferior de VRR (LFC) y avisar, porque ahí el monitor tiembla aunque los FPS parezcan buenos.</p>
+<p><b>4. Resolución del temporizador.</b> Tu historial registra 15,625 ms al cerrar el juego. Falta medirla durante la partida, que es cuando importa.</p>
+</div></section>
+
+<section class="band" id="fuentes" style="border-top:1px solid var(--rule)"><div class="wrap">
+<h2>Fuentes consultadas</h2>
+<p style="font-size:14px;color:var(--mute)">26 búsquedas, con unas 350 páginas entre todos los resultados. Aquí van las que sostienen alguna afirmación de este informe.</p>
+<ol class="src" id="src"></ol>
+<footer><p>Datos: capturas de PresentMon 2.6.1 de ZDGE, 7–8 dic 2026. Simulación: <code>pacing.py</code>. Informe del 9 dic 2026.</p></footer>
+</div></section>
+
+<script>{
+const games=[["Fortnite",23.2,0.4,"120 FPS"],["Valorant",19.6,0.7,"182 FPS"],["Left 4 Dead 2",15.2,0.9,"198 FPS"]];
+const max=25;
+document.getElementById('bars').innerHTML=games.map(([g,a,b,c])=>`<div class="game"><b>${g}</b> <span style="color:var(--mute);font-size:14px">· límite estable ${c}</span>
+<div class="row"><span>Sin límite</span><span class="track"><span class="fill g" style="width:${a/max*100}%"></span></span><span class="num">${a.toFixed(1)} %</span></div>
+<div class="row"><span>Con límite</span><span class="track"><span class="fill t" style="width:${Math.max(b/max*100,0.8)}%"></span></span><span class="num">${b.toFixed(1)} %</span></div></div>`).join('');
+const fn=[[60,0.05,0.1,60.0,""],[90,0.24,0.2,89.9,""],[120,0.84,0.4,119.6,"estable"],[144,2.70,1.1,142.9,""],[165,6.64,2.2,162.4,""],[180,11.20,3.5,175.4,""],[200,19.37,5.6,190.9,""],[225,31.46,8.7,206.9,"techo VRR"],[240,39.00,10.6,214.6,""]];
+const f=x=>x.toLocaleString('es',{minimumFractionDigits:1,maximumFractionDigits:2});
+document.getElementById('fn').innerHTML=fn.map(([c,m,j,a,n])=>`<tr class="${n==='estable'?'pick':''}"><td class="n">${c}</td><td class="n">${f(m)} %</td><td class="n">${f(j)} %</td><td class="n">${f(a)}</td><td>${n?`<span class="tag">${n}</span>`:''}</td></tr>`).join('');
+const tools=[["Límite del propio juego","Espera dentro del motor, antes de leer la entrada","Bueno; la menor latencia (Blur Busters)","Ninguno"],["RTSS (async / Front Edge Sync)","Retiene el Present del juego; FES alinea con el inicio del refresco","FES mejor que async a cambio de algo de latencia","Bajo, pero se inyecta en el juego"],["Special K / Latent Sync","Predice el tiempo de render y reparte la espera antes y después del Present","El mejor en el análisis de 2020","Se inyecta: evitar en juegos con antitrampas"],["ReLimiter v4","Una cadencia común; espera dentro de la llamada de Reflex","Prometedor; sin pruebas independientes","Se inyecta"],["NVIDIA Max Frame Rate","Limitador del driver (CPU)","Parecido a RTSS","Ninguno"],["NVIDIA Reflex","Vacía la cola de render; con G-SYNC limita a Hz·3600/(Hz+3600)","Menor latencia; peor consistencia en algunas pruebas","Ninguno (integrado en el juego)"],["Framepacer (Steam)","No documentado","Solo afirmaciones del desarrollador","Desconocido"],["ZDGE pacing","No limita: calcula con tus frames qué límite poner y dónde","Simulado: 23 % → 0,4 % en Fortnite","Ninguno: no toca el juego"]];
+document.getElementById('tools').innerHTML=tools.map(r=>`<tr>${r.map(x=>`<td>${x}</td>`).join('')}</tr>`).join('');
+const pc=[["Monitor","ASUS VG249QM5A a 240 Hz","Techo VRR 225 FPS"],["Fortnite","Sin límite (FrameRateLimit=0), Reflex On + Boost, menú a 120","Limitado por CPU: el límite no le quita trabajo a la GPU, solo ordena el ritmo"],["Presentación","Independent Flip en el 98–100 % de los frames","Bien: el juego presenta directo, sin DWM"],["MPO","Desactivado (OverlayTestMode=5)","Ya aplicado; NVIDIA lo propone para tirones o parpadeo"],["Temporizador","GlobalTimerResolutionRequests=1; 15,625 ms al cerrar el juego","Falta medirlo durante la partida"],["Plan de energía","Máximo rendimiento","Correcto para jugar"],["RTSS / Special K","No instalados","Opcionales; el límite del juego basta y no tiene riesgo"]];
+document.getElementById('pc').innerHTML=pc.map(r=>`<tr>${r.map(x=>`<td>${x}</td>`).join('')}</tr>`).join('');
+const src=[["Gamers Nexus: animation error y benchmarks","https://gamersnexus.net/gpus-gn-extras-cpus/problem-gpu-benchmarks-reality-vs-numbers-animation-error-methodology-white"],["Gamers Nexus: entrevista a Tom Petersen sobre PresentMon 2","https://www.gamersnexus.net/gpus-cpus-deep-dive/fps-benchmarks-are-flawed-introducing-animation-error-engineering-discussion"],["PresentMon: README de la consola (métricas)","https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md"],["PresentMon: versiones","https://github.com/GameTechDev/PresentMon/releases"],["PresentMon: CsvOutput.cpp","https://github.com/GameTechDev/PresentMon/blob/main/PresentMon/CsvOutput.cpp"],["mb-framepacing (medición de animation error)","https://github.com/Unarmed1000/mb-framepacing"],["Wccftech: display times vs frame times","https://wccftech.com/display-times-frame-times-and-the-truth-about-smoothness/"],["Wccftech: todos los limitadores en Cyberpunk 2077","https://wccftech.com/how-fps-limiters-impact-gameplay-a-guide/"],["NVIDIA Research: variable frame timing y suavidad","https://research.nvidia.com/publication/2024-08_variable-frame-timing-affects-perception-smoothness-first-person-gaming.md"],["arXiv 2306.01691: variable frame timing","https://arxiv.org/abs/2306.01691v1"],["WPI (Claypool): picos de frametime","https://web.cs.wpi.edu/~claypool/papers/spikes-fdg-26/paper.pdf"],["NVIDIA: analizar stutter con percentiles","https://developer.nvidia.com/content/analysing-stutter-%E2%80%93-mining-more-percentiles-0"],["Blur Busters: G-SYNC 101, techo vs límite","https://www.blurbusters.com/gsync/gsync101-input-lag-tests-and-settings/5/"],["Blur Busters: ajustes óptimos de G-SYNC","https://www.blurbusters.com/gsync/gsync101-input-lag-tests-and-settings/14/"],["Blur Busters: limitadores del juego vs externos","https://www.blurbusters.com/gsync/gsync101-input-lag-tests-and-settings/11/"],["Blur Busters: guía de limitador externo","https://www.blurbusters.com/gsync/gsync101-input-lag-tests-and-settings/12/"],["Blur Busters foro: RTSS Scanline Sync HOWTO","https://forums.blurbusters.com/viewtopic.php?p=64600"],["Blur Busters foro: Latent Sync de Special K","https://forums.blurbusters.com/viewtopic.php?p=74929"],["Blur Busters foro: cómo funciona Reflex","https://forums.blurbusters.com/viewtopic.php?p=67283"],["Blur Busters foro: enrutado de interrupciones","https://forums.blurbusters.com/viewtopic.php?p=110896"],["Special K wiki: vídeo y Latent Sync","https://wiki.special-k.info/Advanced/Video"],["Steam (Special K): comparación de limitadores DX11","https://steamcommunity.com/groups/SpecialK_Mods/discussions/0/2254560552295659435"],["ReLimiter v4.0.0","https://newreleases.io/project/github/RankFTW/ReLimiter/release/v4.0.0"],["Framepacer en Steam","https://store.steampowered.com/app/4874400"],["LatencyFleX","https://www.github.com/ishitatsuyuki/LatencyFleX"],["Lossless Scaling: Adaptive Frame Generation","https://wccftech.com/adaptive-frame-generation-is-lossless-scalings-latest-feature/"],["RTINGS: parpadeo VRR","https://www.rtings.com/monitor/learn/research/vrr-flicker"],["TFTCentral: parpadeo VRR en OLED","https://tftcentral.co.uk/articles/exploring-and-testing-oled-vrr-flicker"],["Blur Busters foro: BFI con ReShade","https://forums.blurbusters.com/viewtopic.php?p=43165"],["Microsoft: optimizaciones para juegos en ventana","https://support.microsoft.com/topic/3f006843-2c7e-4ed0-9a5e-f9389e535952"],["Microsoft: modelo flip de DXGI","https://learn.microsoft.com/en-ie/Windows/Win32/direct3ddxgi/dxgi-flip-model"],["NVIDIA: cadenas de swap","https://developer.nvidia.com/blog/advanced-api-performance-swap-chains"],["Microsoft: timeBeginPeriod (cambio de Windows 10 2004)","https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timebeginperiod"],["Go: temporizadores de alta resolución en Windows","https://devblogs.microsoft.com/go/high-resolution-timers-windows/"],["valleyofdoom: PC-Tuning","https://github.com/valleyofdoom/PC-Tuning"],["Epic: Fortnite y tirones en DirectX 12","https://www.epicgames.com/help/fortnite-battle-royale-c-202300000001636/technical-support-c-202300000001719/fortnite-stutters-heavily-and-has-below-expected-performance-on-directx-12-a202300000018050"],["Unreal Engine: tirones por compilación de shaders","https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem"],["Epic: límite de FPS en Fortnite","https://www.epicgames.com/help/c-202300000001636/c-202300000001719/how-do-i-adjust-my-fps-in-fortnite-if-it-is-locked-or-capped-a202300000010554"],["Riot: ajustes gráficos de Valorant","https://support.riotgames.com/riot/performance/optimize-graphics-settings-for-better-fps-windows-and-mac"],["CapFrameX","https://github.com/CXWorld/CapFrameX/wiki"],["NVIDIA: MPO en Windows 11","https://nvidia.custhelp.com/app/answers/detail/a_id/5157/~/how-to-enable-nvidia-reflex-in-games"]];
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.getElementById('src').innerHTML=src.map(([t,u])=>`<li><a href="${esc(u)}">${esc(t)}</a></li>`).join('');
+}</script>
+</body>
+</html>

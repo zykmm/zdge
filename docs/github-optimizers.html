@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZDGE frente a GitHub</title>
+<meta name="claude:search" content="Informe que compara el optimizador de juegos ZDGE con los repositorios de optimización de Windows más relevantes de GitHub: qué hace bien y mal cada uno, cuáles parecen señuelos de malware y qué funciones se añadieron a ZDGE para cuando la CPU limita los FPS. Boletín técnico con barras CPU contra GPU y tablas.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: boletín técnico; el hallazgo como título, cifras primero, luego qué hacer.
+   IDEA: hoja de evaluación de un laboratorio que compara herramientas, con el veredicto arriba.
+   PICTURE: techo de CPU frente a techo de GPU por juego, barras grandes en la primera pantalla.
+   COLOUR and TYPE: blanco, tinta #14161a, teal #0b5d63 para CPU (el límite), gris para GPU; Libre Caslon + Inter.
+   LAYOUT: título, dos tercios barras y un tercio acciones; tablas de repos; fuentes. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ebec);--mute:light-dark(#5b6168,#9aa6a9);--rule:light-dark(#dcdfe2,#26343a);--teal:light-dark(#0b5d63,#4fb8bf);--grey:light-dark(#c3c7cc,#46555b);--soft:light-dark(#f3f5f6,#132024);--red:light-dark(#9b2c1f,#e58a7c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.08;text-wrap:balance;margin:0 0 .4em}
+h1{font-size:clamp(32px,4.4vw,48px);max-width:22ch}h2{font-size:clamp(24px,2.6vw,32px)}
+p{max-width:70ch}.lede{font-size:18px;color:var(--mute);max-width:64ch}
+.top{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);margin-top:28px;border-top:2px solid var(--ink);padding-top:22px}
+.bars{display:grid;gap:22px}.row{display:grid;grid-template-columns:6.5em minmax(0,1fr) 5.5em;align-items:center;gap:10px;font-size:14px;margin-top:6px}
+.track{height:18px;background:var(--soft);position:relative}.fill{position:absolute;inset:0 auto 0 0}.fill.c{background:var(--teal)}.fill.g{background:var(--grey)}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.note{font-size:13px;color:var(--mute);margin-top:14px}
+.side{border-left:1px solid var(--rule);padding-left:clamp(14px,2vw,28px)}.side ol{padding-left:1.2em;margin:0}.side li{margin-bottom:12px}
+.nav{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;padding:10px 0;border-bottom:1px solid var(--rule)}.nav a{color:var(--teal);text-decoration:none}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:10px 0 6px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}th{font-weight:600;font-size:13.5px;color:var(--mute)}td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td a{color:var(--teal)}.yes{color:var(--teal);font-weight:600}.no{color:var(--mute)}.warn{color:var(--red);font-weight:600}
+pre{background:var(--soft);padding:14px 16px;overflow-x:auto;font-size:14px}code{overflow-wrap:anywhere}.scroll{overflow-x:auto}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(18px,3vw,40px)}
+.src{columns:2 320px;column-gap:40px;font-size:14px;padding-left:1.2em}.src li{break-inside:avoid;margin-bottom:6px}.src a{color:var(--teal)}
+@media(max-width:820px){.top,.cols{grid-template-columns:minmax(0,1fr)}.side{border-left:0;padding-left:0;border-top:1px solid var(--rule);padding-top:16px}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}.row{grid-template-columns:5em minmax(0,1fr) 4.6em}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+<section class="band"><div class="wrap">
+<h1>Tu GPU puede dar más del doble de FPS; lo que frena es la CPU y la RAM en un solo canal</h1>
+<p class="lede">Revisé 275 repositorios de optimización encontrados en GitHub, filtré los 110 con más estrellas y leí a fondo 18. Lo útil ya está en ZDGE. Las cifras salen de tus propias partidas capturadas con PresentMon.</p>
+<div class="top">
+  <div>
+    <div class="bars" id="bars"></div>
+    <p class="note">FPS máximos si el otro componente fuera infinitamente rápido: mediana de MsCPUBusy y MsGPUBusy de PresentMon en tus sesiones. Fortnite va limitado por CPU en el 98,9 % de los frames; Valorant en el 78,1 %; L4D2 en el 100 %.</p>
+  </div>
+  <div class="side">
+    <b>Qué hacer, por impacto</b>
+    <ol>
+      <li><b>Un 2º módulo de RAM idéntico</b> (16 GB, misma velocidad) para el doble canal. Tienes 1 módulo en 4 ranuras.</li>
+      <li><code>python zdge.py fix --apply</code> como Administrador, y reiniciar. Quita los svchost en prioridad mínima y devuelve EcoQoS. Se deshace con <code>--undo</code>.</li>
+      <li>Un límite de FPS estable (<code>zdge pacing</code>): 120–144 en Fortnite.</li>
+      <li>Como la GPU va sobrada, puedes subir la calidad gráfica sin perder FPS.</li>
+    </ol>
+  </div>
+</div>
+</div></section>
+
+<nav class="band" style="padding-block:0"><div class="wrap nav scroll"><a href="#repos">Los repos</a><a href="#bueno">Lo bueno y lo malo</a><a href="#cuidado">Cuidado: señuelos</a><a href="#zdge">ZDGE frente a ellos</a><a href="#nuevo">Lo nuevo en ZDGE</a><a href="#fuentes">Fuentes</a></div></nav>
+
+<section class="band" id="repos"><div class="wrap">
+<h2>Los repos que importan</h2>
+<p>Busqué con la API de GitHub con doce consultas (optimización de juegos, latencia, temporizador, afinidad, frame pacing, debloat…) y salieron 275 repos únicos. Muchos eran juegos, VPN o bots que solo comparten palabras. Estos son los relevantes, por estrellas:</p>
+<table class="stack"><thead><tr><th>Repo</th><th>Estrellas</th><th>Qué hace</th><th>Lo bueno</th><th>Lo malo</th></tr></thead><tbody id="tbl"></tbody></table>
+</div></section>
+
+<section class="band" id="bueno" style="background:var(--soft)"><div class="wrap">
+<h2>Lo que hacen bien y lo que hacen mal</h2>
+<div class="cols">
+<div><p><b>Lo bueno, en los mejores:</b></p>
+<p>Medir antes y después: ThreadPilot, Pulse PC y Stuttometer usan PresentMon o ETW y comparan dos partidas. Deshacer cada cambio, con un registro de lo que había. Aplicar los cambios solo mientras el juego corre (Pavise, Game Optimizer, Rein). Usar <i>CPU Sets</i> en vez de afinidad dura, con la ventaja de que los procesos hijos nuevos se recogen en cada sondeo. Stuttometer va más allá: graba sin parar en memoria y, cuando hay un tirón, guarda qué pasaba en el kernel, el disco y la GPU en ese momento.</p></div>
+<div><p><b>Lo malo, en la mayoría:</b></p>
+<p>Listas de tweaks de registro aplicadas en bloque y sin medir (TweakList, BCDEditTweaks, Terabyte Tweaker, guías de «latencia»). Tu PC tiene restos de eso: los svchost en Idle y EcoQoS apagado. Atlas obliga a reinstalar Windows y deja elegir si apagar Defender y las mitigaciones de la CPU. Casi ninguno sabe si tu juego está limitado por CPU o por GPU, así que aplican lo mismo a todos.</p></div>
+</div>
+</div></section>
+
+<section class="band" id="cuidado"><div class="wrap">
+<h2>Cuidado: buena parte de los resultados son señuelos</h2>
+<p>Muchos de los repos encontrados siguen el mismo patrón: creados hace días, el lenguaje marcado como «HTML» o vacío, nombres tipo <i>FPS-Boost-2026-rpocket</i> o <i>resp</i>, un botón de descarga y, a veces, una dirección de cripto o un script de PowerShell que se baja de internet. Es el patrón conocido para distribuir malware a jugadores. No descargué ni ejecuté nada de ellos.</p>
+<p>Dos repos más, <i>Nerve</i> (input-lag-reducer) y <i>Rein</i> (process-lasso-alternative), usan la misma plantilla, describen las funciones en futuro («What Rein will do») y no muestran código fuente en el repo. Las ideas que describen son buenas; los binarios, no los toques.</p>
+</div></section>
+
+<section class="band" id="zdge" style="background:var(--soft)"><div class="wrap">
+<h2>ZDGE frente a ellos</h2>
+<div class="scroll"><table><thead><tr><th>Función</th><th>ZDGE</th><th>Quién más la tiene</th></tr></thead><tbody id="cmp"></tbody></table></div>
+</div></section>
+
+<section class="band" id="nuevo"><div class="wrap">
+<h2>Lo nuevo en ZDGE (9 dic 2026)</h2>
+<p><b>Qué limita cada frame.</b> Cada informe de sesión y <code>zdge pacing</code> dicen ahora si el juego va limitado por CPU o por GPU, y cuántos FPS daría cada uno por separado. Así se sabe qué arreglo sirve: con la GPU sobrada, optimizar la GPU no hace nada.</p>
+<pre>LÍMITE · CPU en el 98.9 % de los frames · techo CPU ~271 FPS · techo GPU ~632 FPS
+       la GPU va sobrada: puedes subir calidad gráfica casi gratis; para más FPS solo ayudan CPU, RAM ...</pre>
+<p><b>Quitar tweaks dañinos con vuelta atrás.</b> <code>python zdge.py fix</code> lista lo que encuentra; <code>--apply</code> lo quita guardando una copia exacta; <code>--undo</code> lo devuelve. En tu PC encontró:</p>
+<pre>Prioridad fija por IFEO en svchost.exe: CpuPriorityClass=1, IoPriority=1
+PowerThrottlingOff=1 (EcoQoS apagado en todo el sistema)</pre>
+<p>El primero pone en prioridad mínima todos los servicios que corren dentro de svchost (red, audio, entrada…). Con el juego usando la CPU al 100 %, pueden quedarse sin turno justo cuando el juego los espera. El segundo anula la parte del aislamiento de ZDGE que manda el trabajo de fondo a frecuencia eficiente.</p>
+<p><b>Diagnóstico corregido.</b> Antes decía que la RAM en un canal era «el techo más probable» de tus FPS. Las pruebas publicadas dicen algo más matizado: la media cambia pocos %, pero los peores frames hasta un ~11 %. Eso es justo lo que se nota en un juego limitado por CPU.</p>
+<p><b>Siguiente candidato:</b> «quién causó el tirón», la idea de Rein y Stuttometer. Cruzar cada pico de frame con los procesos que se despertaron en ese segundo, para nombrar al culpable en el informe.</p>
+</div></section>
+
+<section class="band" id="fuentes" style="border-top:1px solid var(--rule)"><div class="wrap">
+<h2>Fuentes</h2>
+<ol class="src" id="src"></ol>
+</div></section>
+
+<script>{
+const necks=[["Fortnite",271,632],["Valorant",376,794],["Left 4 Dead 2",313,1111]];
+const mx=1111;
+document.getElementById('bars').innerHTML=necks.map(([g,c,gp])=>`<div><b>${g}</b>
+<div class="row"><span>Techo CPU</span><span class="track"><span class="fill c" style="width:${c/mx*100}%"></span></span><span class="num">${c} FPS</span></div>
+<div class="row"><span>Techo GPU</span><span class="track"><span class="fill g" style="width:${gp/mx*100}%"></span></span><span class="num">${gp} FPS</span></div></div>`).join('');
+const R=[
+["Atlas-OS/Atlas","22.5k","Windows modificado: telemetría, servicios, energía","Documenta cada cambio; muy revisado","Hay que reinstalar Windows; deja apagar Defender y las mitigaciones de la CPU"],
+["itsfatduck/optimizerDuck","14.1k","Optimizador con interfaz gráfica: tweaks, privacidad, plan de energía","Archivo de reversión; código abierto","Tweaks globales sin medir el efecto en tu juego"],
+["dulaiduwang003/Pavise-Game","2.9k","Suprime el fondo y reserva núcleos mientras juegas","Solo durante la partida; tiene tests de regresión","No mide FPS; más centrado en suprimir que en diagnosticar"],
+["charlie754/Game-Optimizer","214","CPU Sets por juego en CPUs X3D e híbridas","CPU Sets, recoge los procesos hijos, sin nada global","No probado con antitrampas; banner de patrocinio con red"],
+["PrimeBuild-pc/ThreadPilot","87","Alternativa a Process Lasso: CPU Sets, prioridades, reglas","Compara con PresentMon antes de quedarse un cambio; deshacer","Hay que configurarlo a mano; solo Windows 11"],
+["Kareem-Shabaka/stutter-guard","73","Afinidad de interrupciones (GPU, USB, red) fuera de los núcleos del juego","Mide la latencia de despertar por núcleo; se revierte desde modo seguro","Cambia los dispositivos en el registro y pide reiniciar; resultados mixtos en foros"],
+["xdr0p/stuttometer","57","Graba ETW sin parar y diagnostica cada tirón","Captura la causa justo en el momento; sin inyectar nada","Solo diagnostica; necesita Administrador"],
+["Arman715/pulse-pc","112","Informe tras cada partida: qué frenó los FPS","Cada cambio se deshace; en lenguaje llano","Muchas funciones extra (panel de teléfono, cápsula)"],
+["d2checkpoint-com/D2SteamFix","163","Bloquea el overlay de Steam en Destiny 2","Ataca una causa concreta de tirones y la restaura después","Solo sirve para un juego"],
+["valleyofdoom/TimerResolution","139","Sube la resolución del temporizador y mide la precisión de Sleep","Mide antes de aplicar","Con el temporizador global todo el sistema despierta más a menudo"],
+["valleyofdoom/PC-Tuning","—","Guía de puesta a punto con base en evidencia","Pide medir con PresentMon o FrameView","Muy larga; mucho de ella son cambios globales"],
+["saturnsky/saturn_affinity_python","44","Juego en núcleos P y fondo en E (Intel); CCD con más caché (AMD)","Simple y reversible","Afinidad dura; sin medición"],
+["NicholasBly/Win11-Latency","66","Lista de tweaks de latencia","Avisa de qué no usar en portátiles","El propio autor la llama una lista desordenada; sin medición"]
+];
+document.getElementById('tbl').innerHTML=R.map(r=>`<tr><td><a href="https://github.com/${r[0].replace('Game-Optimizer','Game-Optimizer-CPUs-Threads-Optimizer').replace('Win11-Latency','Windows-11-Latency-Optimization')}">${r[0]}</a></td><td class="n">${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join('');
+const C=[
+["Detecta el juego solo y lo revierte todo al cerrarlo",1,"Pavise, Rein, Saturn Affinity"],
+["Fondo a núcleos E + EcoQoS + memoria/E-S bajas",1,"Pavise, ThreadPilot (manual)"],
+["Hiberna servicios de Windows durante la partida",1,"Pavise (parcial)"],
+["No toca el juego si tiene antitrampas",1,"Casi ninguno lo dice"],
+["Mide cada partida con PresentMon e historial",1,"ThreadPilot (A/B), Pulse PC"],
+["Límite de FPS estable, simulado con tus frames",1,"Ninguno"],
+["Qué limita: CPU o GPU, con techos",1,"Pulse PC (similar)"],
+["Ruido del kernel por núcleo y por driver",1,"Stutter Guard (latencia de despertar)"],
+["Quita tweaks dañinos de otros con vuelta atrás",1,"Ninguno"],
+["CPU Sets en vez de afinidad",0,"Game Optimizer, ThreadPilot"],
+["Afinidad de interrupciones de dispositivos",0,"Stutter Guard"],
+["Quién causó cada tirón (procesos o ETW)",0,"Stuttometer, Rein"],
+["Interfaz gráfica",0,"Casi todos"]
+];
+document.getElementById('cmp').innerHTML=C.map(([f,y,o])=>`<tr><td>${f}</td><td class="${y?'yes':'no'}">${y?'Sí':'Todavía no'}</td><td>${o}</td></tr>`).join('');
+const S=[["API de búsqueda de GitHub (12 consultas, 275 repos)","https://docs.github.com/en/rest/search/search"],["Atlas","https://github.com/Atlas-OS/Atlas"],["optimizerDuck","https://github.com/itsfatduck/optimizerDuck"],["Pavise","https://github.com/dulaiduwang003/Pavise-Game"],["Game Optimizer (CPU Sets)","https://github.com/charlie754/Game-Optimizer-CPUs-Threads-Optimizer"],["ThreadPilot","https://github.com/PrimeBuild-pc/ThreadPilot"],["Stutter Guard","https://github.com/Kareem-Shabaka/stutter-guard"],["Stuttometer","https://github.com/xdr0p/stuttometer"],["Pulse PC","https://github.com/Arman715/pulse-pc"],["D2SteamFix","https://github.com/d2checkpoint-com/D2SteamFix"],["TimerResolution","https://github.com/valleyofdoom/TimerResolution"],["PC-Tuning","https://github.com/valleyofdoom/PC-Tuning"],["Saturn Affinity","https://github.com/saturnsky/saturn_affinity_python"],["Windows-11-Latency-Optimization","https://github.com/NicholasBly/Windows-11-Latency-Optimization"],["PCGH: un canal frente a dos en juegos","https://www.pcgameshardware.de/RAM-Hardware-154108/Specials/Single-vs-Dual-Channel-Benchmarks-Gaming-1549835/"],["PC Gamer: RAM en un solo canal","https://www.pcgamer.com/hardware/memory/single-channel-dram-is-bad-news-for-pc-gaming-but-depending-on-what-cpu-you-have-its-not-actually-as-awful-as-you-might-think/"],["LaptopMedia: un canal frente a dos","https://laptopmedia.com/?p=803240"],["Gist: IFEO PerfOptions y CpuPriorityClass","https://gist.github.com/HelderMagalhaes/899766e74da8cd3923fd47c41c07b320"],["Bitsum: prioridades en Process Lasso","https://bitsum.com/apps/process-lasso/docs/rules/priorities/"],["djdallmann: servicios de Windows y juegos","https://djdallmann.github.io/GamingPCSetup/CONTENT/RESEARCH/WINSERVICES"],["Blur Busters: enrutado de interrupciones","https://forums.blurbusters.com/viewtopic.php?p=110896"]];
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.getElementById('src').innerHTML=S.map(([t,u])=>`<li><a href="${esc(u)}">${esc(t)}</a></li>`).join('');
+}</script>
+</body>
+</html>

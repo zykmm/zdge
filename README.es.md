@@ -1,0 +1,204 @@
+<p align="center">
+  <img src="docs/media/banner.png" alt="ZDGE: primero mide, luego optimiza. Una partida real de Valorant: el lobby sube a 996 FPS y la partida va a una mediana de 287 FPS." width="100%" />
+</p>
+
+<p align="center">
+  <a href="#instalar"><b>Instalar</b></a>&nbsp;&nbsp;&nbsp;
+  <a href="#cómo-funciona"><b>Cómo funciona</b></a>&nbsp;&nbsp;&nbsp;
+  <a href="#medido-no-prometido"><b>Resultados</b></a>&nbsp;&nbsp;&nbsp;
+  <a href="README.md"><b>English</b></a>
+</p>
+
+<p align="center">
+  <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
+  <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
+  <img alt="Todo cambio es reversible" src="https://img.shields.io/badge/cambios-reversibles-000?style=flat-square&labelColor=000" />
+</p>
+
+<br />
+
+Tu PC iba rápido la semana que lo montaste. Tres meses después el mismo juego va más lento y nadie sabe decirte por qué.
+Casi todos los optimizadores responden con una lista de ajustes del registro aplicados a ciegas. Windows 11 deshace la
+mitad sin avisar, y la otra mitad nunca se midió.
+
+**ZDGE mide primero.** Graba cada frame que juegas con PresentMon de Intel, averigua qué le está quitando procesador a
+tu juego, lo aparta mientras juegas y lo deja todo como estaba en cuanto cierras el juego.
+
+<p align="center">
+  <img src="docs/media/home.png" alt="Pantalla de inicio de ZDGE: Game Mode activado, la última partida de Left 4 Dead 2 a 296 FPS de media y lo que hizo ZDGE en ella" width="100%" />
+</p>
+
+## Qué pasa cuando abres un juego
+
+ZDGE arranca al iniciar sesión, sin ventanas ni iconos de más. Cuando empieza un juego lo nota en pocos segundos y:
+
+- **Le da al juego los núcleos rápidos.** Las demás apps de terceros pasan a los núcleos de ahorro con
+  [EcoQoS](https://devblogs.microsoft.com/performance-diagnostics/introducing-ecoqos/), prioridad de memoria baja y
+  prioridad de disco baja, así Windows recicla sus páginas antes que las del juego.
+- **Pausa el trabajo de fondo de Windows.** La búsqueda, Windows Update, la optimización de entrega y la telemetría se
+  detienen durante la partida sin cambiar su tipo de inicio. Windows no tiene nada que «reparar», así que nada se
+  desajusta con el tiempo.
+- **Vigila lo que se despierta.** Windows rearranca Update a mitad de partida. ZDGE lo comprueba cada 30 segundos y lo
+  vuelve a pausar, y también manda a los núcleos de fondo los procesos de mantenimiento de Windows.
+- **Libera la memoria en espera** solo cuando queda poca RAM libre, para que no haya tirones por fallos de página.
+- **Lo restaura todo** al cerrar el juego: afinidades, prioridades y servicios. Todo lo que cambia queda apuntado antes
+  en un archivo de estado: si ZDGE se cierra a mitad de partida, al volver a arrancar lo deja todo como estaba.
+
+Nunca toca el proceso del juego si tiene antitrampas, nunca lee ni escribe su memoria y nunca detiene la red, el audio,
+el Bluetooth, los mandos, Defender ni los servicios de antitrampas. Esa lista está en el código y manda sobre cualquier
+ajuste.
+
+## Estadísticas que solo cuentan la partida
+
+Los menús se dibujan muy rápido. En la sesión del banner, los menús de Valorant llegaron a **996 FPS** mientras la
+partida iba a una mediana de **287**. Con la media de toda la sesión salen **411 FPS**, un número que nunca viste
+jugando. Con la media solo de la partida, **306**.
+
+ZDGE lee el registro del propio juego para saber cuándo estás en partida, en el lobby, cargando o con el juego
+minimizado. Fortnite, Valorant y otros juegos de Unreal Engine lo apuntan al milisegundo. En los demás deduce las fases
+por los FPS. Solo el tiempo de partida entra en tus estadísticas, y lo demás se sigue viendo en gris.
+
+<p align="center">
+  <img src="docs/media/timeline.png" alt="Una partida de Fortnite segundo a segundo: la partida en blanco, los ratos minimizado y en el lobby como zonas grises, con un límite de 144 FPS" width="100%" />
+</p>
+
+Cuando una partida sale peor de lo normal, ZDGE dice qué cambió: un límite de FPS que olvidaste, un servicio nuevo de
+fondo que usó el 68 % de un núcleo, una actualización del juego o del driver.
+
+## Todos tus juegos, sin listas
+
+ZDGE encuentra lo que tienes instalado en Steam, Epic, Riot, Xbox, GOG y los launchers de Minecraft, y en la lista que
+el propio Windows guarda para la Game Bar. Cualquier otro programa que abras a pantalla completa y que dibuje en 3D con
+la tarjeta gráfica también cuenta como juego, y ZDGE lo recuerda desde ese momento. Los navegadores, los reproductores
+de vídeo y los fondos animados no cuentan.
+
+<p align="center">
+  <img src="docs/media/games.png" alt="Ajustes de Game Mode: activación automática, con Fortnite, Left 4 Dead 2, Minecraft y Valorant reconocidos con sus iconos" width="100%" />
+</p>
+
+## Medido, no prometido
+
+Estos datos son de un solo PC (Core i5-12600KF, RTX 5060, un módulo DDR5, monitor de 240 Hz). No son una promesa para
+el tuyo. ZDGE existe para que midas el tuyo.
+
+| Qué | Resultado |
+|---|---|
+| Ruido del sistema en los núcleos de rendimiento, todo abierto | Del 2,3 al 2,8 % del tiempo de CPU robado, con huecos de hasta **34 ms** (10 frames a 300 FPS) |
+| Lo mismo, con las 8 apps más ruidosas congeladas | **0,15 %**, unas 15 veces menos |
+| Media de la sesión con menús frente a solo la partida (Valorant) | 411 FPS frente a **306 FPS** |
+| Capturas de frames en disco, 15 sesiones | 2.032 MB en CSV frente a **246 MB**, sin perder un valor y 3 veces más rápidas de leer |
+| Servicios que Windows reactivó un mes después de que scripts de «debloat» los desactivaran | DoSvc, SysMain y WSearch: **los tres** |
+
+## Cómo funciona
+
+Tres técnicas hacen las mediciones:
+
+1. **osnoise para Windows.** Linux tiene un [trazador osnoise](https://docs.kernel.org/trace/osnoise-tracer.html) que
+   mide cuánto tiempo le roba el sistema a un hilo. Windows no tiene nada parecido. `zdge noise` corre en cada CPU un
+   bucle que lee el QPC cada ~140 ns, y cualquier hueco de más de 5 µs es tiempo robado. Repetirlo con prioridad alta
+   separa el ruido del kernel y los drivers del de los procesos, sin trazado de kernel.
+2. **Bisección de tus apps.** `zdge blame` es un `git bisect` sobre los programas que tienes abiertos. Congela la mitad,
+   mide y sigue por la mitad que reduce el ruido, así encuentra al culpable en O(log n) pasos. Vuelve a medir la base en
+   cada nivel, detecta apps que solo molestan de dos en dos y te dice cuándo tus apps no son la causa.
+3. **Rendimiento con procedencia.** Cada partida se guarda con sus tiempos de frame, el *throttling* de la CPU y una
+   huella del sistema: versión del juego, driver, build de Windows, servicios de inicio automático, drivers de arranque,
+   entradas Run y resolución del temporizador. Cuando bajan los FPS, `zdge history` dice qué cambió entre la última
+   partida buena y la mala. Las comparaciones A/B usan *block bootstrap*, porque los tiempos de frame están
+   autocorrelacionados y un bootstrap normal «encuentra» mejoras en el ruido.
+
+Además calcula un **límite de FPS estable** para cada juego. Repite tus frames reales con cada límite posible y elige el
+más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de tu monitor.
+
+<details>
+<summary><b>Arquitectura</b></summary>
+
+<br />
+
+| Módulo | Qué hace |
+|---|---|
+| `gamemode.py` | El motor: detecta juegos, aparta todo lo demás en 4 dimensiones (núcleos, EcoQoS, prioridad de memoria, disco), pausa servicios, captura frames y restaura |
+| `games.py` | Inventario de juegos (Steam, Epic, Riot, Xbox, GOG, GameConfigStore de Windows, Minecraft) y la biblioteca de juegos aprendidos |
+| `matchlog.py` | Fases de partida, lobby y carga desde el registro del propio juego (Unreal Engine), o estimadas por los FPS |
+| `native.py` | ctypes sin dependencias: CPU sets y topología P/E, EcoQoS, prioridad de memoria, purga de la memoria en espera, resolución del temporizador, contadores PDH y uso de GPU por proceso |
+| `bench.py` | Métricas de tiempo de frame (1 % y 0,1 % low, tirones), A/B con block bootstrap, historial de partidas y atribución de regresiones |
+| `frames.py` | Compresión columnar sin pérdida de las capturas (`.zcsv`: enteros escalados, deltas en zigzag, planos de bytes y zstd) |
+| `noise.py` | La sonda osnoise, la calibración de núcleos y la bisección de apps |
+| `doctor.py` | Lo que los optimizadores no miran: canales de RAM, XMP, VBS/HVCI, antitrampas en kernel, temporizador global, caché de shaders, límites de FPS |
+| `audit.py` | Fotos de servicios, drivers, entradas Run y tareas programadas, y qué cambió desde la última |
+| `ui_server.py`, `ui/`, `app/` | API local en 127.0.0.1 con un token aleatorio, interfaz en React y ventana Tauri 2 |
+
+</details>
+
+## Instalar
+
+**Lo más fácil:** descarga [`ZDGE-1.0.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
+[última versión](https://github.com/zykmm/zdge/releases/latest), ejecútalo y elige el idioma. El instalador lleva
+Python dentro, así que no necesitas Git, Node ni Rust. En la misma página están el `ZDGE-1.0.0-windows-x64.zip` portátil
+y el `SHA256SUMS.txt`.
+
+Desde el código necesitas Windows 11 y [Python 3.14 o posterior](https://www.python.org/downloads/):
+
+```powershell
+git clone https://github.com/zykmm/zdge.git
+cd zdge
+.\ZDGE-instalar.bat
+```
+
+Eso instala `psutil` y `Pillow`, registra ZDGE para que arranque al iniciar sesión como administrador y sin ventana, y lo
+pone en marcha. PresentMon se descarga la primera vez que hace falta, y ZDGE comprueba su SHA-256 y la firma Authenticode
+de Intel antes de ejecutarlo. Para apagar ZDGE, desactívalo en Administrador de tareas > Aplicaciones de arranque. Para
+quitarlo, ejecuta `python zdge.py uninstall`.
+
+Para compilar tú la app de escritorio necesitas además Node.js y Rust:
+
+```powershell
+cd ui;  npm install;  npx vite build;  cd ..
+cd app; cargo build --release;  cd ..     # copia app\target\release\zdge.exe como ZDGE.exe
+```
+
+### Línea de comandos
+
+```powershell
+python zdge.py doctor             # empieza aquí: qué limita a este PC
+python zdge.py noise              # tiempo de CPU robado por núcleo: total, kernel y procesos
+python zdge.py blame              # qué app abierta mete el ruido
+python zdge.py history            # cada partida, y qué cambió cuando bajaron los FPS
+python zdge.py pacing             # límite de FPS estable para cada juego
+python zdge.py bench a.csv b.csv  # prueba A/B con intervalos de confianza del 95 %
+python -m unittest test_zdge      # pruebas, sin administrador
+```
+
+Para probar un ajuste, juega la misma ruta dos veces antes y dos después, y ejecuta `bench`. Si el intervalo de
+confianza cruza el cero, el ajuste no hace nada que puedas demostrar: deshazlo.
+
+## Reglas de diseño
+
+- **Pausar, no desactivar.** Windows 11 reactiva lo que desactivas. Los servicios se detienen durante la partida y se
+  arrancan después, sin cambiar su configuración.
+- **Solo software de terceros.** Nada de `C:\Windows` se mueve: apartar audiodg, dwm o csrss provoca cortes de audio y
+  tirones.
+- **Esperar al antitrampas.** No se pausa nada hasta 45 segundos después de que arranque el juego.
+- **Ceder cuando Windows insiste.** Si Windows rearranca un servicio tres veces en una partida, ZDGE lo deja en paz.
+- **Nunca adivinar un número.** Los límites, los núcleos y los culpables salen de mediciones en tu PC, con los datos a
+  la vista.
+
+## Próximamente
+
+- Afinidad de las interrupciones de la GPU elegida por benchmark
+- Atribución de DPC e ISR por driver con ETW
+- Ajuste fino de la resolución del temporizador dentro de `bench`
+- Estado de la partida de Counter-Strike 2 y Dota 2 con la Game State Integration de Valve
+
+## Contribuir
+
+Lo más útil que puedes mandar es un fallo con el informe de la partida adjunto: mira
+[CONTRIBUTING.md](CONTRIBUTING.md). Si ZDGE no reconoce uno de tus juegos, abre una incidencia de
+[juego no detectado](../../issues/new?template=game-not-detected.yml) con la ruta del `.exe`.
+
+## Créditos
+
+[PresentMon](https://github.com/GameTechDev/PresentMon) de Intel captura los frames.
+[valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning) marcó el camino de las pruebas frente a los mitos.
+Iconos de [Lucide](https://lucide.dev). El registro completo de la investigación, con cada hipótesis y su veredicto, está
+en [docs/research-log.es.md](docs/research-log.es.md).

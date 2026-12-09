@@ -1,0 +1,24 @@
+# Datos personales de cada PC: sesiones, foto del sistema, respaldos del registro, capturas de frames
+data/
+# PresentMon se descarga y se verifica solo (bench.ensure_presentmon)
+tools/
+__pycache__/
+*.pyc
+# Compilados y dependencias: se regeneran (cargo tauri build / npm install + npx vite build)
+app/target/
+app/cargo.log
+ui/node_modules/
+ui/dist/
+ui/build.log
+ZDGE.exe
+ZDGE.exe.old
+*.tmp
+build/
+dist/
+.venv/
+.impeccable/
+.taste-skill/
+runtime/
+*.log
+playwright-report/
+test-results/

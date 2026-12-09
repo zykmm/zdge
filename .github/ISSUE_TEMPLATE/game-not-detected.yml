@@ -1,0 +1,50 @@
+name: Game not detected
+description: ZDGE does not recognise a game you play.
+labels: ["game-detection"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ZDGE finds games from the Steam, Epic, Riot, Xbox, GOG and Minecraft launchers and from the list Windows keeps for Game Bar. Any other fullscreen 3D game is learned as you play. Tell us about the one it misses.
+  - type: input
+    id: game-name
+    attributes:
+      label: Game name
+      placeholder: "Left 4 Dead 2"
+    validations:
+      required: true
+  - type: input
+    id: exe-path
+    attributes:
+      label: Path of the game's .exe
+      description: The full path, as Windows shows it.
+      placeholder: 'C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2.exe'
+    validations:
+      required: true
+  - type: dropdown
+    id: launcher
+    attributes:
+      label: Launcher
+      options:
+        - Steam
+        - Epic
+        - Riot
+        - Xbox
+        - GOG
+        - Minecraft
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: fullscreen
+    attributes:
+      label: Fullscreen behaviour
+      description: How the game runs when you play it.
+      options:
+        - Fullscreen (exclusive)
+        - Borderless fullscreen
+        - Windowed
+        - Changes between modes
+        - Not sure
+    validations:
+      required: true

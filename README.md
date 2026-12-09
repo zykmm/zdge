@@ -1,0 +1,200 @@
+<p align="center">
+  <img src="docs/media/banner.png" alt="ZDGE: Measure first. Then optimize. A real Valorant session: lobby spikes to 996 FPS, the match runs at a median of 287 FPS." width="100%" />
+</p>
+
+<p align="center">
+  <a href="#install"><b>Install</b></a>&nbsp;&nbsp;&nbsp;
+  <a href="#how-it-works"><b>How it works</b></a>&nbsp;&nbsp;&nbsp;
+  <a href="#measured-not-promised"><b>Results</b></a>&nbsp;&nbsp;&nbsp;
+  <a href="README.es.md"><b>Español</b></a>
+</p>
+
+<p align="center">
+  <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
+  <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
+  <img alt="Every change is reversible" src="https://img.shields.io/badge/changes-reversible-000?style=flat-square&labelColor=000" />
+</p>
+
+<br />
+
+Your PC was fast the week you built it. Three months later the same game runs slower, and nobody can tell you why.
+Most optimizers answer with a list of registry tweaks applied blind. Windows 11 quietly undoes half of them, and the
+other half were never measured.
+
+**ZDGE measures first.** It records every frame you play with Intel's PresentMon, works out what is taking CPU time
+from your game, isolates it while you play, and puts everything back the moment you close the game.
+
+<p align="center">
+  <img src="docs/media/home.png" alt="ZDGE home screen: Game Mode is on, with the last Left 4 Dead 2 session at 296 average FPS and what ZDGE did during it" width="100%" />
+</p>
+
+## What happens when you open a game
+
+ZDGE runs quietly at sign-in, with no window and no tray clutter. When a game starts, it notices within a few seconds and:
+
+- **Gives the game the fast cores.** Every other third-party app moves to the efficiency cores with
+  [EcoQoS](https://devblogs.microsoft.com/performance-diagnostics/introducing-ecoqos/), low memory priority and low I/O
+  priority, so their pages are reclaimed before the game's.
+- **Pauses Windows background work.** Search indexing, Windows Update, delivery optimization and telemetry are stopped
+  for the session, without changing their startup type. Windows has nothing to "repair", so nothing drifts.
+- **Watches for anything that wakes up.** Windows restarts Update mid-match. ZDGE checks every 30 seconds and pauses
+  it again, and it moves Windows maintenance processes to the background cores too.
+- **Frees standby memory** only when free RAM runs low, so you don't get stutter from page faults.
+- **Restores everything** when you close the game: affinities, priorities, services. Everything it changes is written
+  to a state file first, so if ZDGE is killed mid-session, its next start puts it all back.
+
+It never touches the game process when an anti-cheat is present, never reads or writes game memory, and never stops
+networking, audio, Bluetooth, controllers, Defender or anti-cheat services. That list is hard-coded and wins over
+any setting.
+
+## Stats that only count the match
+
+Menus are cheap to draw. In the session on the banner, Valorant's menus hit **996 FPS** while the match ran at a
+median of **287**. Average the whole session and you get **411 FPS**, a number you never saw while playing.
+Averaged over the match alone, it's **306**.
+
+ZDGE reads the game's own log to know when you are in a match, in the lobby, loading or alt-tabbed. Fortnite, Valorant
+and other Unreal Engine games write that down to the millisecond. For other games it infers the phases from the frame
+rate. Only match time goes into your stats, and the rest stays visible in grey.
+
+<p align="center">
+  <img src="docs/media/timeline.png" alt="A Fortnite session second by second: the match in white, minimized and lobby stretches as grey bands, capped at 144 FPS" width="100%" />
+</p>
+
+When a session comes out worse than your usual, ZDGE says what changed: a frame cap you forgot, a new background
+service that used 68 % of a core, a game update, a driver update.
+
+## Every game, without a list
+
+ZDGE finds what you have installed from Steam, Epic, Riot, Xbox, GOG and Minecraft launchers, and from the list
+Windows itself keeps for Game Bar. Anything else you run fullscreen that renders in 3D on the GPU counts as a game
+too, and ZDGE remembers it from then on. Browsers, video players and wallpaper engines don't count.
+
+<p align="center">
+  <img src="docs/media/games.png" alt="Game Mode settings: Automatic trigger, with Fortnite, Left 4 Dead 2, Minecraft and Valorant recognised with their icons" width="100%" />
+</p>
+
+## Measured, not promised
+
+These come from a single PC (Core i5-12600KF, RTX 5060, one DDR5 module, 240 Hz monitor). They are not a promise
+for yours. ZDGE exists so you can measure your own.
+
+| What | Result |
+|---|---|
+| OS noise on the performance cores, everything open | 2.3 to 2.8 % of CPU time stolen, with gaps up to **34 ms** (10 frames at 300 FPS) |
+| Same, with the 8 noisiest apps frozen | **0.15 %**, about 15 times less |
+| Session average with menus vs. match only (Valorant) | 411 FPS vs. **306 FPS** |
+| Frame captures on disk, 15 sessions | 2,032 MB of CSV vs. **246 MB**, every value kept, read 3 times faster |
+| Services Windows re-enabled a month after "debloat" scripts disabled them | DoSvc, SysMain, WSearch: **all three** |
+
+## How it works
+
+Three techniques do the measuring:
+
+1. **osnoise for Windows.** Linux has an [osnoise tracer](https://docs.kernel.org/trace/osnoise-tracer.html) that
+   measures how much time the OS steals from a thread. Windows has nothing like it. `zdge noise` runs a loop on every
+   CPU that reads the QPC every ~140 ns, and any gap over 5 µs is stolen time. Running it again at high priority
+   separates kernel and driver noise from process noise, without kernel tracing.
+2. **Bisecting your apps.** `zdge blame` is `git bisect` over the programs you have open. It freezes half of them,
+   measures, and follows the half that reduces noise, finding the culprit in O(log n) steps. It re-measures the
+   baseline at every level, detects apps that only matter in pairs, and says so when your apps are not the cause.
+3. **Performance with provenance.** Every session is stored with its frame times, CPU throttling and a fingerprint
+   of the system: game build, driver, Windows build, auto-start services, boot drivers, Run keys and timer
+   resolution. When FPS drop, `zdge history` names what changed between the last good session and the bad one.
+   A/B comparisons use a block bootstrap, because frame times are autocorrelated and a plain bootstrap "finds"
+   improvements in noise.
+
+It also computes a **stable frame cap** for each game. It replays your real frames under every possible cap and picks
+the highest one your PC holds for 99 % of frames, below your monitor's VRR ceiling.
+
+<details>
+<summary><b>Architecture</b></summary>
+
+<br />
+
+| Module | Role |
+|---|---|
+| `gamemode.py` | The engine: detects games, isolates everything else on 4 axes (cores, EcoQoS, memory priority, I/O), pauses services, captures frames, restores |
+| `games.py` | Game inventory (Steam, Epic, Riot, Xbox, GOG, Windows GameConfigStore, Minecraft) and the learned-games library |
+| `matchlog.py` | Match, lobby and loading phases from the game's own log (Unreal Engine), or estimated from frame rate |
+| `native.py` | ctypes, no dependencies: CPU sets and P/E topology, EcoQoS, memory priority, standby purge, timer resolution, PDH counters, per-process GPU usage |
+| `bench.py` | Frame-time metrics (1 % and 0.1 % lows, stutter), A/B with block bootstrap, session history, regression attribution |
+| `frames.py` | Lossless columnar compression for captures (`.zcsv`: scaled integers, zigzag deltas, byte planes, zstd) |
+| `noise.py` | The osnoise probe, core calibration and app bisection |
+| `doctor.py` | Checks optimizers don't: RAM channels, XMP, VBS/HVCI, kernel anti-cheat, global timer, shader cache, frame caps |
+| `audit.py` | Snapshots of services, drivers, Run keys and scheduled tasks, and the diff since the last snapshot |
+| `ui_server.py`, `ui/`, `app/` | Local API on 127.0.0.1 with a random token, React interface, Tauri 2 window |
+
+</details>
+
+## Install
+
+**Easiest:** download [`ZDGE-1.0.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
+[latest release](https://github.com/zykmm/zdge/releases/latest), run it, and choose the language. The installer
+bundles Python, so you do not need Git, Node or Rust. A portable `ZDGE-1.0.0-windows-x64.zip` and `SHA256SUMS.txt`
+are on the same page.
+
+From source you need Windows 11 and [Python 3.14 or later](https://www.python.org/downloads/):
+
+```powershell
+git clone https://github.com/zykmm/zdge.git
+cd zdge
+.\ZDGE-instalar.bat
+```
+
+That installs `psutil` and `Pillow`, registers ZDGE to start at sign-in with administrator rights and no window, and
+starts it. PresentMon downloads on first use, and ZDGE verifies its SHA-256 and Intel's Authenticode signature before
+running it. To turn ZDGE off, disable it in Task Manager > Startup apps. To remove it, run `python zdge.py uninstall`.
+
+To build the desktop app yourself, you also need Node.js and Rust:
+
+```powershell
+cd ui;  npm install;  npx vite build;  cd ..
+cd app; cargo build --release;  cd ..     # copy app\target\release\zdge.exe to ZDGE.exe
+```
+
+### Command line
+
+```powershell
+python zdge.py doctor             # start here: what is limiting this PC
+python zdge.py noise              # stolen CPU time per core: total, kernel, processes
+python zdge.py blame              # which open app causes the noise
+python zdge.py history            # every session, and what changed when FPS dropped
+python zdge.py pacing             # stable frame cap per game
+python zdge.py bench a.csv b.csv  # A/B test with 95 % confidence intervals
+python -m unittest test_zdge      # tests, no admin needed
+```
+
+To test a tweak, play the same route twice before and twice after, then run `bench`. If the confidence interval
+crosses zero, the tweak does nothing you can prove: revert it.
+
+## Design rules
+
+- **Pause, don't disable.** Windows 11 re-enables what you disable. Services are stopped for the session and started
+  again after it, never reconfigured.
+- **Third-party software only.** Nothing under `C:\Windows` is moved: shifting audiodg, dwm or csrss causes audio
+  dropouts and stutter.
+- **Wait for the anti-cheat.** Nothing is paused until 45 seconds after the game starts.
+- **Back off when Windows insists.** If Windows restarts a service three times in one session, ZDGE leaves it alone.
+- **Never guess a number.** Caps, cores and culprits come from measurements on your PC, with the data shown.
+
+## Roadmap
+
+- GPU interrupt affinity chosen by benchmark
+- Per-driver DPC and ISR attribution with ETW
+- Timer resolution micro-tuning inside `bench`
+- Counter-Strike 2 and Dota 2 match state through Valve's Game State Integration
+
+## Contributing
+
+Bug reports with a session report attached are the most useful thing you can send: see
+[CONTRIBUTING.md](CONTRIBUTING.md). If ZDGE doesn't recognise one of your games, open a
+[game not detected](../../issues/new?template=game-not-detected.yml) issue with the game's `.exe` path.
+
+## Credits
+
+[PresentMon](https://github.com/GameTechDev/PresentMon) by Intel captures the frames.
+[valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning) set the standard for evidence over folklore.
+Icons from [Lucide](https://lucide.dev). The full research log, with every hypothesis and its verdict, is in
+[docs/research-log.es.md](docs/research-log.es.md) (Spanish).

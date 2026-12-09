@@ -1,0 +1,61 @@
+name: Bug report
+description: Report something ZDGE got wrong.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A session report from `python zdge.py history` is the most useful thing you can attach.
+  - type: input
+    id: windows-build
+    attributes:
+      label: Windows build
+      description: From Winver, or Settings > System > About.
+      placeholder: "Windows 11 24H2, build 26100.2894"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Where the bug shows up. Write "not game-specific" for installer or UI bugs.
+      placeholder: "Valorant"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Steps to reproduce and the behaviour you saw.
+      placeholder: |
+        1. Turned Game Mode on
+        2. Started the game
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: zdge-version
+    attributes:
+      label: ZDGE version
+      description: The release you installed, or `git rev-parse --short HEAD` for a source install.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: session-report
+    attributes:
+      label: Session report
+      description: Paste the output of `python zdge.py history`. Attach the matching files from `data/reports/` and `data/zdge.log` when one session is at fault. Write "not applicable" for bugs that are not session-related.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected-vs-actual
+    attributes:
+      label: Expected vs actual
+      description: What you expected, and what happened instead.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true

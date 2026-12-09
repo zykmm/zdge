@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- Banner del README. Se genera con datos reales (valorant-trace.json) y se fotografía a 1280×640:
+     node docs/media/src/render.mjs  (crea docs/media/banner.png y docs/media/social.png con Chrome, Edge o Brave) -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: Archivo; src: url(archivo.woff2) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; }
+  :root { --pitch: #000; --paper: #f3f2ee; --ash: #8a8a85; --graphite: #2a2a28; --band: #141413; }
+  * { margin: 0; box-sizing: border-box; }
+  html, body { width: 1280px; height: 640px; background: var(--pitch); color: var(--paper); font-family: Archivo, sans-serif; overflow: hidden; }
+  .frame { position: relative; z-index: 1; width: 1280px; padding: 56px 72px 0; display: grid; grid-template-columns: auto 1fr; column-gap: 64px; align-items: end; }
+  .frame .mark { grid-column: 1 / -1; }
+  .mark { display: flex; align-items: center; gap: 14px; font-stretch: 125%; font-weight: 800; font-size: 30px; letter-spacing: .01em; }
+  .mark svg { width: 34px; height: 34px; }
+  h1 { margin-top: 46px; font-stretch: 125%; font-weight: 800; font-size: 72px; line-height: .98; letter-spacing: -.012em; }
+  p.lede { max-width: 30ch; font-size: 20px; line-height: 1.42; color: var(--ash); padding-bottom: 6px; }
+  svg.trace { position: absolute; left: 0; bottom: 0; width: 1280px; height: 640px; }
+  .tag { font-family: Archivo, sans-serif; font-size: 15px; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="mark">
+    <svg viewBox="0 0 1024 1024" aria-hidden="true">
+      <mask id="z"><rect width="1024" height="1024" fill="#fff" /><path d="M300 290H724V380L452 650H724V740H300V650L572 380H300Z" /></mask>
+      <rect x="48" y="48" width="928" height="928" rx="220" fill="#f3f2ee" mask="url(#z)" />
+    </svg>
+    ZDGE
+  </div>
+  <h1>Measure first.<br />Then optimize.</h1>
+  <p class="lede">A Windows game optimizer that proves what steals your FPS, and only counts the time you actually play.</p>
+</div>
+<svg class="trace" viewBox="0 0 1280 640" aria-hidden="true"></svg>
+<script src="valorant-trace.js"></script>
+<script>
+  // El trazo ocupa la mitad derecha y el pie: x por tiempo, y por FPS (0 a 1000). Gris = lobby y menús; blanco = partida.
+  (() => {
+    const points = window.TRACE;
+    const svg = document.querySelector("svg.trace");
+    const NS = "http://www.w3.org/2000/svg";
+    const L = 72, R = 1208, T = 368, B = 584, top = 1000;
+    const t1 = points.at(-1)[0];
+    const X = (s) => L + (s / t1) * (R - L), Y = (f) => B - (Math.min(f, top) / top) * (B - T);
+    const el = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); svg.append(e); return e; };
+    // bandas de fuera de partida
+    let i = 0;
+    while (i < points.length) {
+      if (!points[i][2]) { i++; continue; }
+      let j = i; while (j + 1 < points.length && points[j + 1][2]) j++;
+      el("rect", { x: X(points[i][0]), y: T - 8, width: Math.max(2, X(points[j][0]) - X(points[i][0]) + 4), height: B - T + 8, fill: "#161615" });
+      i = j + 1;
+    }
+    // guía de los 1000 y de la mediana de partida
+    const match = points.filter((p) => !p[2]).map((p) => p[1]).sort((a, b) => a - b);
+    const med = match[match.length >> 1];
+    el("line", { x1: L, x2: R, y1: Y(med), y2: Y(med), stroke: "#2a2a28", "stroke-dasharray": "3 6" });
+    // trazo: tramos grises (fuera) y blancos (partida); se solapan un punto para no dejar huecos
+    const seg = (from, to, out) => {
+      const d = points.slice(from, to + 1).map((p, k) => `${k ? "L" : "M"}${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join("");
+      el("path", { d, fill: "none", stroke: out ? "#8a8a85" : "#f3f2ee", "stroke-width": out ? 1.6 : 2.4, "stroke-linejoin": "round" });
+    };
+    let a = 0;
+    svg.style.isolation = "isolate";
+    for (let k = 1; k <= points.length; k++) {
+      if (k === points.length || points[k][2] !== points[a][2]) {
+        const out = points[a][2]; // el gris se une a la partida por los dos lados; el blanco nunca sube al lobby
+        seg(out ? Math.max(0, a - 1) : a, out ? Math.min(points.length - 1, k) : k - 1, out); a = k;
+      }
+    }
+    // leyenda bajo el trazo: qué es gris y qué es blanco, con los números reales de esta sesión
+    const peak = Math.round(Math.max(...points.filter((p) => p[2]).map((p) => p[1])));
+    const key = (x, stroke, w, label) => {
+      el("line", { x1: x, x2: x + 22, y1: 612, y2: 612, stroke, "stroke-width": w });
+      const e = el("text", { x: x + 32, y: 617, fill: stroke, class: "tag" }); e.textContent = label;
+    };
+    key(L, "#f3f2ee", 2.4, `Your match, median ${med} FPS`);
+    key(L + 290, "#8a8a85", 1.6, `Lobby and menus, up to ${peak} FPS: ZDGE leaves them out of your stats`);
+    const src = el("text", { x: R, y: 617, fill: "#4a4a47", "text-anchor": "end", class: "tag" }); src.textContent = "Real Valorant session, 43 min";
+    document.body.dataset.ready = "1";
+  })();
+</script>
+</body>
+</html>

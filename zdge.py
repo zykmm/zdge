@@ -1,0 +1,571 @@
+"""ZDGE · Zero-Degradation Game Environment.
+
+  ZDGE.bat  (doble clic) = python zdge.py auto: PresentMon + línea base + diagnóstico + modo juego
+  ZDGE-instalar.bat      = python zdge.py install: siempre activo, sin ventana, desde que inicias sesión
+
+  python zdge.py install | uninstall       siempre activo y sin ventanas (Administrador de tareas › Aplicaciones
+                                           de arranque › ZDGE lo apaga); lo hace solo ZDGE.exe la primera vez
+  python zdge.py stop | start              para (y restaura todo) o vuelve a arrancar el ZDGE de segundo plano
+  python zdge.py service                   lo que ejecuta la tarea: modo juego con registro en data/zdge.log
+
+  python zdge.py baseline [--force]        guarda la línea base "golden" del sistema
+  python zdge.py audit                     qué se instaló desde la línea base (servicios, drivers, Run, tareas, procesos)
+  python zdge.py services [--apply [N..]]  servicios de terceros en auto -> manual (con respaldo)
+  python zdge.py services --restore        revierte los servicios
+  python zdge.py watch                     modo juego automático (requiere admin para efecto completo)
+  python zdge.py restore                   revierte una sesión de juego interrumpida a la fuerza
+  python zdge.py doctor                    causas de pérdida de FPS que no son "programas en segundo plano"
+  python zdge.py noise [--seconds S]       osnoise para Windows: % de tiempo robado por CPU
+  python zdge.py blame                     bisect del SO: qué programa mete ruido en los núcleos del juego
+  python zdge.py bench A.csv [B.csv]       métricas de PresentMon; con 2 CSV, A/B con IC 95 % (block bootstrap)
+  python zdge.py pacing [CSV..] [--game G]  ritmo de frames + límite de FPS estable simulado con TUS partidas
+  python zdge.py ui                       interfaz gráfica (ventana; se cierra sola al cerrarla)
+  python zdge.py irq [--cpu N|--undo]      interrupciones por dispositivo (USB/red/audio) fijadas a una CPU
+  python zdge.py fix [--apply|--undo]      quita tweaks dañinos de otros optimizadores (con copia y vuelta atrás)
+  python zdge.py history [--rebuild]      sesiones en el tiempo + qué cambió cuando cayeron los FPS
+                                           (--rebuild recalcula todo desde los CSV con las métricas actuales)
+"""
+import argparse
+import contextlib
+import json
+import subprocess
+import sys
+import time
+import traceback
+import os
+from pathlib import Path
+
+import psutil
+
+import audit
+import autostart
+import bench
+import doctor
+import fixes
+import frames
+import irq
+import games
+import gamemode
+import native
+import noise
+import pacing
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+BASELINE = DATA / "baseline.json"
+SVC_BACKUP = DATA / "services_backup.json"
+
+
+def load_cfg() -> dict:
+    return json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+
+
+def need_admin() -> None:
+    if not native.is_admin():
+        sys.exit("Esta acción requiere ejecutar la terminal como Administrador.")
+
+
+def cmd_baseline(a) -> None:
+    if BASELINE.exists() and not a.force:
+        sys.exit(f"Ya existe una línea base ({BASELINE}). Usa --force para reemplazarla.")
+    snap = audit.snapshot()
+    DATA.mkdir(exist_ok=True)
+    BASELINE.write_text(json.dumps(snap, indent=1), encoding="utf-8")
+    print(f"Línea base guardada: {len(snap['services'])} servicios/drivers, {len(snap['run'])} Run, "
+          f"{len(snap['tasks'])} tareas, {len(snap['processes'])} procesos de terceros.")
+
+
+def cmd_audit(a) -> None:
+    if not BASELINE.exists():
+        sys.exit("Primero crea la línea base:  python zdge.py baseline")
+    text = audit.render(json.loads(BASELINE.read_text(encoding="utf-8")), audit.snapshot())
+    out = DATA / "reports" / time.strftime("audit-%Y%m%d-%H%M%S.txt")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    print(text + f"\n\nGuardado en {out}")
+
+
+def cmd_services(a) -> None:
+    if a.restore:
+        need_admin()
+        audit.restore_services(SVC_BACKUP)
+        return
+    svcs = audit.read_services()
+    cands = audit.service_candidates(svcs, load_cfg()["service_keep"])
+    print(f"Servicios de terceros en inicio automático ({len(cands)}):")
+    for n in cands:
+        print(f"  {n:40} {svcs[n]['path']}")
+    if a.apply is None:
+        print("\nRevisa la lista. Aplicar: --apply (todos) o --apply NOMBRE...  · Revertir: --restore")
+        return
+    chosen = a.apply or cands
+    if bad := [n for n in chosen if n not in cands]:
+        sys.exit(f"No son candidatos (o están protegidos por service_keep): {', '.join(bad)}")
+    need_admin()
+    audit.set_manual(chosen, svcs, SVC_BACKUP)
+    print("Hecho. Surte efecto en el próximo arranque. Respaldo en", SVC_BACKUP)
+
+
+def cmd_watch(a) -> None:
+    if not native.is_admin():
+        print("Aviso: sin Administrador solo se aíslan tus propios procesos y no se purga la Standby List.")
+    gamemode.watch(load_cfg(), DATA, ROOT / "config.json")
+
+
+def cmd_restore(a) -> None:
+    gamemode.restore_file(DATA / "session_state.json")
+    gamemode.restore_file(DATA / "blame_state.json")
+    if woke := audit.wake(DATA / "hibernated_services.json"):
+        print(f"[restore] Servicios reanudados: {', '.join(woke)}")
+
+
+def _scan_table(rows: list[dict], game_cpus: list[int]) -> str:
+    L = ["  CPU  tipo  ruido %   eventos/s   p99 µs   máx µs"]
+    for r in rows:
+        L.append(f"  {r['cpu']:3}  {'P' if r['cpu'] in game_cpus else 'E'}    {r['noise_pct']:6.3f}   {r['events_s']:9.0f}"
+                 f"   {r['p99_us']:6.0f}   {r['max_us']:6.0f}")
+    return "\n".join(L)
+
+
+def cmd_doctor(a) -> None:
+    game_cpus, _ = gamemode.resolve_cpus(load_cfg())
+    prober = noise.Prober(game_cpus)
+    try:
+        scan = prober.scan(1.5)
+    finally:
+        prober.close()
+    print(doctor.render(doctor.checks(scan)))
+
+
+def _median_scan(cpus, prio, seconds, repeats) -> dict[int, float]:
+    prober = noise.Prober(cpus, prio)
+    try:
+        prober.scan(0.3)  # calentamiento: que el arranque de los workers no cuente como ruido
+        runs = [prober.scan(seconds) for _ in range(repeats)]
+    finally:
+        prober.close()
+    return {c: sorted(r[i]["noise_pct"] for r in runs)[repeats // 2] for i, c in enumerate(cpus)}
+
+
+def cmd_noise(a) -> None:
+    cfg = load_cfg()
+    game_cpus, bg_cpus = gamemode.split_cpus(native.cpu_efficiency_classes())  # topología, no la config
+    cpus = sorted({*game_cpus, *bg_cpus})
+    print(f"Midiendo {a.repeats}x{a.seconds}s con prioridad normal y {a.repeats}x{a.seconds}s con prioridad alta...")
+    normal = _median_scan(cpus, psutil.NORMAL_PRIORITY_CLASS, a.seconds, a.repeats)
+    high = _median_scan(cpus, psutil.HIGH_PRIORITY_CLASS, a.seconds, a.repeats)
+    # A prioridad alta ningún hilo normal puede expulsar a la sonda: lo que queda es kernel (ISR/DPC) e hilos de
+    # prioridad alta/tiempo real. La diferencia es ruido de procesos normales: atribución sin trazas de kernel.
+    print("\n  CPU  tipo   total %   kernel/drivers %   procesos %")
+    for c in cpus:
+        print(f"  {c:3}  {'P' if c in game_cpus else 'E'}    {normal[c]:7.3f}   {high[c]:16.3f}   {max(0, normal[c] - high[c]):10.3f}")
+    g = [normal[c] for c in game_cpus]
+    print(f"\nRuido medio en núcleos P: {sum(g) / len(g):.3f} %  (cada 1 % = 1 ms robado por cada 100 ms)")
+    # se calibra con el ruido de kernel: el de procesos ya lo quita `watch` moviéndolos; el de drivers no se mueve
+    new_game, new_bg = noise.calibrate(high, {c: core for c, (_, core) in native.cpu_topology().items()},
+                                       game_cpus, bg_cpus)
+    if new_game == game_cpus:
+        print("Calibración: ningún núcleo P destaca; el juego puede usar todos.")
+        return
+    print(f"Calibración: juego -> {new_game} · fondo -> {new_bg}  (núcleos físicos ruidosos cedidos al fondo)")
+    if a.calibrate:
+        cfg["game_cpus"], cfg["background_cpus"] = new_game, new_bg
+        (ROOT / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        print("Guardado en config.json (pon ambos a null para volver a la detección automática).")
+    else:
+        print("Aplícalo con --calibrate y compáralo con `zdge bench`.")
+
+
+def cmd_blame(a) -> None:
+    cfg = load_cfg()
+    state = DATA / "blame_state.json"
+    gamemode.restore_file(state)
+    game_cpus, _ = gamemode.resolve_cpus(cfg)
+    never, lib = gamemode.never_list(cfg), games.Library(cfg)
+    if any((p.info["name"] or "").lower() in lib.names for p in psutil.process_iter(["name"])):
+        sys.exit("Hay un juego abierto: `blame` congela programas y no debe usarse con un antitrampas activo.")
+    ancestors = {pp.pid for pp in psutil.Process().parents()}  # nunca congelar la terminal que nos ejecuta
+    apps = noise.noisy_apps(lambda p: gamemode.eligible(p, never, ancestors, lib), top=a.top)
+    if not apps:
+        sys.exit("No hay procesos de terceros con actividad: el ruido (si lo hay) viene de Windows o drivers.")
+    print("Candidatos (despertares/s, por aplicación):")
+    for name, rate, ps in apps:
+        print(f"  {rate:7}  {name} ({len(ps)} procesos)")
+    procs_of = {name: ps for name, _, ps in apps}
+    prober = noise.Prober(game_cpus)
+
+    def measure(subset):
+        with noise.suspended([p for n in subset for p in procs_of[n]], state):
+            v = prober.noise(a.seconds, a.repeats)
+        print(f"  · {', '.join(subset) or 'nada suspendido':60.60} -> ruido {v:.3f} %")
+        return v
+
+    print(f"\nMidiendo ruido en CPUs del juego {game_cpus} ({a.repeats}x{a.seconds}s por paso)...")
+    prober.scan(0.3)  # calentamiento
+    try:
+        base, floor, culprits = noise.attribute(list(procs_of), measure, a.min_effect)
+    finally:
+        prober.close()
+    print(f"\nRuido con todo activo: {base:.3f} % · con todos los candidatos suspendidos: {floor:.3f} %")
+    if not culprits:
+        print("VEREDICTO: tus programas instalados NO explican el ruido en los núcleos del juego. Busca en drivers/"
+              "DPC (`zdge noise`: columna kernel/drivers) o en el timer global.")
+    for c, effect in culprits:
+        names = ", ".join(c) if isinstance(c, tuple) else c
+        print(f"CULPABLE: {names}  (-{effect:.2f} puntos de ruido al congelarlo) -> 'suspend' en config.json o desinstalar")
+
+
+def _frames(path: str) -> list[float]:
+    """Frametimes de la partida (sin pausas ni ventanas del limitador de Fortnite), como en el informe de sesión."""
+    p = Path(path)
+    return bench.gameplay(bench.load_frametimes(p), bench.caps_for(bench.csv_app(p)))
+
+
+def cmd_bench(a) -> None:
+    fa = _frames(a.a)
+    print(f"A {a.a}: {bench.metrics(fa)}")
+    if a.b:
+        fb = _frames(a.b)
+        print(f"B {a.b}: {bench.metrics(fb)}")
+        for k, v in bench.compare(fa, fb).items():
+            print(f"  Δ {k} (solo entre ESTAS dos capturas; repite con varias): {v['delta']:+} (IC95 {v['ci95'][0]:+} .. {v['ci95'][1]:+})  -> {v['verdict']}")
+
+
+def cmd_compress(a) -> None:
+    """Comprime sin pérdida las capturas de PresentMon (las dadas, o todas las de partidas ya terminadas)."""
+    reports = Path(a.dir) if a.dir else DATA / "reports"
+    if a.files:
+        done = []
+        for f in map(Path, a.files):
+            if f.suffix == ".csv" and f.exists():
+                before = f.stat().st_size
+                with contextlib.suppress(OSError, ValueError):
+                    done.append((f.name, before, frames.compress(f).stat().st_size))
+    else:
+        done = frames.compress_pending(reports)
+    for name, before, after in done:
+        print(f"{name}: {before / 2**20:.1f} MB -> {after / 2**20:.1f} MB")
+
+
+def cmd_history(a) -> None:
+    if a.rebuild:
+        print("Recalculando desde los CSV de PresentMon (puede tardar ~1 min con sesiones largas)...")
+        print(bench.rebuild(DATA / "sessions.jsonl", DATA / "reports"))
+        print("Copia del historial anterior: data/sessions.jsonl.bak\n")
+    print(bench.history(DATA / "sessions.jsonl"))
+
+
+def _recent_csvs(game_filter: str, per_game: int) -> dict[str, list[Path]]:
+    """{juego: CSV de sus últimas sesiones válidas}, del historial."""
+    out: dict[str, list[Path]] = {}
+    hist = DATA / "sessions.jsonl"
+    lines = hist.read_text(encoding="utf-8").splitlines() if hist.exists() else []
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        game, csv_name = e.get("game") or "", e.get("csv")
+        path = frames.resolve(DATA / "reports" / csv_name) if csv_name else None
+        if (not path or not path.exists() or not (e.get("metrics") or {}).get("valid")
+                or game_filter.lower() not in game.lower()):
+            continue
+        lst = out.setdefault(game, [])
+        if len(lst) < per_game:
+            lst.append(path)
+    return out
+
+
+def cmd_pacing(a) -> None:
+    hz = a.hz or native.refresh_rate()
+    print(f"Monitor: {hz or '?'} Hz{f' · techo VRR {pacing.vrr_ceiling(hz)} FPS' if hz else ''}")
+    groups = ({bench.csv_app(Path(p)): [Path(p)] for p in a.csv} if a.csv
+              else _recent_csvs(a.game or "", a.sessions))
+    if not groups:
+        sys.exit("No hay sesiones válidas con CSV de PresentMon. Juega una partida con ZDGE activo.")
+    for game, paths in groups.items():
+        ft, modes, busy = [], {}, {"cpu": [], "gpu": []}
+        for p in paths:
+            f, m, b = bench.load_frames(p)
+            ft += bench.gameplay(f, bench.caps_for(game))
+            for k, v in m.items():
+                modes[k] = modes.get(k, 0) + v
+            busy["cpu"] += b["cpu"]
+            busy["gpu"] += b["gpu"]
+        if len(ft) < 1000:
+            continue
+        p = pacing.analyze(ft, hz, game)
+        print(f"\n{game} · {len(paths)} sesión(es), {sum(ft) / 60000:.0f} min de partida · "
+              f"avg {1000 * len(ft) / sum(ft):.0f} FPS")
+        print(pacing.render(p, modes))
+        if neck := pacing.render_bottleneck(pacing.bottleneck(busy)):
+            print(neck)
+        print("  límite      fallan   variación   FPS medios")
+        for cap in sorted({c for c in (60, 90, 120, 144, 165, 180, 200, 225, 240, p.get("cap"), p.get("ceiling")) if c}):
+            if hz and cap > hz:
+                continue
+            s = pacing.simulate(ft, cap)
+            print(f"  {cap:6}   {s['miss_pct']:6.2f} %   {s['jitter_pct']:6.1f} %   {s['avg_fps']:8.1f}"
+                  f"{'   <- estable' if cap == p.get('cap') else ''}{'   <- techo VRR' if cap == p.get('ceiling') else ''}")
+
+
+FIX_BACKUP = DATA / "fixes_backup.json"
+
+
+def cmd_ui(a) -> None:
+    app = Path(__file__).resolve().parent / "ZDGE.exe"
+    if app.exists() and not a.no_window and not a.port:  # la app nativa (Rust/Tauri) si está compilada
+        os.startfile(app)
+        return
+    import ui_server
+    ui_server.main(open_window=not a.no_window, port=a.port)
+
+
+IRQ_BACKUP = DATA / "irq_backup.json"
+
+
+def cmd_irq(a) -> None:
+    if a.undo:
+        need_admin()
+        back = irq.undo(IRQ_BACKUP)
+        print("Restaurado (reinicia):\n  " + "\n  ".join(back) if back else "No hay nada que deshacer.")
+        return
+    devs = irq.devices()
+    print(irq.render(devs))
+    if a.cpu is None:
+        print("\nLas sesiones de juego miden cuánta CPU de interrupciones cae en los núcleos del juego (línea"
+              " INTERRUPCIONES del informe). Si es alta, fija USB/red/audio a una CPU:"
+              "\n  python zdge.py irq --cpu N [--devices usb,net,audio]   · deshacer: python zdge.py irq --undo"
+              "\nReinicia después y compara con `zdge bench`. Cambia el registro de los dispositivos.")
+        return
+    kinds = set(a.devices.split(","))
+    pick = [d for d in devs if d["kind"] in kinds]
+    if not pick:
+        sys.exit(f"Ningún dispositivo de tipo {a.devices}.")
+    need_admin()
+    for line in irq.apply(pick, a.cpu, IRQ_BACKUP):
+        print(f"[+] {line}")
+    print(f"Copia en {IRQ_BACKUP}. Reinicia Windows para que surta efecto.")
+
+
+def cmd_fix(a) -> None:
+    if a.undo:
+        need_admin()
+        back = fixes.undo(FIX_BACKUP)
+        print("Restaurado:\n  " + "\n  ".join(back) if back else "No hay nada que deshacer.")
+        return
+    items = fixes.find()
+    if not items:
+        print("No hay tweaks dañinos de otros optimizadores.")
+        return
+    print("Tweaks dañinos encontrados:\n  " + "\n  ".join(i["desc"] for i in items))
+    if not a.apply:
+        print("\nQuitarlos (con copia de seguridad): python zdge.py fix --apply  · deshacer: python zdge.py fix --undo"
+              "\nReinicia después y compara una partida con `zdge bench` antes/después.")
+        return
+    need_admin()
+    for d in fixes.apply(items, FIX_BACKUP):
+        print(f"[-] quitado: {d}")
+    print(f"Copia en {FIX_BACKUP}. Reinicia Windows para que surta efecto en todos los procesos.")
+
+
+def cmd_auto(a) -> None:
+    """Un clic: prepara todo lo que falte, diagnostica, y deja el modo juego esperando cualquier juego."""
+    if not native.is_admin():
+        print("Aviso: sin Administrador no hay purga de memoria, hibernación de servicios ni captura de FPS. "
+              "Usa ZDGE.bat (se eleva solo).")
+    print("\n=== 1/4 PresentMon (captura de FPS)")
+    try:
+        print(f"OK: {bench.ensure_presentmon(ROOT / 'tools').name} (firma de Intel verificada)")
+    except Exception as e:  # sin red o sin GitHub: el resto funciona igual, solo sin FPS en el historial
+        print(f"No disponible ({e}). Se seguirá sin medir FPS.")
+    print("\n=== 2/4 Línea base del sistema")
+    if not BASELINE.exists():
+        cmd_baseline(argparse.Namespace(force=False))
+    else:
+        d = audit.diff(json.loads(BASELINE.read_text(encoding="utf-8")), audit.snapshot())
+        print("Desde la línea base: " + " · ".join(f"{len(d[c]['added'])} {t}" for c, t in (
+            ("services", "servicios/drivers nuevos"), ("run", "autoarranques"), ("tasks", "tareas"),
+            ("processes", "procesos residentes"))) + "   (detalle: python zdge.py audit)")
+    print("\n=== 3/4 Diagnóstico")
+    cmd_doctor(a)
+    print("\n=== 4/4 Modo juego")
+    gamemode.watch(load_cfg(), DATA, ROOT / "config.json")
+
+
+TASK = "ZDGE"
+LOG = DATA / "zdge.log"
+
+
+def _ps(script: str) -> int:
+    return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                          creationflags=subprocess.CREATE_NO_WINDOW).returncode
+
+
+def _q(s) -> str:
+    """Comillas simples de PowerShell."""
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def cmd_service(a) -> None:
+    """Lo que ejecuta la tarea programada: modo juego sin ventana, con registro en data/zdge.log."""
+    DATA.mkdir(exist_ok=True)
+    if LOG.exists() and LOG.stat().st_size > 5 * 2**20:
+        LOG.replace(LOG.with_suffix(".log.1"))
+    sys.stdout = sys.stderr = open(LOG, "a", encoding="utf-8", buffering=1)
+    print(f"\n=== ZDGE en segundo plano · {time.strftime('%Y-%m-%d %H:%M:%S')} · admin={native.is_admin()}")
+    try:
+        bench.ensure_presentmon(ROOT / "tools")
+    except Exception as e:
+        print(f"PresentMon no disponible ({e}). Se seguirá sin medir FPS.")
+    started, parent = time.time(), None
+    with contextlib.suppress(psutil.Error):
+        pp = psutil.Process().parent()
+        if pp and pp.name().lower() == "zdge.exe":  # ZDGE.exe --engine: lo que se ve en el Administrador de tareas
+            parent = (pp.pid, pp.create_time())
+
+    def stop_when(in_game: bool) -> str | None:
+        if autostart.registered() is not None and autostart.disabled_in_taskmgr():
+            return "off"  # deshabilitado en Aplicaciones de arranque: se deja todo como estaba y se sale ya
+        if parent and not _alive(*parent):
+            return "off"  # «Finalizar tarea» sobre ZDGE en el Administrador de tareas
+        if not in_game and autostart.code_mtime(ROOT) > started:
+            return UPDATED  # ZDGE se actualizó: se reinicia con el código nuevo, nunca en plena partida
+        return None
+
+    while True:
+        try:
+            why = gamemode.watch(load_cfg(), DATA, ROOT / "config.json", stop_when)
+            print(f"{time.strftime('%H:%M:%S')} Fin: {why or 'normal'}")
+            if why == UPDATED:
+                if parent:
+                    sys.exit(EXIT_UPDATED)  # ZDGE.exe --engine lo vuelve a lanzar
+                subprocess.Popen([sys.executable, str(ROOT / "zdge.py"), "service"], cwd=ROOT,
+                                 creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS)
+            return
+        except SystemExit as e:
+            if e.code == EXIT_UPDATED:
+                raise
+            # "ya está abierto": hay otro motor; se toma el relevo cuando se cierre
+            print(f"{time.strftime('%H:%M:%S')} {e} Reintento en 30 s.")
+            time.sleep(30)
+        except Exception:
+            traceback.print_exc()
+            time.sleep(10)
+
+
+UPDATED, EXIT_UPDATED = "update", 75
+
+
+def _alive(pid: int, ctime: float) -> bool:
+    with contextlib.suppress(psutil.Error):
+        return abs(psutil.Process(pid).create_time() - ctime) < 0.01
+    return False
+
+
+def cmd_install(a) -> None:
+    """Deja ZDGE activo ya y en cada inicio de sesión, sin ventanas. Lo único que se ve es el aviso de UAC de quien
+    lo instala. Se apaga en Administrador de tareas › Aplicaciones de arranque › ZDGE."""
+    need_admin()
+    app = ROOT / "ZDGE.exe"
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    pyw = pyw if pyw.exists() else Path(sys.executable)
+    if app.exists():  # el motor aparece como «ZDGE» en el Administrador de tareas, con su icono
+        exe, arg = app, f'--engine "{pyw}"'
+    else:
+        exe, arg = pyw, f'"{ROOT / "zdge.py"}" service --engine'
+    rc = _ps(f"""$ErrorActionPreference = 'Stop'
+$u = "$env:USERDOMAIN\\$env:USERNAME"
+Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue
+$a = New-ScheduledTaskAction -Execute {_q(exe)} -Argument {_q(arg)} -WorkingDirectory {_q(ROOT)}
+$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
+Register-ScheduledTask -TaskName {_q(TASK)} -Action $a -Principal $p -Settings $s -Force | Out-Null""")
+    if rc:
+        sys.exit("No se pudo registrar la tarea programada.")
+    autostart.register(app, fresh=True)
+    time.sleep(1)  # el motor anterior (si lo había) acaba de cerrarse; el nuevo deja todo en orden al arrancar
+    autostart.start_task()
+    print(f"Instalado y activo: ZDGE arranca con Windows sin ninguna ventana.\nRegistro: {LOG}\n"
+          f"Apagar: Administrador de tareas › Aplicaciones de arranque › ZDGE › Deshabilitar.")
+
+
+def cmd_start(a) -> None:
+    need_admin()
+    sys.exit(_ps(f"Start-ScheduledTask -TaskName {_q(TASK)}"))
+
+
+def cmd_stop(a) -> None:
+    need_admin()
+    _ps(f"Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue")
+    time.sleep(1)
+    cmd_restore(a)  # la tarea muere sin limpiar: se devuelven procesos y servicios a su estado
+    print("ZDGE parado hasta el próximo inicio de sesión (o python zdge.py start).")
+
+
+def cmd_uninstall(a) -> None:
+    need_admin()
+    _ps(f"Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue; "
+        f"Unregister-ScheduledTask -TaskName {_q(TASK)} -Confirm:$false -ErrorAction SilentlyContinue")
+    autostart.unregister()
+    time.sleep(1)
+    cmd_restore(a)
+    print("Desinstalado: ZDGE ya no arranca solo.")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("baseline").add_argument("--force", action="store_true")
+    sub.add_parser("audit")
+    sp = sub.add_parser("services")
+    sp.add_argument("--apply", nargs="*", metavar="NOMBRE")
+    sp.add_argument("--restore", action="store_true")
+    sub.add_parser("watch")
+    sub.add_parser("restore")
+    sub.add_parser("doctor")
+    np_ = sub.add_parser("noise")
+    np_.add_argument("--seconds", type=float, default=2.0)
+    np_.add_argument("--repeats", type=int, default=3)
+    np_.add_argument("--calibrate", action="store_true", help="escribe en config.json los núcleos calibrados")
+    bp = sub.add_parser("blame")
+    bp.add_argument("--top", type=int, default=16)
+    bp.add_argument("--seconds", type=float, default=2.0)
+    bp.add_argument("--repeats", type=int, default=3)
+    bp.add_argument("--min-effect", type=float, default=0.1, help="puntos de %% de ruido para considerar un efecto")
+    bp = sub.add_parser("bench")
+    bp.add_argument("a")
+    bp.add_argument("b", nargs="?")
+    sub.add_parser("history").add_argument("--rebuild", action="store_true")
+    cp = sub.add_parser("compress")
+    cp.add_argument("files", nargs="*")
+    cp.add_argument("--dir", help=argparse.SUPPRESS)
+    sub.add_parser("auto")
+    pp = sub.add_parser("pacing")
+    pp.add_argument("csv", nargs="*", help="CSV de PresentMon (por defecto: las últimas sesiones de cada juego)")
+    pp.add_argument("--game", help="solo los juegos cuyo nombre contenga esto")
+    pp.add_argument("--sessions", type=int, default=3)
+    pp.add_argument("--hz", type=int, help="Hz del monitor (por defecto, los de Windows)")
+    up = sub.add_parser("ui")
+    up.add_argument("--no-window", action="store_true")
+    up.add_argument("--port", type=int, default=0)
+    ip = sub.add_parser("irq")
+    ip.add_argument("--cpu", type=int)
+    ip.add_argument("--devices", default="usb,net,audio")
+    ip.add_argument("--undo", action="store_true")
+    fp = sub.add_parser("fix")
+    fp.add_argument("--apply", action="store_true")
+    fp.add_argument("--undo", action="store_true")
+    sub.add_parser("service").add_argument("--engine", action="store_true", help=argparse.SUPPRESS)
+    for c in ("install", "uninstall", "start", "stop"):
+        sub.add_parser(c)
+    a = ap.parse_args()
+    {"baseline": cmd_baseline, "audit": cmd_audit, "services": cmd_services, "watch": cmd_watch,
+     "restore": cmd_restore, "doctor": cmd_doctor, "noise": cmd_noise, "blame": cmd_blame,
+     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "irq": cmd_irq, "ui": cmd_ui, "service": cmd_service,
+     "install": cmd_install, "uninstall": cmd_uninstall, "start": cmd_start, "stop": cmd_stop}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,330 @@
+"""Qué proceso es un juego. Sin inyectar ni leer memoria de nadie: nombres, rutas y lo que Windows ya sabe.
+
+Un juego se reconoce (de más a menos seguro) por:
+  1. su nombre exacto (KNOWN + 'targets' de config.json),
+  2. la lista de juegos que el propio Windows reconoce (la de la Xbox Game Bar: GameConfigStore),
+  3. vivir en una biblioteca de juegos (Steam, Epic, Riot, HoYo, Xbox, GOG, EA, Ubisoft...) con la ventana delante,
+  4. cualquier otro programa a pantalla completa que dibuja con la GPU en 3D varios segundos seguidos (Automático).
+El primer plano es imprescindible en 3 y 4: Wallpaper Engine también vive en steamapps y dibuja en 3D."""
+import contextlib
+import json
+import ntpath
+import os
+import re
+import winreg
+from pathlib import Path
+
+# Nombres exactos: se detectan aunque la ventana no esté en primer plano (y aunque vivan fuera de las carpetas de juegos).
+KNOWN = {
+    # shooters / competitivos
+    "fortniteclient-win64-shipping.exe", "valorant-win64-shipping.exe", "cs2.exe", "csgo.exe", "r5apex.exe",
+    "r5apex_dx12.exe", "overwatch.exe", "tslgame.exe", "rainbowsix.exe", "rainbowsix_vulkan.exe", "cod.exe",
+    "modernwarfare.exe", "blackops6.exe", "blackopscoldwar.exe", "destiny2.exe", "escapefromtarkov.exe",
+    "rustclient.exe", "huntgame.exe", "marvel-win64-shipping.exe", "discovery.exe", "deadlock.exe", "project8.exe",
+    "bf2042.exe", "bf6.exe", "haloinfinite.exe", "splitgate-win64-shipping.exe", "xdefiant.exe",
+    "paladins.exe", "warframe.x64.exe", "helldivers2.exe", "battlebit.exe",
+    # MOBA / estrategia / MMO
+    "league of legends.exe", "dota2.exe", "pathofexile.exe", "pathofexile_x64.exe", "pathofexilesteam.exe",
+    "pathofexile_x64steam.exe", "wow.exe", "lostark.exe", "ffxiv_dx11.exe", "gw2-64.exe", "sc2_x64.exe",
+    "diablo iv.exe", "aoe2de_s.exe", "civilizationvi.exe", "eldenring.exe", "nightreign.exe",
+    # HoYo / gacha
+    "genshinimpact.exe", "yuanshen.exe", "starrail.exe", "zenlesszonezero.exe", "bh3.exe",
+    # sandbox / casual / otros
+    "minecraft.windows.exe", "robloxplayerbeta.exe", "left4dead2.exe", "terraria.exe", "stardew valley.exe",
+    "palworld-win64-shipping.exe", "osu!.exe", "rocketleague.exe", "fallguys_client_game.exe", "among us.exe",
+    "phasmophobia.exe", "lethal company.exe", "brawlhalla.exe", "sotgame.exe", "gta5.exe", "gta5_enhanced.exe",
+    "rdr2.exe", "cyberpunk2077.exe", "witcher3.exe", "bg3.exe", "bg3_dx11.exe", "fc25.exe", "fc26.exe",
+    "nba2k25.exe", "nba2k26.exe", "forzahorizon5.exe", "eurotrucks2.exe", "geometrydash.exe", "hollow_knight.exe",
+}
+ROOTS = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\hoyoplay\\games\\", "\\genshin impact game\\",
+         "\\xboxgames\\", "\\gog games\\", "\\gog galaxy\\games\\", "\\ea games\\", "\\origin games\\",
+         "\\ubisoft game launcher\\games\\", "\\battle.net\\games\\", "\\rockstar games\\", "\\amazon games\\library\\",
+         "\\itch\\apps\\", "\\wargaming.net\\games\\", "\\roblox\\versions\\")
+NOT_GAME_DIRS = ("\\wallpaper_engine\\", "\\epic games\\launcher\\", "\\epic games\\epic online services\\",
+                 "\\riot games\\riot client\\", "\\steamvr\\", "\\steamworks shared\\", "\\soundpad\\",
+                 "\\blender\\", "\\lossless scaling\\", "\\epic games\\ue_")
+NOT_GAME_NAMES = ("launcher", "crash", "easyanticheat", "_eac", "_be.exe", "battleye", "beservice", "unins", "redist",
+                  "webhelper", "cefprocess", "riotclient", "installer", "setup")
+# Nunca se aíslan: los launchers (el juego que abren HEREDA su afinidad y prioridad), voz, captura, audio, periféricos,
+# antitrampas y PresentMon. Subcadenas del nombre del .exe.
+PROTECT = ["steam.exe", "epicgameslauncher", "riotclient", "eadesktop", "ealauncher", "battle.net", "upc.exe",
+           "ubisoftconnect", "galaxyclient", "hyp.exe", "launcher", "lunarclient", "lunar client",
+           "discord", "obs64", "obs32", "nvcontainer", "nvidia", "lghub", "steelseries", "sonar", "voicemeeter",
+           "audio", "presentmon", "easyanticheat", "_eac", "battleye", "beservice", "_be.exe", "vgc", "vgtray",
+           "faceit", "mhyprot", "hoyokprotect", "ace-", "eaanticheat"]
+# En la ruta del java.exe o en su línea de comandos. Lunar Client lanza el juego con su propio JRE en
+# %USERPROFILE%\.lunarclient\jre\...\javaw.exe; el launcher oficial, con %APPDATA%\.minecraft\runtime\...
+MINECRAFT_HINTS = ("net.minecraft", "launchwrapper", "cpw.mods", "net.fabricmc", "net.minecraftforge", "org.quiltmc",
+                   "com.moonsworth", "lunarclient", "badlion", ".minecraft", "--assetsdir", "--gamedir",
+                   "--accesstoken", "org.prismlauncher", "org.multimc", "org.polymc", "featherclient", "\\.feather\\",
+                   "minecraft launcher", "\\curseforge\\minecraft\\", "tlauncher", "sklauncher")
+MINECRAFT_SERVER = ("nogui", "minecraft_server", "net.minecraft.server.main", "net.minecraft.bundler", "paperclip",
+                    "spigot", "bungeecord")
+TIPS = {
+    "fortniteclient-win64-shipping.exe": "modo Rendimiento, mallas en Bajo, NVIDIA Reflex On + Boost, sin VSync.",
+    "valorant-win64-shipping.exe": "Renderizado multihilo On, Reflex On, calidad baja. ZDGE no toca el juego (Vanguard).",
+    "genshinimpact.exe": "si la GPU está al máximo, baja resolución de render y sombras. ZDGE no desbloquea FPS: los "
+                         "desbloqueadores violan los términos y arriesgan la cuenta.",
+    "left4dead2.exe": "si parpadea a pantalla completa: -windowed -noborder en Steam; renderizado multinúcleo activado.",
+    "javaw.exe": "Minecraft: OptiFine, VSync off, 2-3 GB de RAM asignada, y comprueba (F3) que usa la GPU NVIDIA.",
+}
+
+
+def epic_dirs() -> list[str]:
+    out = []
+    base = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Epic/EpicGamesLauncher/Data/Manifests"
+    for f in base.glob("*.item"):
+        try:
+            loc = json.loads(f.read_text(encoding="utf-8", errors="replace")).get("InstallLocation")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if loc:
+            out.append(loc.replace("/", "\\").rstrip("\\").lower() + "\\")
+    return out
+
+
+# Programas que se ponen a pantalla completa y tiran de GPU sin ser juegos (detección genérica, punto 4).
+NOT_GAME_APPS = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe",
+                 "arc.exe", "iexplore.exe", "msedgewebview2.exe", "vlc.exe", "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe",
+                 "mpv.exe", "potplayermini64.exe", "potplayer64.exe", "wmplayer.exe", "video.ui.exe", "microsoft.media.player.exe",
+                 "spotify.exe", "netflix.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "discord.exe", "explorer.exe",
+                 "applicationframehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe",
+                 "lockapp.exe", "logonui.exe", "dwm.exe", "mstsc.exe", "teamviewer.exe", "anydesk.exe", "parsecd.exe",
+                 "moonlight.exe", "zdge.exe", "claude.exe", "code.exe", "devenv.exe", "blender.exe", "resolve.exe",
+                 "photoshop.exe", "afterfx.exe", "adobe premiere pro.exe", "steamwebhelper.exe", "nvidia app.exe",
+                 "nvcontainer.exe", "powerpnt.exe", "winword.exe", "excel.exe", "acrobat.exe", "acrord32.exe",
+                 "wallpaper64.exe", "wallpaper32.exe", "lively.exe", "livelywpf.exe", "screenclippinghost.exe",
+                 "snippingtool.exe", "magnify.exe", "taskmgr.exe", "systemsettings.exe", "windowsterminal.exe")
+GPU_MIN = 8.0  # % del motor 3D: un juego, aunque esté en un menú, pasa de aquí; un vídeo o una web, no
+BAD_DIRS = ("\\redist", "\\_commonredist", "\\directx", "\\vcredist", "\\easyanticheat", "\\battleye",
+            "\\engine\\extras", "\\crashreport", "\\prereq", "\\support\\", "\\installer", "\\launcher\\",
+            "\\tools\\", "\\binaries\\thirdparty", "\\dotnet")
+
+
+def windows_games() -> dict[str, str]:
+    """{nombre.exe: ruta} de los juegos que Windows ya reconoce (Game Bar/GameConfigStore): Windows los marca con su
+    propia base de datos de juegos al abrirlos. Incluye juegos fuera de cualquier biblioteca (p. ej. Epic en la
+    carpeta del usuario, Minecraft de Lunar)."""
+    out: dict[str, str] = {}
+    with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                                      r"System\GameConfigStore\Children") as root:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            with contextlib.suppress(OSError), winreg.OpenKey(root, sub) as k:
+                path = str(winreg.QueryValueEx(k, "MatchedExeFullPath")[0])
+                name = ntpath.basename(path).lower()
+                if name and name not in NOT_GAME_APPS and name not in ("java.exe", "javaw.exe"):
+                    out[name] = path
+    return out
+
+
+def _main_exe(folder: Path, depth: int = 5) -> str:
+    """El .exe del juego dentro de su carpeta: el que no es launcher/antitrampas/instalador; con -Shipping (Unreal)
+    o el más grande. Vale para Steam, Epic, Riot, Xbox y GOG sin conocer cada juego."""
+    best, score = "", -1.0
+    top = len(folder.parts)
+    with contextlib.suppress(OSError):
+        for cur, subdirs, files in os.walk(folder):
+            low = cur.lower() + "\\"
+            if any(b in low for b in BAD_DIRS) or len(Path(cur).parts) - top >= depth:
+                subdirs.clear()
+                if any(b in low for b in BAD_DIRS):
+                    continue
+            for f in files:
+                n = f.lower()
+                if not n.endswith(".exe") or any(s in n for s in NOT_GAME_NAMES) or n in NOT_GAME_APPS:
+                    continue
+                with contextlib.suppress(OSError):
+                    sc = os.path.getsize(os.path.join(cur, f)) / 2**20
+                    sc += 10_000 if "-shipping" in n or n in KNOWN else 0
+                    sc += 500 if folder.name.lower().replace(" ", "")[:5] in n.replace(" ", "") else 0
+                    if "-shipping_" in n:  # FortniteClient-Win64-Shipping_EAC_EOS.exe: el lanzador del antitrampas
+                        sc -= 20_000
+                    if sc > score:
+                        best, score = os.path.join(cur, f), sc
+    return best
+
+
+def _steam_libraries() -> list[Path]:
+    roots = []
+    with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+        roots.append(Path(str(winreg.QueryValueEx(k, "SteamPath")[0])))
+    for pf in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        roots.append(Path(pf or "") / "Steam")
+    libs = []
+    for r in roots:
+        with contextlib.suppress(OSError):
+            vdf = (r / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="ignore")
+            libs += [Path(m.replace("\\\\", "\\")) / "steamapps" for m in re.findall(r'"path"\s+"([^"]+)"', vdf)]
+        libs.append(r / "steamapps")
+    return [d for d in dict.fromkeys(p.resolve() for p in libs) if d.is_dir()]
+
+
+STEAM_NOT_GAMES = ("steamworks common redistributables", "steamvr", "proton", "steam linux runtime",
+                   "wallpaper engine", "soundpad", "lossless scaling", "blender", "steam audio")
+
+
+def installed() -> list[dict]:
+    """Juegos instalados: [{exe, path, title, store}]. Steam, Epic (también en la carpeta del usuario), Riot, Xbox,
+    GOG y lo que Windows ya reconoce como juego. Solo lee carpetas y registro; tarda ~1 s la primera vez."""
+    found: dict[str, dict] = {}
+
+    def add(path: str, title: str, store: str, icon: str = "") -> None:
+        if path and os.path.isfile(path):
+            found.setdefault(ntpath.basename(path).lower(), {"exe": ntpath.basename(path), "path": path,
+                                                             "title": title, "store": store,
+                                                             "icon": icon if icon and os.path.isfile(icon) else ""})
+
+    for lib in _steam_libraries():
+        for acf in lib.glob("appmanifest_*.acf"):
+            with contextlib.suppress(OSError):
+                txt = acf.read_text(encoding="utf-8", errors="ignore")
+                name = re.search(r'"name"\s+"([^"]+)"', txt)
+                inst = re.search(r'"installdir"\s+"([^"]+)"', txt)
+                if name and inst and not any(n in name.group(1).lower() for n in STEAM_NOT_GAMES):
+                    add(_main_exe(lib / "common" / inst.group(1)), name.group(1), "Steam")
+    epic = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Epic/EpicGamesLauncher/Data/Manifests"
+    for f in epic.glob("*.item"):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            d = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+            if d.get("bIsApplication", True) and d.get("InstallLocation"):
+                exe = d.get("LaunchExecutable") or ""
+                full = os.path.join(d["InstallLocation"], exe)
+                add(full if exe and not any(s in exe.lower() for s in NOT_GAME_NAMES)
+                    else _main_exe(Path(d["InstallLocation"])), d.get("DisplayName") or "", "Epic Games")
+    for base in (Path.home() / "Epic Games", Path(os.environ.get("ProgramFiles", "")) / "Epic Games",
+                 Path(os.environ.get("ProgramFiles(x86)", "")) / "Epic Games"):  # el launcher nuevo no deja .item
+        with contextlib.suppress(OSError):
+            for g in base.iterdir():
+                if g.is_dir() and g.name.lower() not in ("launcher", "directxredist", "epic online services"):
+                    add(_main_exe(g), g.name, "Epic Games")
+    riot = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Riot Games" / "Metadata"
+    for y in riot.glob("*/*.product_settings.yaml"):
+        with contextlib.suppress(OSError):
+            m = re.search(r'product_install_full_path:\s*"?([^"\r\n]+)', y.read_text(encoding="utf-8", errors="ignore"))
+            if m and "riot client" not in m.group(1).lower():  # su .ico de 256 px: el del .exe es de 32
+                add(_main_exe(Path(m.group(1))), "", "Riot Games", str(y.with_name(y.parent.name + ".ico")))
+    for drive in ("C:", "D:", "E:", "F:"):
+        with contextlib.suppress(OSError):
+            for g in Path(drive + "\\XboxGames").iterdir():
+                add(_main_exe(g / "Content"), g.name, "Xbox")
+    with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                                      r"SOFTWARE\WOW6432Node\GOG.com\Games") as gog:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(gog, i)
+            except OSError:
+                break
+            i += 1
+            with contextlib.suppress(OSError), winreg.OpenKey(gog, sub) as k:
+                add(str(winreg.QueryValueEx(k, "exe")[0]), str(winreg.QueryValueEx(k, "gameName")[0]), "GOG")
+    for name, path in windows_games().items():
+        add(path, "", "Windows")
+    # Minecraft (Java): el juego es javaw.exe, que ZDGE reconoce por su línea de comandos; aquí, su launcher (icono)
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    for launcher, title in ((local / "Programs" / "Lunar Client" / "Lunar Client.exe", "Minecraft · Lunar Client"),
+                            (local / "Programs" / "Badlion Client" / "Badlion Client.exe", "Minecraft · Badlion"),
+                            (local / "Programs" / "Feather Launcher" / "Feather Launcher.exe", "Minecraft · Feather"),
+                            (Path(os.environ.get("ProgramFiles(x86)", "")) / "Minecraft Launcher" / "MinecraftLauncher.exe",
+                             "Minecraft")):
+        if launcher.is_file() and "javaw.exe" not in found:
+            found["javaw.exe"] = {"exe": "javaw.exe", "path": str(launcher), "title": title, "store": "Minecraft",
+                                  "icon": ""}
+    return sorted(found.values(), key=lambda g: (g["title"] or g["exe"]).lower())
+
+
+def is_minecraft(name: str, cmdline: list[str], exe: str = "") -> bool:
+    """Solo el nombre no basta (javaw.exe es cualquier Java). La línea trae el token de sesión: no se guarda ni imprime.
+    Un servidor de Minecraft no es un juego que haya que priorizar."""
+    if name.lower() not in ("java.exe", "javaw.exe"):
+        return False
+    line = (exe + " " + " ".join(cmdline)).lower()
+    return any(h in line for h in MINECRAFT_HINTS) and not any(s in line for s in MINECRAFT_SERVER)
+
+
+class Library:
+    """Qué es un juego para este PC. cfg["trigger"]: "any_fullscreen" (Automático: todo lo de arriba) o "library"
+    (solo los juegos que el usuario eligió en 'targets')."""
+
+    def __init__(self, cfg: dict, learned: Path | None = None):
+        self.mode = cfg.get("trigger", "any_fullscreen")
+        self.targets = {t.lower() for t in cfg.get("targets", [])}
+        self.names = KNOWN | self.targets
+        self.epic = epic_dirs()
+        self.java: dict[tuple[int, float], bool] = {}  # (pid, create_time) -> ¿es Minecraft? (la línea se lee 1 vez)
+        self.learned_path = learned
+        self.learned: dict[str, str] = {}
+        if learned:
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                self.learned = {k.lower(): v for k, v in json.loads(learned.read_text(encoding="utf-8")).items()}
+        self.windows: set[str] = set()
+        self._seen = 0.0
+        self.refresh()
+
+    def refresh(self, every_s: float = 300) -> None:
+        """La lista de Windows cambia al abrir un juego nuevo: se relee cada 5 min."""
+        import time
+        if time.monotonic() - self._seen >= every_s or not self._seen:
+            self._seen = time.monotonic()
+            self.windows = set(windows_games())
+
+    def set_cfg(self, cfg: dict) -> None:
+        self.mode = cfg.get("trigger", "any_fullscreen")
+        self.targets = {t.lower() for t in cfg.get("targets", [])}
+        self.names = KNOWN | self.targets
+
+    def by_name(self) -> set[str]:
+        """Nombres que bastan para abrir una sesión aunque la ventana no esté delante."""
+        if self.mode == "library":
+            return self.targets
+        return self.names | self.windows | set(self.learned)
+
+    def learn(self, exe: str) -> None:
+        """Un juego detectado por su comportamiento (pantalla completa + GPU): la próxima vez, por su nombre."""
+        name = ntpath.basename(exe).lower()
+        if not name or name in self.learned or not self.learned_path:
+            return
+        self.learned[name] = exe
+        with contextlib.suppress(OSError):
+            self.learned_path.parent.mkdir(parents=True, exist_ok=True)
+            self.learned_path.write_text(json.dumps(self.learned, indent=1), encoding="utf-8")
+
+    def in_game_dir(self, exe: str) -> bool:
+        e = exe.lower()
+        return not any(d in e for d in NOT_GAME_DIRS) and (
+            any(r in e for r in ROOTS) or any(e.startswith(d) for d in self.epic))
+
+    def owns(self, exe: str) -> bool:
+        """Pertenece a un juego (o a su antitrampas): ZDGE nunca lo trata como programa de fondo."""
+        name = ntpath.basename(exe).lower()
+        return name in self.names or name in self.windows or name in self.learned or self.in_game_dir(exe)
+
+    def is_game(self, exe: str) -> bool:
+        name = ntpath.basename(exe).lower()
+        if self.mode == "library":
+            return name in self.targets
+        return name in self.by_name() or (self.in_game_dir(exe) and not any(s in name for s in NOT_GAME_NAMES))
+
+    @staticmethod
+    def looks_like_game(name: str) -> bool:
+        """Para la detección genérica: no es un navegador, reproductor, launcher, antitrampas..."""
+        n = name.lower()
+        return bool(n) and n not in NOT_GAME_APPS and not any(s in n for s in NOT_GAME_NAMES + tuple(PROTECT))
+
+
+class Stable:
+    """El mismo juego `need` sondeos seguidos: un splash o un alt-tab fugaz no abre una sesión."""
+
+    def __init__(self, need: int = 3):
+        self.need, self.last, self.n = need, None, 0
+
+    def see(self, key) -> bool:
+        self.n = self.n + 1 if key is not None and key == self.last else int(key is not None)
+        self.last = key
+        return self.n >= self.need

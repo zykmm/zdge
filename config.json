@@ -1,0 +1,87 @@
+{
+  "targets": [
+    "FortniteClient-Win64-Shipping.exe",
+    "left4dead2.exe"
+  ],
+  "poll_seconds": 2.0,
+  "game_cpus": null,
+  "background_cpus": null,
+  "suspend": [],
+  "hibernate_services": [
+    "WSearch",
+    "DoSvc",
+    "wuauserv",
+    "UsoSvc",
+    "BITS",
+    "WerSvc",
+    "DiagTrack",
+    "MapsBroker",
+    "InventorySvc"
+  ],
+  "aggressive_services": true,
+  "hibernate_aggressive": [
+    "SysMain",
+    "CDPSvc",
+    "PcaSvc",
+    "edgeupdate",
+    "edgeupdatem",
+    "gupdate",
+    "gupdatem",
+    "Spooler"
+  ],
+  "reactive_services": [
+    "StorSvc",
+    "CDPSvc"
+  ],
+  "never_touch": [
+    "easyanticheat",
+    "_eac",
+    "battleye",
+    "beservice",
+    "_be.exe",
+    "vgc",
+    "vgtray",
+    "faceit",
+    "obs64"
+  ],
+  "service_keep": [
+    "nvidia",
+    "advanced micro devices",
+    "intel",
+    "realtek",
+    "audio",
+    "easyanticheat",
+    "battleye",
+    "beservice",
+    "vgc",
+    "vgk",
+    "defender",
+    "vpn",
+    "bluetooth"
+  ],
+  "touch_game": [
+    "FortniteClient-Win64-Shipping.exe",
+    "java.exe",
+    "javaw.exe",
+    "left4dead2.exe"
+  ],
+  "purge_standby": true,
+  "confine": [
+    "discord"
+  ],
+  "windows_background": [
+    "wuaucltcore.exe",
+    "tiworker.exe",
+    "mousocoreworker.exe",
+    "compattelrunner.exe",
+    "searchindexer.exe",
+    "searchprotocolhost.exe",
+    "searchfilterhost.exe",
+    "dismhost.exe",
+    "sihclient.exe",
+    "musnotificationux.exe",
+    "usoclient.exe"
+  ],
+  "isolate": true,
+  "trigger": "any_fullscreen"
+}

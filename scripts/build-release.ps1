@@ -1,0 +1,62 @@
+[CmdletBinding()]
+param(
+    [string]$Python = 'python',
+    [string]$ISCC = 'ISCC.exe',
+    [switch]$SkipCompile
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+$version = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).version
+$cache = Join-Path $root 'build/downloads'
+$stage = Join-Path $root ('build/package-' + [guid]::NewGuid().ToString('N'))
+$runtime = Join-Path $stage 'runtime'
+$output = Join-Path $root 'dist'
+New-Item -ItemType Directory -Force -Path $cache,$stage,$runtime,$output | Out-Null
+
+function Run-Native([string]$Command, [string[]]$Arguments) {
+    & $Command @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Command failed with exit code $LASTEXITCODE" }
+}
+function Download-Verified([string]$Url, [string]$Destination, [string]$Sha256) {
+    if (!(Test-Path -LiteralPath $Destination)) {
+        Run-Native 'curl.exe' @('--fail','--location','--retry','2','--connect-timeout','20','--max-time','180','--output',$Destination,$Url)
+    }
+    if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash -ne $Sha256) {
+        throw "Checksum mismatch: $Destination. Remove the invalid cached download and retry."
+    }
+}
+
+if (!$SkipCompile) {
+    Run-Native 'npm.cmd' @('ci','--prefix','ui')
+    Run-Native 'npm.cmd' @('run','build','--prefix','ui')
+    Run-Native 'cargo.exe' @('build','--release','--locked','--manifest-path','app/Cargo.toml')
+}
+foreach ($required in @('ui/dist/index.html','app/target/release/zdge.exe','LICENSE')) {
+    if (!(Test-Path -LiteralPath $required)) { throw "Missing build input: $required" }
+}
+
+# Python's published SHA-256, from python.org/downloads/release/python-31411/.
+$archive = Join-Path $cache 'python-3.14.11-embed-amd64.zip'
+Download-Verified 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' $archive '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
+Expand-Archive -LiteralPath $archive -DestinationPath $runtime
+# Isolated embedded runtime: only its standard library, bundled dependencies and app root.
+@('python314.zip','.', '..','Lib/site-packages','import site') | Set-Content (Join-Path $runtime 'python314._pth') -Encoding ascii
+Run-Native $Python @('-m','pip','install','--disable-pip-version-check','--ignore-installed','--no-compile','--only-binary=:all:','--platform','win_amd64','--python-version','3.14','--implementation','cp','--abi','cp314','--abi','abi3','--target',(Join-Path $runtime 'Lib/site-packages'),'-r','requirements.txt')
+
+$modules = @('appinfo','audit','autostart','bench','culprit','doctor','fixes','frames','gamemode','games','irq','matchlog','native','noise','pacing','ui_server','zdge')
+foreach ($module in $modules) { Copy-Item -LiteralPath "$module.py" -Destination $stage }
+Copy-Item -LiteralPath 'app/target/release/zdge.exe' -Destination (Join-Path $stage 'ZDGE.exe')
+foreach ($file in @('config.default.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.es.md')) { Copy-Item -LiteralPath $file -Destination $stage }
+Rename-Item -LiteralPath (Join-Path $stage 'config.default.json') -NewName 'config.json'
+New-Item -ItemType Directory -Path (Join-Path $stage 'ui') | Out-Null
+Copy-Item -LiteralPath 'ui/dist' -Destination (Join-Path $stage 'ui') -Recurse
+Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, ui_server, gamemode; print(1)')
+
+Run-Native $ISCC @('/Qp', "/DAppVersion=$version", "/DSourceDir=$stage", "/DOutputDir=$output", 'installer/zdge.iss')
+$zip = Join-Path $output "ZDGE-$version-windows-x64.zip"
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+$assets = @((Join-Path $output "ZDGE-$version-setup.exe"), $zip)
+$assets | ForEach-Object { $h=Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLower())  $([IO.Path]::GetFileName($_))" } | Set-Content (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
+Write-Host "Release built in $output"
+Write-Host "Staged app for smoke testing: $stage"
