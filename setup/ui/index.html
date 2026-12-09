@@ -389,7 +389,7 @@ const bridge = TAURI
       };
       return {
         invoke: async (cmd) => {
-          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.0.0", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
+          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.1.0", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
           if (cmd === "install") return sim(INSTALL_STEPS);
           if (cmd === "uninstall") return sim(UNINSTALL_STEPS);
         },
@@ -400,7 +400,7 @@ const bridge = TAURI
 
 let lang = (navigator.language || "es").startsWith("es") ? "es" : "en";
 if (params.get("lang")) lang = params.get("lang");
-let info = { version: "1.0.0", dir: "" };
+let info = { version: "1.1.0", dir: "" };
 let uninstall = false;
 let current = "welcome";
 const $ = (id) => document.getElementById(id);

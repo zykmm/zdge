@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
 ### Added
+
+- Apps page: every installed app sorted by size, removed with its own uninstaller, then a careful search for what it
+  left behind (folders go to the Recycle Bin, registry keys are backed up to a `.reg` file first). Apps still
+  installed under the same name are never treated as leftovers.
+- Cleanup finds browser and app caches (Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic),
+  Windows Update downloads, the Windows web cache, developer caches, old installers in Downloads (to the Recycle Bin,
+  unchecked by default) and the Recycle Bin (unchecked by default). Shader caches and Prefetch stay on purpose:
+  deleting them causes stutter in the next sessions.
+- "Your progress" on the overview: each game against its first measured session (average FPS, 1% low, stutters).
+- Closing the window with X keeps ZDGE in the system tray (Open / Quit); opening it again shows the same window.
+- New logo: three slanted lanes, one per CPU core group, with the game's lane in lime crossing the parked work.
 
 - New installer (`setup/`): a transparent, frameless window with motion, in English and Spanish. It installs to
   `C:\Program Files\ZDGE`, registers Game Mode right away, adds Start menu and optional desktop shortcuts, and appears
@@ -18,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The overview title fits its column at any width and puts the game's name on its own line.
+- The rotor moves with intent: green surges and breathes while ZDGE works; red jerks and trembles on uninstall or when
+  the engine is stopped. Reduced-motion settings turn it off.
 - Ghost Tune's design (same author) is back, pushed toward a game booster: acid lime accent, angled panels, a turbine
   ring that shows what the engine is doing, frameless window with its own buttons. Built with Tailwind CSS v4.
 - The overview shows the engine's real state (not active, off in Task Manager, starting, armed, boosting) with an
@@ -38,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page itself, compares tokens in constant time and limits request size.
 - PresentMon found outside the protected install folder is checked against Intel's signature before every use.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-09
 
 Initial public release.
 

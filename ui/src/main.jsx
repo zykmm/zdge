@@ -152,7 +152,7 @@ function Chrome({ route, dir, go, lang, setLang, error, onRetry, status }) {
         <Nav route={route} go={go} />
         <EngineCard status={status} go={go} />
         <div className="flex items-center justify-between px-2 pt-4 text-xs text-graphite">
-          <span>v1.0 · GPL-3.0</span>
+          <span>v1.1 · GPL-3.0</span>
           <button type="button" className="cursor-pointer text-ash hover:text-paper" onClick={() => invoke("open_url", { url: "https://github.com/zykmm/zdge" })}>
             GitHub
           </button>

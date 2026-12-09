@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.0.0 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.0.0-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.1.0 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.1.0-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-000?style=flat-square&labelColor=000" />
   <img alt="Every change is reversible" src="https://img.shields.io/badge/changes-reversible-000?style=flat-square&labelColor=000" />
@@ -27,12 +27,13 @@ other half were never measured.
 from your game, isolates it while you play, and puts everything back the moment you close the game.
 
 <p align="center">
-  <img src="docs/media/home.png" alt="ZDGE overview: Game Mode ready, last session metrics and live PC load" width="100%" />
+  <img src="docs/media/home.png" alt="ZDGE overview: the rotor and the new lane mark, Game Mode armed, the last session as a readout and your progress per game" width="100%" />
 </p>
 
 ## What happens when you open a game
 
-ZDGE runs quietly at sign-in, with no window and no tray clutter. When a game starts, it notices within a few seconds and:
+The engine runs quietly at sign-in, with no window. The app itself closes to the system tray, so it is one click away
+and never in the way. When a game starts, ZDGE notices within a few seconds and:
 
 - **Gives the game the fast cores.** Every other third-party app moves to the efficiency cores with
   [EcoQoS](https://devblogs.microsoft.com/performance-diagnostics/introducing-ecoqos/), low memory priority and low I/O
@@ -67,6 +68,9 @@ rate. Only match time goes into your stats, and the rest stays visible in grey.
 When a session comes out worse than your usual, ZDGE says what changed: a frame cap you forgot, a new background
 service that used 68 % of a core, a game update, a driver update.
 
+**Your progress** on the overview puts each game next to its first measured session: average FPS, 1 % low and
+stutters per minute, with the change in each. Drops show up as plainly as gains.
+
 ## Every game, without a list
 
 ZDGE finds what you have installed from Steam, Epic, Riot, Xbox, GOG and Minecraft launchers, and from the list
@@ -75,6 +79,28 @@ too, and ZDGE remembers it from then on. Browsers, video players and wallpaper e
 
 <p align="center">
   <img src="docs/media/games.png" alt="Game Mode settings: what ZDGE isolates while you play, app pause list and when it turns on" width="100%" />
+</p>
+
+## Clean up, then uninstall with care
+
+**Cleanup** looks for what Windows and your apps rebuild on their own: temp files, crash dumps, browser and app caches
+(Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic), Windows Update downloads that are
+already installed, and developer caches. Only files older than 24 hours. Shader caches and Prefetch stay on purpose:
+deleting them makes your next sessions stutter while everything recompiles. Old installers in Downloads and the
+Recycle Bin are listed too, unchecked, and the installers go to the Recycle Bin rather than being deleted.
+
+<p align="center">
+  <img src="docs/media/cleanup.png" alt="ZDGE cleanup: categories sorted by size, the Recycle Bin unchecked and marked permanent, Windows Update downloads, temp files, browser and app caches" width="100%" />
+</p>
+
+**Apps** lists everything installed, heaviest first, with each app's own icon. Uninstall runs the app's own
+uninstaller, then ZDGE looks for what it left behind: folders and registry keys named exactly like the app, or
+`publisherpp`. Nothing goes without your pick. Folders go to the Recycle Bin, and registry keys are exported to a
+`.reg` file before they are removed. If another app with the same name is still installed, such as a second Python
+version, its folders are never treated as leftovers.
+
+<p align="center">
+  <img src="docs/media/apps.png" alt="ZDGE apps: installed apps sorted by size with a size bar, publisher and version, and an Uninstall button; WebView2 is flagged because ZDGE needs it" width="100%" />
 </p>
 
 ## Measured, not promised
@@ -96,7 +122,7 @@ Three techniques do the measuring:
 
 1. **osnoise for Windows.** Linux has an [osnoise tracer](https://docs.kernel.org/trace/osnoise-tracer.html) that
    measures how much time the OS steals from a thread. Windows has nothing like it. `zdge noise` runs a loop on every
-   CPU that reads the QPC every ~140 ns, and any gap over 5 Âµs is stolen time. Running it again at high priority
+   CPU that reads the QPC every ~140 ns, and any gap over 5 µs is stolen time. Running it again at high priority
    separates kernel and driver noise from process noise, without kernel tracing.
 2. **Bisecting your apps.** `zdge blame` is `git bisect` over the programs you have open. It freezes half of them,
    measures, and follows the half that reduces noise, finding the culprit in O(log n) steps. It re-measures the
@@ -126,18 +152,20 @@ the highest one your PC holds for 99 % of frames, below your monitor's VRR ceili
 | `noise.py` | The osnoise probe, core calibration and app bisection |
 | `doctor.py` | Checks optimizers don't: RAM channels, XMP, VBS/HVCI, kernel anti-cheat, global timer, shader cache, frame caps |
 | `audit.py` | Snapshots of services, drivers, Run keys and scheduled tasks, and the diff since the last snapshot |
+| `cleanup.py` | Regenerable files only, older than 24 hours; never shader caches, Prefetch, Program Files or ZDGE's data |
+| `apps.py` | Installed apps by size, the app's own uninstaller, and leftovers to the Recycle Bin or a `.reg` backup |
 | `ui_server.py`, `ui/`, `app/` | Local API on 127.0.0.1 with a random token, React interface, Tauri 2 window |
 
 </details>
 
 ## Install
 
-**Easiest:** download [`ZDGE-1.0.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
+**Easiest:** download [`ZDGE-1.1.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
 [latest release](https://github.com/zykmm/zdge/releases/latest) and run it. Accept the one Windows prompt: the
 installer puts ZDGE in `C:\Program Files\ZDGE`, where only an administrator can change the code the engine runs,
 registers Game Mode and leaves it on. Your sessions and settings live in `%LOCALAPPDATA%\ZDGE`. Python is bundled,
 so you do not need Git, Node or Rust. To remove it: Settings > Apps > Installed apps > ZDGE > Uninstall; any active
-session is restored first. A portable `ZDGE-1.0.0-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
+session is restored first. A portable `ZDGE-1.1.0-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="The ZDGE installer: a frameless, see-through window with a spinning rotor, the ZDGE Game Booster title and a lime Install button" width="70%" />

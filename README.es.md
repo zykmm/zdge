@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.0.0 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.0.0-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.1.0 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.1.0-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
@@ -28,12 +28,13 @@ mitad sin avisar, y la otra mitad nunca se midió.
 tu juego, lo aparta mientras juegas y lo deja todo como estaba en cuanto cierras el juego.
 
 <p align="center">
-  <img src="docs/media/home.es.png" alt="Inicio de ZDGE en español: Game Mode listo, métricas de la última partida y carga del PC en directo" width="100%" />
+  <img src="docs/media/home.es.png" alt="Inicio de ZDGE en español: el rotor con el nuevo logo de carriles, Game Mode activo, la última partida y tu evolución por juego" width="100%" />
 </p>
 
 ## Qué pasa cuando abres un juego
 
-ZDGE arranca al iniciar sesión, sin ventanas ni iconos de más. Cuando empieza un juego lo nota en pocos segundos y:
+El motor arranca al iniciar sesión, sin ventanas. La app se cierra a la bandeja del sistema: queda a un clic y nunca
+estorba. Cuando empieza un juego, ZDGE lo nota en pocos segundos y:
 
 - **Le da al juego los núcleos rápidos.** Las demás apps de terceros pasan a los núcleos de ahorro con
   [EcoQoS](https://devblogs.microsoft.com/performance-diagnostics/introducing-ecoqos/), prioridad de memoria baja y
@@ -69,6 +70,9 @@ por los FPS. Solo el tiempo de partida entra en tus estadísticas, y lo demás s
 Cuando una partida sale peor de lo normal, ZDGE dice qué cambió: un límite de FPS que olvidaste, un servicio nuevo de
 fondo que usó el 68 % de un núcleo, una actualización del juego o del driver.
 
+**Tu evolución**, en Inicio, pone cada juego junto a su primera partida medida: FPS medio, 1 % bajo y tirones por
+minuto, con el cambio de cada uno. Las bajadas se ven igual de claras que las subidas.
+
 ## Todos tus juegos, sin listas
 
 ZDGE encuentra lo que tienes instalado en Steam, Epic, Riot, Xbox, GOG y los launchers de Minecraft, y en la lista que
@@ -78,6 +82,28 @@ de vídeo y los fondos animados no cuentan.
 
 <p align="center">
   <img src="docs/media/games.png" alt="Ajustes de Game Mode: qué aísla ZDGE mientras juegas, apps en pausa y cuándo se activa" width="100%" />
+</p>
+
+## Limpia y desinstala con cuidado
+
+**Limpieza** busca lo que Windows y tus apps reconstruyen solos: temporales, volcados de error, cachés de navegadores y
+apps (Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic), descargas de Windows Update ya
+instaladas y cachés de programación. Solo archivos de más de 24 horas. Las cachés de shaders y Prefetch se quedan a
+propósito: borrarlas hace que tus próximas partidas den tirones mientras todo se recompila. Los instaladores viejos de
+Descargas y la papelera también salen, sin marcar, y los instaladores van a la papelera en vez de borrarse.
+
+<p align="center">
+  <img src="docs/media/cleanup.png" alt="Limpieza de ZDGE: categorías ordenadas por tamaño, la papelera sin marcar y señalada como definitiva, descargas de Windows Update, temporales y cachés de navegadores y apps" width="100%" />
+</p>
+
+**Apps** muestra todo lo instalado, de más a menos pesado, con el icono de cada app. Desinstalar lanza el desinstalador
+de la propia app y después ZDGE busca lo que dejó atrás: carpetas y claves del registro que se llaman exactamente como
+la app, o `editor\app`. Nada se va sin que lo elijas. Las carpetas van a la papelera y las claves se exportan a un
+`.reg` antes de quitarse. Si sigue instalada otra app con el mismo nombre, como otra versión de Python, sus carpetas
+nunca cuentan como restos.
+
+<p align="center">
+  <img src="docs/media/apps.png" alt="Apps en ZDGE: apps instaladas ordenadas por peso con barra de tamaño, editor y versión, y un botón Desinstalar; WebView2 aparece señalada porque ZDGE la necesita" width="100%" />
 </p>
 
 ## Medido, no prometido
@@ -129,19 +155,21 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 | `noise.py` | La sonda osnoise, la calibración de núcleos y la bisección de apps |
 | `doctor.py` | Lo que los optimizadores no miran: canales de RAM, XMP, VBS/HVCI, antitrampas en kernel, temporizador global, caché de shaders, límites de FPS |
 | `audit.py` | Fotos de servicios, drivers, entradas Run y tareas programadas, y qué cambió desde la última |
+| `cleanup.py` | Solo archivos regenerables de más de 24 horas; nunca cachés de shaders, Prefetch, Program Files ni datos de ZDGE |
+| `apps.py` | Apps instaladas por peso, el desinstalador de cada app y los restos a la papelera o a una copia `.reg` |
 | `ui_server.py`, `ui/`, `app/` | API local en 127.0.0.1 con un token aleatorio, interfaz en React y ventana Tauri 2 |
 
 </details>
 
 ## Instalar
 
-**Lo más fácil:** descarga [`ZDGE-1.0.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
+**Lo más fácil:** descarga [`ZDGE-1.1.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
 [última versión](https://github.com/zykmm/zdge/releases/latest) y ejecútalo. Acepta el único aviso de Windows: el
 instalador deja ZDGE en `C:\Program Files\ZDGE`, donde solo un administrador puede cambiar el código que ejecuta el
 motor, registra Game Mode y lo deja activo. Tus partidas y ajustes se guardan en `%LOCALAPPDATA%\ZDGE`. Python va
 dentro, así que no necesitas Git, Node ni Rust. Para quitarlo: Configuración > Aplicaciones > Aplicaciones instaladas >
 ZDGE > Desinstalar; antes se restaura cualquier sesión activa. En la misma página están el
-`ZDGE-1.0.0-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
+`ZDGE-1.1.0-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="El instalador de ZDGE: ventana sin marco y translúcida, con un rotor girando, el título ZDGE Game Booster y el botón Instalar en lima" width="70%" />
