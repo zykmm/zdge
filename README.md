@@ -1,8 +1,9 @@
-<p align="center">
+﻿<p align="center">
   <img src="docs/media/banner.png" alt="ZDGE: Measure first. Then optimize. A real Valorant session: lobby spikes to 996 FPS, the match runs at a median of 287 FPS." width="100%" />
 </p>
 
 <p align="center">
+  <a href="https://github.com/zykmm/zdge/releases/latest"><b>Download for Windows</b></a>&nbsp;&nbsp;&nbsp;
   <a href="#install"><b>Install</b></a>&nbsp;&nbsp;&nbsp;
   <a href="#how-it-works"><b>How it works</b></a>&nbsp;&nbsp;&nbsp;
   <a href="#measured-not-promised"><b>Results</b></a>&nbsp;&nbsp;&nbsp;
@@ -10,9 +11,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.0.0 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.0.0-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
-  <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
-  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
+  <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-000?style=flat-square&labelColor=000" />
   <img alt="Every change is reversible" src="https://img.shields.io/badge/changes-reversible-000?style=flat-square&labelColor=000" />
 </p>
 
@@ -26,7 +27,7 @@ other half were never measured.
 from your game, isolates it while you play, and puts everything back the moment you close the game.
 
 <p align="center">
-  <img src="docs/media/home.png" alt="ZDGE home screen: Game Mode is on, with the last Left 4 Dead 2 session at 296 average FPS and what ZDGE did during it" width="100%" />
+  <img src="docs/media/home.png" alt="ZDGE overview: Game Mode ready, last session metrics and live PC load" width="100%" />
 </p>
 
 ## What happens when you open a game
@@ -59,7 +60,11 @@ and other Unreal Engine games write that down to the millisecond. For other game
 rate. Only match time goes into your stats, and the rest stays visible in grey.
 
 <p align="center">
-  <img src="docs/media/timeline.png" alt="A Fortnite session second by second: the match in white, minimized and lobby stretches as grey bands, capped at 144 FPS" width="100%" />
+  <img src="docs/media/stats-view.png" alt="ZDGE sessions: fluency score, match-only FPS, stutters per minute and per-session charts" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/media/timeline.png" alt="Per-session timeline and frame data, with time outside the match shaded" width="100%" />
 </p>
 
 When a session comes out worse than your usual, ZDGE says what changed: a frame cap you forgot, a new background
@@ -72,7 +77,7 @@ Windows itself keeps for Game Bar. Anything else you run fullscreen that renders
 too, and ZDGE remembers it from then on. Browsers, video players and wallpaper engines don't count.
 
 <p align="center">
-  <img src="docs/media/games.png" alt="Game Mode settings: Automatic trigger, with Fortnite, Left 4 Dead 2, Minecraft and Valorant recognised with their icons" width="100%" />
+  <img src="docs/media/games.png" alt="Game Mode settings: what ZDGE isolates while you play, app pause list and when it turns on" width="100%" />
 </p>
 
 ## Measured, not promised
@@ -94,7 +99,7 @@ Three techniques do the measuring:
 
 1. **osnoise for Windows.** Linux has an [osnoise tracer](https://docs.kernel.org/trace/osnoise-tracer.html) that
    measures how much time the OS steals from a thread. Windows has nothing like it. `zdge noise` runs a loop on every
-   CPU that reads the QPC every ~140 ns, and any gap over 5 µs is stolen time. Running it again at high priority
+   CPU that reads the QPC every ~140 ns, and any gap over 5 Âµs is stolen time. Running it again at high priority
    separates kernel and driver noise from process noise, without kernel tracing.
 2. **Bisecting your apps.** `zdge blame` is `git bisect` over the programs you have open. It freezes half of them,
    measures, and follows the half that reduces noise, finding the culprit in O(log n) steps. It re-measures the

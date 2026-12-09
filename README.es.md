@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zykmm/zdge/releases/latest"><b>Descargar para Windows</b></a>&nbsp;&nbsp;&nbsp;
   <a href="#instalar"><b>Instalar</b></a>&nbsp;&nbsp;&nbsp;
   <a href="#cómo-funciona"><b>Cómo funciona</b></a>&nbsp;&nbsp;&nbsp;
   <a href="#medido-no-prometido"><b>Resultados</b></a>&nbsp;&nbsp;&nbsp;
@@ -10,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.0.0 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.0.0-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
@@ -26,7 +28,7 @@ mitad sin avisar, y la otra mitad nunca se midió.
 tu juego, lo aparta mientras juegas y lo deja todo como estaba en cuanto cierras el juego.
 
 <p align="center">
-  <img src="docs/media/home.png" alt="Pantalla de inicio de ZDGE: Game Mode activado, la última partida de Left 4 Dead 2 a 296 FPS de media y lo que hizo ZDGE en ella" width="100%" />
+  <img src="docs/media/home.png" alt="Inicio de ZDGE: Game Mode listo, métricas de la última partida y carga del PC en directo" width="100%" />
 </p>
 
 ## Qué pasa cuando abres un juego
@@ -60,7 +62,11 @@ minimizado. Fortnite, Valorant y otros juegos de Unreal Engine lo apuntan al mil
 por los FPS. Solo el tiempo de partida entra en tus estadísticas, y lo demás se sigue viendo en gris.
 
 <p align="center">
-  <img src="docs/media/timeline.png" alt="Una partida de Fortnite segundo a segundo: la partida en blanco, los ratos minimizado y en el lobby como zonas grises, con un límite de 144 FPS" width="100%" />
+  <img src="docs/media/stats-view.png" alt="Sesiones de ZDGE: fluidez, FPS solo de partida, tirones por minuto y gráficos por sesión" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/media/timeline.png" alt="Línea de tiempo por partida y datos de frames, con el tiempo fuera de partida en gris" width="100%" />
 </p>
 
 Cuando una partida sale peor de lo normal, ZDGE dice qué cambió: un límite de FPS que olvidaste, un servicio nuevo de
@@ -74,7 +80,7 @@ la tarjeta gráfica también cuenta como juego, y ZDGE lo recuerda desde ese mom
 de vídeo y los fondos animados no cuentan.
 
 <p align="center">
-  <img src="docs/media/games.png" alt="Ajustes de Game Mode: activación automática, con Fortnite, Left 4 Dead 2, Minecraft y Valorant reconocidos con sus iconos" width="100%" />
+  <img src="docs/media/games.png" alt="Ajustes de Game Mode: qué aísla ZDGE mientras juegas, apps en pausa y cuándo se activa" width="100%" />
 </p>
 
 ## Medido, no prometido
