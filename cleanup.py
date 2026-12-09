@@ -123,6 +123,17 @@ def _forbidden(root: Path) -> bool:
     return True
 
 
+def needs_admin(root: Path) -> bool:
+    """Carpetas de Windows (SystemRoot y ProgramData): solo un administrador puede borrar dentro. Sin permisos,
+    cada archivo falla con «acceso denegado», así que ni se intenta: se pide permiso una vez (ver zdge.py clean)."""
+    r = str(root).lower()
+    for v in ("SystemRoot", "ProgramData"):
+        base = os.environ.get(v)
+        if base and (r == base.lower().rstrip("\\") or r.startswith(base.lower().rstrip("\\") + "\\")):
+            return True
+    return False
+
+
 def _is_link(p: Path) -> bool:
     try:
         st = p.lstat()
@@ -232,22 +243,24 @@ def find(min_age_hours: float = MIN_AGE_HOURS, only: set[str] | None = None) -> 
                 size += sz
                 n += 1
         if n:
-            out.append({"id": key, "group": group, "title": {"es": es, "en": en},
+            out.append({"id": key, "group": group, "title": {"es": es, "en": en}, "admin": any(map(needs_admin, roots)),
                         "path": str(roots[0]) + (f"  (+{len(roots) - 1})" if len(roots) > 1 else ""),
                         "bytes": size, "files": n, "default": default, "recycle": key == "old_installers"})
     size, n = _recycle_bin() if only is None or "recycle_bin" in only else (0, 0)
     if n:
         group, es, en, default = SPECIAL["recycle_bin"]
-        out.append({"id": "recycle_bin", "group": group, "title": {"es": es, "en": en}, "path": "",
+        out.append({"id": "recycle_bin", "group": group, "title": {"es": es, "en": en}, "path": "", "admin": False,
                     "bytes": size, "files": n, "default": default, "recycle": False})
     out.sort(key=lambda i: -i["bytes"])
     return out
 
 
-def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None) -> dict:
+def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None, admin: bool | None = None) -> dict:
     """Limpia las categorías indicadas. Devuelve {id: {bytes, files, errors}}.
     Regenerables: borrado directo en paralelo. Instaladores de Descargas: a la papelera. Papelera: se vacía.
-    progress(bytes_hechos, bytes_totales, pct) se llama cuando el porcentaje avanza, para la barra de la interfaz."""
+    progress(bytes_hechos, bytes_totales, pct) se llama cuando el porcentaje avanza, para la barra de la interfaz; cuenta
+    también lo que no se pudo borrar (en uso), para que la barra nunca se quede parada.
+    admin: None = todas las carpetas; True = solo las que piden administrador; False = solo las demás."""
     wanted = {i["id"] for i in items}
     out: dict[str, dict] = {i: {"bytes": 0, "files": 0, "errors": 0} for i in wanted}
     total = sum(i.get("bytes", 0) for i in items) or 1
@@ -270,6 +283,8 @@ def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None
             continue
         r = out[key]
         for root in roots:
+            if admin is not None and needs_admin(root) != admin:
+                continue
             if key == "old_installers":
                 found = list(_candidates(key, root, min_age_hours * 3600))
                 if to_recycle_bin([p for p, _ in found]):
@@ -281,6 +296,9 @@ def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None
                         report()
                 else:
                     r["errors"] += len(found)
+                    with lock:
+                        done += sum(sz for _, sz in found)
+                        report()
                 continue
 
             def rm(item):  # noqa: B023  (r/root son de esta iteración; el pool termina antes de la siguiente)
@@ -295,9 +313,9 @@ def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None
                     if ok:
                         r["bytes"] += sz
                         r["files"] += 1
-                        done += sz
                     else:
                         r["errors"] += 1
+                    done += sz
                     report()
 
             # se borra mientras se recorre la carpeta: map() encola cada archivo según aparece y los 8 hilos empiezan
@@ -310,7 +328,7 @@ def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None
                 if d != root and not _is_link(d):
                     with contextlib.suppress(OSError):
                         d.rmdir()
-    if "recycle_bin" in wanted:
+    if "recycle_bin" in wanted and admin is not True:
         size, n = _recycle_bin()
         if _empty_recycle_bin():
             out["recycle_bin"] = {"bytes": size, "files": n, "errors": 0}

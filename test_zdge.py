@@ -1031,5 +1031,47 @@ class AlwaysOn(unittest.TestCase):
             comp.assert_called_once_with(Path(d) / "reports")  # lo que quedó sin comprimir, en otro proceso
 
 
+
+class Cleanup(unittest.TestCase):
+    """Limpieza: las carpetas de Windows se piden con permiso y la barra nunca se queda parada."""
+
+    def _tree(self, d: Path, n: int) -> Path:
+        old = time.time() - 3 * 86400
+        for i in range(n):
+            f = d / f"s{i % 5}" / f"f{i}.bin"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x" * 100)
+            os.utime(f, (old, old))
+        return d
+
+    def test_windows_folders_need_admin(self):
+        import cleanup
+        win = os.environ["SystemRoot"]
+        self.assertTrue(cleanup.needs_admin(Path(win, "SoftwareDistribution", "Download")))
+        self.assertTrue(cleanup.needs_admin(Path(os.environ["ProgramData"], "Microsoft", "Windows", "WER")))
+        self.assertFalse(cleanup.needs_admin(Path(os.environ["TEMP"])))
+        self.assertFalse(cleanup.needs_admin(Path(win + "Apps")))  # mismo prefijo, otra carpeta
+
+    def test_without_admin_only_the_user_part_is_touched(self):
+        import cleanup
+        with tempfile.TemporaryDirectory() as d:
+            user, win = self._tree(Path(d, "user"), 50), self._tree(Path(d, "win"), 50)
+            roots = [("user_temp", "system", "u", "u", True, [user]), ("update_cache", "system", "w", "w", True, [win])]
+            with mock.patch.object(cleanup, "_roots", lambda: iter(roots)),                     mock.patch.object(cleanup, "needs_admin", lambda r: Path(r) == win):
+                res = cleanup.apply([{"id": "user_temp", "bytes": 5000}, {"id": "update_cache", "bytes": 5000}], admin=False)
+            self.assertEqual(res["user_temp"]["files"], 50)
+            self.assertEqual(sum(1 for _ in win.rglob("*.bin")), 50)
+
+    def test_progress_moves_even_when_files_cannot_be_deleted(self):
+        import cleanup
+        with tempfile.TemporaryDirectory() as d:
+            root = self._tree(Path(d, "x"), 40)
+            seen = []
+            with mock.patch.object(cleanup, "_roots", lambda: iter([("user_temp", "system", "u", "u", True, [root])])),                     mock.patch.object(Path, "unlink", side_effect=PermissionError("acceso denegado")):
+                res = cleanup.apply([{"id": "user_temp", "bytes": 4000}], progress=lambda b, t, p: seen.append(p))
+            self.assertEqual(res["user_temp"]["errors"], 40)
+            self.assertGreaterEqual(max(seen), 99)  # antes se quedaba en 0 % hasta el final
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -227,7 +227,7 @@ function scanClean() {
 async function runClean(ids, total) {
   if (clean.job) return;
   setClean({ done: null, error: null, job: { pct: 0, bytes: 0, total } });
-  const off = await listen("cleanup://progress", ({ payload }) => clean.job && setClean({ job: { ...clean.job, ...payload } }));
+  const off = await listen("cleanup://progress", ({ payload }) => clean.job && setClean({ job: payload }));
   try {
     const res = await invoke("cleanup_apply", { ids });
     // lo limpiado sale de la lista sin volver a medir todo (eso costaba otro minuto); lo que quedó en uso se queda
@@ -236,7 +236,8 @@ async function runClean(ids, total) {
       const r = by[i.id];
       if (!r) return [i];
       const left = Math.max(0, (i.bytes || 0) - (r.bytes || 0));
-      return r.errors && left ? [{ ...i, bytes: left, files: r.errors }] : [];
+      // solo sale de la lista lo que de verdad se borró; lo que quedó (en uso, o sin el permiso de Windows) se queda
+      return left && (r.errors || !r.files) ? [{ ...i, bytes: left, files: r.errors || i.files }] : [];
     });
     const still = new Set(items.map((i) => i.id));
     setClean({ done: res, data: clean.data && { ...clean.data, items }, picked: new Set([...clean.picked].filter((id) => still.has(id))) });
@@ -295,8 +296,14 @@ export function CleanupPage() {
         <p className="panel cut cut-sm mt-6 flex items-center gap-3 px-5 py-4 text-sm" role="status">
           <CircleCheckIcon aria-hidden="true" className="size-5 text-volt" />
           <span>
-            {t(`Freed ${fmtBytes(done.bytes ?? 0, lang)} in ${fmtNum(done.files ?? 0, 0, lang)} files.`, `Liberados ${fmtBytes(done.bytes ?? 0, lang)} en ${fmtNum(done.files ?? 0, 0, lang)} archivos.`)}
-            {done.errors ? ` ${t(`${fmtNum(done.errors, 0, lang)} were in use or need administrator rights and stayed.`, `${fmtNum(done.errors, 0, lang)} estaban en uso o necesitan permisos de administrador y se quedaron.`)}` : ""}
+            {done.files
+              ? t(`Freed ${fmtBytes(done.bytes ?? 0, lang)} in ${fmtNum(done.files ?? 0, 0, lang)} files.`, `Liberados ${fmtBytes(done.bytes ?? 0, lang)} en ${fmtNum(done.files ?? 0, 0, lang)} archivos.`)
+              : !done.admin_denied?.length && t("Nothing could be removed.", "No se pudo borrar nada.")}
+            {done.admin_denied?.length
+              ? ` ${t("Windows folders stayed because the Windows prompt was declined: try again and accept it.", "Las carpetas de Windows se quedaron porque no se aceptó el aviso de Windows: vuelve a intentarlo y acéptalo.")}`
+              : done.errors
+                ? ` ${t(`${fmtNum(done.errors, 0, lang)} were in use and stayed.`, `${fmtNum(done.errors, 0, lang)} estaban en uso y se quedaron.`)}`
+                : ""}
           </span>
         </p>
       )}
@@ -305,7 +312,11 @@ export function CleanupPage() {
           <div className="flex items-center justify-between text-sm">
             <span className="flex items-center gap-2 font-semibold">
               <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin text-volt" />
-              {prog.measuring ? t("Measuring what you picked…", "Midiendo lo elegido…") : t("Cleaning…", "Limpiando…")}
+              {prog.measuring
+                ? t("Measuring what you picked…", "Midiendo lo elegido…")
+                : prog.admin_wait
+                  ? t("Accept the Windows prompt to clean Windows folders…", "Acepta el aviso de Windows para limpiar sus carpetas…")
+                  : t("Cleaning…", "Limpiando…")}
             </span>
             <span className="num font-bold tabular-nums">{prog.pct ?? 0}%</span>
           </div>
@@ -348,6 +359,7 @@ export function CleanupPage() {
                     <span className="flex items-center gap-2 font-semibold">
                       {L(it.title)}
                       {it.recycle && <span className="tag tag-dim">{t("to Recycle Bin", "a la papelera")}</span>}
+                      {it.admin && <span className="tag tag-dim">{t("asks Windows for permission", "pide permiso a Windows")}</span>}
                       {it.id === "recycle_bin" && <span className="tag tag-heat">{t("permanent", "definitivo")}</span>}
                     </span>
                     <span className="mt-1 block truncate text-xs text-ash">{it.path || GROUP_NOTE[it.group]?.(t)}</span>

@@ -31,7 +31,7 @@ import paths  # noqa: E402
 DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
 UI_SETTINGS = DATA / "ui_settings.json"
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 TOKEN = os.environ.get("ZDGE_UI_TOKEN") or secrets.token_urlsafe(24)  # ZDGE.exe pasa el suyo por esta variable
 EVENTS: list[queue.Queue] = []
 LAST_PING = [time.time()]
@@ -1007,19 +1007,84 @@ def _cleanup_apply(cleanup, wanted: set[str]):
         items = cleanup.find(only=wanted or None)
     if not items:
         return {"files": 0, "bytes": 0, "errors": 0, "by_id": {}}
-    total = sum(i.get("bytes", 0) for i in items)
+    total = sum(i.get("bytes", 0) for i in items) or 1
+    # carpetas de Windows (Windows Update, C:\Windows\Temp...): esta interfaz corre sin administrador y ahí cada
+    # archivo fallaría con «acceso denegado»; esa parte la hace un proceso elevado, con un solo aviso de UAC
+    adm = [] if native.is_admin() else [i for i in items if i.get("admin")]
+    state = {"done": 0}
 
-    def progress(done_bytes, total_bytes, pct):
-        emit("cleanup://progress", {"pct": pct, "bytes": done_bytes, "total": total_bytes})
+    def progress(done_bytes, _total, _pct):
+        state["done"] = done_bytes
+        emit("cleanup://progress", {"pct": min(100, done_bytes * 100 // total), "bytes": done_bytes, "total": total})
 
     emit("cleanup://progress", {"pct": 0, "bytes": 0, "total": total})
-    res = cleanup.apply(items, progress=progress)
+    res = cleanup.apply(items, progress=progress, admin=False if adm else None)
+    denied: list[str] = []
+    if adm:
+        res2 = _clean_elevated([i["id"] for i in adm], state["done"], total)
+        if res2 is None:
+            denied = [i["id"] for i in adm]
+            for i in adm:  # lo que no se borró por no aceptar el aviso cuenta como no borrado
+                res.setdefault(i["id"], {"bytes": 0, "files": 0, "errors": 0})["errors"] += i.get("files", 0)
+        else:
+            for k, v in res2.items():
+                r = res.setdefault(k, {"bytes": 0, "files": 0, "errors": 0})
+                for f in ("bytes", "files", "errors"):
+                    r[f] += v.get(f, 0)
     out = {"files": sum(v["files"] for v in res.values()), "bytes": sum(v["bytes"] for v in res.values()),
-           "errors": sum(v["errors"] for v in res.values()), "by_id": res}
+           "errors": sum(v["errors"] for v in res.values()), "by_id": res, "admin_denied": denied}
     # el escaneo guardado ya no vale para lo que se acaba de limpiar
-    _CLEAN["items"] = [i for i in _CLEAN["items"] if i["id"] not in res]
-    emit("cleanup://progress", {"pct": 100, "bytes": out["bytes"], "total": total, "done": True})
+    _CLEAN["items"] = [i for i in _CLEAN["items"] if i["id"] not in res or i["id"] in denied]
+    emit("cleanup://progress", {"pct": 100, "bytes": total, "total": total, "done": True})
     return out
+
+
+class _SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
+                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+                ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+
+def _runas_process(args: list[str]):
+    """Como _runas, pero devuelve el proceso elevado (handle) para seguirlo; None si no se aceptó el aviso."""
+    exe = Path(sys.executable).with_name("pythonw.exe")
+    exe = exe if exe.exists() else Path(sys.executable)
+    params = " ".join(f'"{a}"' for a in [str(ROOT / "zdge.py"), *args])
+    SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOASYNC = 0x40, 0x100
+    info = _SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(_SHELLEXECUTEINFOW), fMask=SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+                              lpVerb="runas", lpFile=str(exe), lpParameters=params, lpDirectory=str(ROOT), nShow=0)
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
+        return None
+    return info.hProcess
+
+
+def _clean_elevated(ids: list[str], done_before: int, total: int) -> dict | None:
+    """Limpia las categorías que piden administrador en un proceso elevado y pasa su avance a la barra.
+    None si el usuario no aceptó el aviso de Windows."""
+    k32 = ctypes.windll.kernel32
+    prog = DATA / f"cleanup-progress-{os.getpid()}.json"
+    prog.unlink(missing_ok=True)
+    emit("cleanup://progress", {"pct": min(100, done_before * 100 // total), "bytes": done_before, "total": total,
+                                "admin_wait": True})
+    h = _runas_process(["clean", "--admin-only", "--ids", ",".join(ids), "--progress", str(prog),
+                        "--total", str(max(1, total - done_before))])
+    if not h:
+        return None
+    last: dict = {}
+    try:
+        while True:
+            exited = k32.WaitForSingleObject(h, 250) == 0
+            with contextlib.suppress(OSError, ValueError):
+                last = json.loads(prog.read_text(encoding="utf-8"))
+            d = done_before + int(last.get("bytes", 0))
+            emit("cleanup://progress", {"pct": min(100, d * 100 // total), "bytes": min(d, total), "total": total})
+            if last.get("done") or exited:
+                return last.get("by_id") or {}
+    finally:
+        k32.CloseHandle(h)
+        prog.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- apps instaladas: desinstalar por peso y quitar restos

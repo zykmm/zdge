@@ -86,7 +86,31 @@ def cmd_audit(a) -> None:
 
 
 
+def _clean_report(path: str, data: dict) -> None:
+    """Escribe el avance para la interfaz de una vez (tmp + replace): nunca se lee un JSON a medias."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with contextlib.suppress(OSError):
+        Path(tmp).write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
+
+
 def cmd_clean(a) -> None:
+    if a.progress:  # modo de la interfaz: solo categorías conocidas (nunca rutas), con el avance en un archivo
+        ids = {i for i in (a.ids or "").split(",") if i}
+        items = cleanup.find(only=ids) if a.total <= 0 else [{"id": i, "bytes": 0} for i in ids]
+        total = a.total or sum(i["bytes"] for i in items)
+        for i in items:  # apply reparte la barra con los bytes de cada categoría: aquí basta el total
+            i["bytes"] = 0
+        if items:
+            items[0]["bytes"] = total
+        _clean_report(a.progress, {"pct": 0, "bytes": 0, "total": total})
+        res: dict = {}
+        try:
+            res = cleanup.apply(items, admin=True if a.admin_only else None,
+                                progress=lambda d, t, p: _clean_report(a.progress, {"pct": p, "bytes": d, "total": t}))
+        finally:
+            _clean_report(a.progress, {"pct": 100, "bytes": total, "total": total, "done": True, "by_id": res})
+        return
     items = cleanup.find()
     if not items:
         print(f"No hay temporales ni volcados de más de {cleanup.MIN_AGE_HOURS} h que limpiar.")
@@ -520,6 +544,11 @@ def main() -> None:
     sub.add_parser("audit")
     cl = sub.add_parser("clean")
     cl.add_argument("--apply", action="store_true")
+    # lo que lanza la interfaz con el aviso de UAC para las carpetas de Windows (ui_server._clean_elevated)
+    cl.add_argument("--ids", help=argparse.SUPPRESS)
+    cl.add_argument("--admin-only", action="store_true", help=argparse.SUPPRESS)
+    cl.add_argument("--progress", help=argparse.SUPPRESS)
+    cl.add_argument("--total", type=int, default=0, help=argparse.SUPPRESS)
     sub.add_parser("watch")
     sub.add_parser("restore")
     sub.add_parser("doctor")

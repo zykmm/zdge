@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-09
+
+### Fixed
+
+- Cleaning "Installed Windows Update downloads" (and other folders under `C:\Windows` or `C:\ProgramData`) never
+  progressed: the app runs without administrator rights, so every file failed with "access denied" while the bar sat at
+  0 %. Those categories are now marked "asks Windows for permission" and cleaned after one Windows prompt, on the same
+  progress bar. If the prompt is declined, they stay in the list with a note.
+- The progress bar counts files that are in use too, so it never stalls.
+
 ## [1.1.3] - 2026-12-09
 
 ### Changed
