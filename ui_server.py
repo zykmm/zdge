@@ -31,7 +31,7 @@ import paths  # noqa: E402
 DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
 UI_SETTINGS = DATA / "ui_settings.json"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 TOKEN = os.environ.get("ZDGE_UI_TOKEN") or secrets.token_urlsafe(24)  # ZDGE.exe pasa el suyo por esta variable
 EVENTS: list[queue.Queue] = []
 LAST_PING = [time.time()]

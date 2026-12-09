@@ -588,18 +588,7 @@
   color: var(--volt);
 }
 
-/* Animaciones de Windows apagadas: fuera temblores, rayas de velocidad y desplazamientos de página; los anillos,
-   el arco y el logo siguen moviéndose (giran en su sitio, no cruzan la pantalla). */
-@media (prefers-reduced-motion: reduce) {
-  .rotor > svg.rings,
-  .speed i {
-    animation: none !important;
-  }
-  .page-enter {
-    animation: fade 0.25s both;
-  }
-  .speed { display: none; }
-}
+/* La animación es parte de la identidad: no se apaga aunque Windows tenga los efectos de animación desactivados. */
 @keyframes fade {
   from { opacity: 0; }
 }

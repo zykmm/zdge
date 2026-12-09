@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.1.1 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.1.1-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.1.2 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.1.2-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-000?style=flat-square&labelColor=000" />
   <img alt="Every change is reversible" src="https://img.shields.io/badge/changes-reversible-000?style=flat-square&labelColor=000" />
@@ -160,12 +160,12 @@ the highest one your PC holds for 99 % of frames, below your monitor's VRR ceili
 
 ## Install
 
-**Easiest:** download [`ZDGE-1.1.1-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
+**Easiest:** download [`ZDGE-1.1.2-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
 [latest release](https://github.com/zykmm/zdge/releases/latest) and run it. Accept the one Windows prompt: the
 installer puts ZDGE in `C:\Program Files\ZDGE`, where only an administrator can change the code the engine runs,
 registers Game Mode and leaves it on. Your sessions and settings live in `%LOCALAPPDATA%\ZDGE`. Python is bundled,
 so you do not need Git, Node or Rust. To remove it: Settings > Apps > Installed apps > ZDGE > Uninstall; any active
-session is restored first. A portable `ZDGE-1.1.1-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
+session is restored first. A portable `ZDGE-1.1.2-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="The ZDGE installer: a frameless, see-through window with a spinning rotor, the ZDGE Game Booster title and a lime Install button" width="70%" />

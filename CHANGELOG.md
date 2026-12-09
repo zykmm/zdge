@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-09
+
+### Changed
+
+- Animations always play, even with Windows "Animation effects" off: the motion is part of ZDGE's look.
+
+### Fixed
+
+- The installer no longer stutters when it opens. Its entrance animations used to animate a blur over a transparent
+  window; they now move only opacity and position, and wait until the window is on screen and the font is loaded.
+
 ## [1.1.1] - 2026-12-09
 
 ### Fixed

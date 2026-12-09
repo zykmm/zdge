@@ -672,23 +672,7 @@ textarea {
     inset 0 2px 6px #000000e6,
     inset 0 0 0 2px var(--paper);
 }
-/* Con «Efectos de animación» apagados en Windows (muy común en PCs afinados para jugar) se quitan los desplazamientos
-   grandes, no todo el movimiento: la app no debe parecer congelada. */
-@media (prefers-reduced-motion: reduce) {
-  .js [data-reveal] {
-    opacity: 1;
-    filter: none;
-    translate: none;
-    scale: none;
-  }
-  .lift {
-    transform: none !important;
-  }
-  .lift:before,
-  .lift:after {
-    display: none;
-  }
-}
+/* La animación es parte de la identidad: no se apaga aunque Windows tenga los efectos de animación desactivados. */
 .chip-white,
 .chip-white-pressed[aria-pressed="true"] {
   color: var(--ink);
