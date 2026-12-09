@@ -1973,6 +1973,7 @@ html {
   --lightningcss-light: ;
   --lightningcss-dark: initial;
   color-scheme: dark;
+  caret-color: var(--paper);
   -webkit-text-size-adjust: 100%;
 }
 body {
@@ -2004,6 +2005,9 @@ body {
 ::selection {
   background: var(--paper);
   color: var(--ink);
+}
+.on-paper {
+  caret-color: var(--ink);
 }
 :focus-visible {
   outline: 2px solid var(--paper);
