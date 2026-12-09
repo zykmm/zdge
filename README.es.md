@@ -28,7 +28,7 @@ mitad sin avisar, y la otra mitad nunca se midió.
 tu juego, lo aparta mientras juegas y lo deja todo como estaba en cuanto cierras el juego.
 
 <p align="center">
-  <img src="docs/media/home.png" alt="Inicio de ZDGE: Game Mode listo, métricas de la última partida y carga del PC en directo" width="100%" />
+  <img src="docs/media/home.es.png" alt="Inicio de ZDGE en español: Game Mode listo, métricas de la última partida y carga del PC en directo" width="100%" />
 </p>
 
 ## Qué pasa cuando abres un juego
@@ -65,9 +65,6 @@ por los FPS. Solo el tiempo de partida entra en tus estadísticas, y lo demás s
   <img src="docs/media/stats-view.png" alt="Sesiones de ZDGE: fluidez, FPS solo de partida, tirones por minuto y gráficos por sesión" width="100%" />
 </p>
 
-<p align="center">
-  <img src="docs/media/timeline.png" alt="Línea de tiempo por partida y datos de frames, con el tiempo fuera de partida en gris" width="100%" />
-</p>
 
 Cuando una partida sale peor de lo normal, ZDGE dice qué cambió: un límite de FPS que olvidaste, un servicio nuevo de
 fondo que usó el 68 % de un núcleo, una actualización del juego o del driver.
@@ -172,7 +169,7 @@ python zdge.py blame              # qué app abierta mete el ruido
 python zdge.py history            # cada partida, y qué cambió cuando bajaron los FPS
 python zdge.py pacing             # límite de FPS estable para cada juego
 python zdge.py bench a.csv b.csv  # prueba A/B con intervalos de confianza del 95 %
-python -m unittest test_zdge      # pruebas, sin administrador
+python -m unittest test_zdge test_release  # pruebas, sin administrador
 ```
 
 Para probar un ajuste, juega la misma ruta dos veces antes y dos después, y ejecuta `bench`. Si el intervalo de

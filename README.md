@@ -63,9 +63,6 @@ rate. Only match time goes into your stats, and the rest stays visible in grey.
   <img src="docs/media/stats-view.png" alt="ZDGE sessions: fluency score, match-only FPS, stutters per minute and per-session charts" width="100%" />
 </p>
 
-<p align="center">
-  <img src="docs/media/timeline.png" alt="Per-session timeline and frame data, with time outside the match shaded" width="100%" />
-</p>
 
 When a session comes out worse than your usual, ZDGE says what changed: a frame cap you forgot, a new background
 service that used 68 % of a core, a game update, a driver update.
@@ -168,7 +165,7 @@ python zdge.py blame              # which open app causes the noise
 python zdge.py history            # every session, and what changed when FPS dropped
 python zdge.py pacing             # stable frame cap per game
 python zdge.py bench a.csv b.csv  # A/B test with 95 % confidence intervals
-python -m unittest test_zdge      # tests, no admin needed
+python -m unittest test_zdge test_release  # tests, no admin needed
 ```
 
 To test a tweak, play the same route twice before and twice after, then run `bench`. If the confidence interval
