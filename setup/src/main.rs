@@ -118,6 +118,17 @@ fn game_running() -> bool {
     data_dir().map(|d| d.join("data").join("status.json").is_file()).unwrap_or(false)
 }
 
+/// Cierra todo lo que corre desde la carpeta de ZDGE (ZDGE.exe, el motor y la interfaz en runtime\pythonw.exe...):
+/// mientras uno siga vivo, Windows no deja borrar la carpeta (os error 32). El motor de la tarea programada corre
+/// como administrador y no es hijo de ZDGE.exe, así que taskkill /T no lo alcanza.
+fn kill_from_dir(dir: &Path) {
+    let script = format!(
+        r"$d = {}.TrimEnd('\') + '\'; Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $PID }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+        q(&dir.display().to_string())
+    );
+    let _ = ps(&script);
+}
+
 fn stop_previous(dir: &Path) {
     let py = dir.join("runtime").join("python.exe");
     if py.is_file() && dir.join("zdge.py").is_file() {
@@ -125,7 +136,32 @@ fn stop_previous(dir: &Path) {
         let _ = run_hidden(&py, &["-B", "zdge.py", "stop"], Some(dir));
     }
     let _ = run_hidden(sys32("taskkill.exe"), &["/F", "/T", "/IM", "ZDGE.exe"], None);
+    kill_from_dir(dir);
     thread::sleep(Duration::from_millis(600));
+}
+
+/// Ni el instalador ni el desinstalador se quedan «dentro» de la carpeta que van a borrar.
+fn leave_dir() {
+    let _ = env::set_current_dir(env::temp_dir());
+}
+
+/// ¿Queda algún archivo dentro? Una carpeta sin archivos (solo subcarpetas vacías) ya está desinstalada.
+fn has_files(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|it| it.flatten().any(|e| e.path().is_file() || (e.path().is_dir() && has_files(&e.path()))))
+        .unwrap_or(false)
+}
+
+/// Borra la carpeta vacía en cuanto la suelte quien la tenga abierta (p. ej. una ventana del Explorador),
+/// sin ventanas y aunque este proceso ya haya terminado.
+fn remove_dir_later(dir: &Path) {
+    // hasta ~1 min: un intento cada 2 s. raw_arg: cmd.exe no entiende las comillas escapadas al estilo de Rust
+    let cmd = format!("/c for /l %i in (1,1,30) do (rd /s /q \"{0}\" 2>nul & ping 127.0.0.1 -n 3 > nul & if not exist \"{0}\" exit)", dir.display());
+    let _ = Command::new(sys32("cmd.exe"))
+        .raw_arg(&cmd)
+        .current_dir(env::temp_dir())
+        .creation_flags(NO_WINDOW | DETACHED)
+        .spawn();
 }
 
 fn remove_dir_retry(dir: &Path) -> Result<(), String> {
@@ -141,6 +177,7 @@ fn remove_dir_retry(dir: &Path) -> Result<(), String> {
 }
 
 fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
+    leave_dir();
     let dir = install_dir();
     r.step("prepare", 2.0);
     if game_running() {
@@ -236,6 +273,7 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
 }
 
 fn do_uninstall(r: &Reporter, keep_data: bool) -> Result<String, String> {
+    leave_dir();
     let dir = install_dir();
     r.step("restore", 5.0);
     if game_running() {
@@ -248,9 +286,17 @@ fn do_uninstall(r: &Reporter, keep_data: bool) -> Result<String, String> {
     }
     r.step("stop", 35.0);
     let _ = run_hidden(sys32("taskkill.exe"), &["/F", "/T", "/IM", "ZDGE.exe"], None);
+    kill_from_dir(&dir);
     thread::sleep(Duration::from_millis(500));
     r.step("files", 50.0);
-    remove_dir_retry(&dir)?;
+    if let Err(e) = remove_dir_retry(&dir) {
+        if has_files(&dir) {
+            return Err(e);
+        }
+        // todo lo de ZDGE ya se borró y solo queda la carpeta vacía, retenida por otro programa: se termina de
+        // desinstalar (accesos directos y registro) y la carpeta se va sola en cuanto la suelte
+        remove_dir_later(&dir);
+    }
     let _ = ps(
         "Remove-Item -LiteralPath (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\ZDGE.lnk') -ErrorAction SilentlyContinue; \
          Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ZDGE.lnk') -ErrorAction SilentlyContinue",
@@ -354,6 +400,9 @@ fn relaunch_from_temp() -> bool {
         return false;
     }
     let mut c = Command::new(&copy);
+    // la copia NO puede heredar la carpeta de trabajo: al abrir uninstall.exe es la propia carpeta de ZDGE, y un
+    // proceso «dentro» de una carpeta impide borrarla (os error 32 con la carpeta ya vacía)
+    c.current_dir(env::temp_dir());
     c.args(["--uninstall", "--dir", &dir.display().to_string(), "--cleanup-self"]);
     if arg("--demo") {
         c.arg("--demo");

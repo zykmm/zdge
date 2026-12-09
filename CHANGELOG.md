@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-09
+
+### Fixed
+
+- Uninstalling could stop with "os error 32" after every file was gone, leaving an empty `C:\Program Files\ZDGE` and
+  ZDGE still listed in Installed apps. A ZDGE process outside `ZDGE.exe`'s tree (the elevated Game Mode engine) kept
+  the folder open. The installer and uninstaller now close every process running from the install folder first.
+- If only the empty folder is left and another program (such as an Explorer window) still holds it, the uninstall
+  finishes anyway and the folder is removed as soon as it is released.
+- The uninstaller's temporary copy always runs from `%TEMP%`, never from the folder it removes.
+
 ## [1.1.4] - 2026-12-09
 
 ### Fixed
