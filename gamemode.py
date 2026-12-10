@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -17,7 +18,9 @@ import psutil
 import audit
 import bench
 import culprit
+import dpc
 import games
+import irq
 import native
 import pacing
 import paths
@@ -258,6 +261,7 @@ class Session:
         self.light = light_reasons(cfg, self.hw)
         # con disco duro, vaciar la caché Standby obliga a releer del disco lo que el juego ya tenía en RAM
         self.purge, self.game_nice = cfg.get("purge_standby", False) and not self.hw.get("hdd"), None
+        self.cfg_dpc = cfg.get("dpc_trace", True)
         self.all_cpus = list(range(psutil.cpu_count()))
         self.never = never_list(cfg)
         self.suspend = {s.lower() for s in cfg["suspend"]}
@@ -401,6 +405,48 @@ class Session:
         except psutil.Error:
             return False
         return True
+
+    DPC_DELAY_S, DPC_SECONDS = 60, 20  # en plena partida (no en la carga) y lo justo para que el .etl sea pequeño
+
+    def _dpc_plan(self) -> None:
+        """DPC/ISR por driver: 20 s de ETW al minuto de empezar. Solo con Administrador (el motor lo es)."""
+        self.dpc_cap, self.dpc_t0, self.dpc_timers = None, 0.0, []
+        if not native.is_admin() or not self.cfg_dpc:
+            return
+        self.dpc_cap = dpc.Capture(self.report_dir / "dpc.etl")
+        t = threading.Timer(self.DPC_DELAY_S, self._dpc_start)
+        t.daemon = True
+        t.start()
+        self.dpc_timers.append(t)
+
+    def _dpc_start(self) -> None:
+        if self.dpc_cap and self.dpc_cap.start():
+            self.dpc_t0 = time.time()
+            t = threading.Timer(self.DPC_SECONDS, self.dpc_cap.stop)
+            t.daemon = True
+            t.start()
+            self.dpc_timers.append(t)
+
+    def _dpc_finish(self) -> list[dict] | None:
+        for t in getattr(self, "dpc_timers", []):
+            t.cancel()
+        if not getattr(self, "dpc_cap", None):
+            return None
+        self.dpc_cap.stop()
+        if not self.dpc_t0:
+            return None
+        secs = min(self.DPC_SECONDS, max(0.5, time.time() - self.dpc_t0))
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            return dpc.analyze(self.dpc_cap.etl, secs)
+        return None
+
+    def _timer(self) -> None:
+        """La resolución del reloj que eligió `zdge bench --timer --apply`, solo mientras dura la partida."""
+        self.timer_ms = None
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            ms = float(json.loads((self.data_dir / "timer.json").read_text(encoding="utf-8"))["ms"])
+            self.timer_ms = native.set_timer_resolution(ms)
+            self._act("timer", ms=round(self.timer_ms, 3), glob=bool(native.timer_global()))
 
     def _laptop(self) -> None:
         """Portátiles: lo que más FPS cuesta no es el software de fondo, es jugar con la GPU integrada o sin cargador."""
@@ -599,6 +645,8 @@ class Session:
         self._power()
         self.access_keys = native.access_hotkeys_off()
         self._laptop()
+        self._timer()
+        self._dpc_plan()
         if self.purge:
             free0 = psutil.virtual_memory().available
             if native.purge_standby_list():
@@ -649,6 +697,8 @@ class Session:
         woke = audit.wake(self.svc_path)
         restore_power(self.data_dir)
         native.restore_access_hotkeys(self.access_keys)
+        if getattr(self, "timer_ms", None):
+            native.set_timer_resolution(None)
         self._act("restore", processes=n, services=len(woke))
         if self.game_nice is not None and self.game.is_running():  # Ctrl+C con el juego todavía abierto
             _try(self.game.nice, self.game_nice)
@@ -689,6 +739,9 @@ class Session:
                         report += "\n" + txt
             except (OSError, ValueError) as e:
                 report += f"\nFRAMES · sin datos ({e})"
+        dpc_rows = self._dpc_finish()
+        if dpc_rows:
+            report += "\n" + dpc.render(dpc_rows)
         report += f"\nCPU · límite de rendimiento mínimo {self.perf_min:.0f} % {'<- THROTTLING' if self.perf_min < 100 else ''}"
         if self.restopped:
             report += "\nSERVICIOS que Windows volvió a arrancar durante la partida (parados otra vez): " + ", ".join(
@@ -701,10 +754,19 @@ class Session:
             report += "\nSERVICIOS sin tocar a propósito: " + " · ".join(f"{k} ({v})" for k, v in self.svc_skipped.items())
         report += (f"\n[-] Sistema restaurado: {n} procesos devueltos a su estado original"
                    f"{', servicios reanudados: ' + ', '.join(woke) if woke else ''}.")
-        bench.record(self.data_dir / "sessions.jsonl", {
+        entry = {
             "ts": bench.now(), "game": self.game_name, "minutes": round((time.time() - self.t0) / 60, 1),
             "metrics": m, "perf_limit_min": round(self.perf_min), "csv": self.pm_csv.name if self.pm_csv else None,
-            "provenance": bench.provenance(bench.game_version(self.game_name, self.game_exe))})
+            "provenance": bench.provenance(bench.game_version(self.game_name, self.game_exe)),
+            "dpc": (dpc_rows or [])[:8]}
+        bench.record(self.data_dir / "sessions.jsonl", entry)
+        if native.is_admin():  # `zdge irq --tune-gpu`: esta partida cuenta como benchmark de la opción a prueba
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                if msg := irq.tune_on_session(self.data_dir / "irq_tune.json", self.data_dir / "irq_backup.json",
+                                              entry, psutil.boot_time(), time.time()):
+                    kind, _, cpu = msg.partition(":")
+                    self._act("irq_" + kind, cpu=cpu)
+                    report += f"\nINTERRUPCIONES GPU · {'probando CPU ' + cpu + ' (reinicia)' if kind == 'next' else 'elegida: ' + cpu}"
         self.report_dir.mkdir(parents=True, exist_ok=True)
         (self.report_dir / time.strftime("session-%Y%m%d-%H%M%S.txt")).write_text(report, encoding="utf-8")
         if self.pm_csv and self.pm_csv.exists():
@@ -792,17 +854,22 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
     lib.refresh()
     names, java = lib.by_name(), []
     only_mine = lib.mode == "library"
+    # Solo el juego que está delante. Un juego abierto de fondo (Roblox se queda abierto minimizado) no activa nada:
+    # con él delante, Game Mode habría apartado al juego al que de verdad se está jugando.
+    fg = native.foreground_pid()
     for p in psutil.process_iter(["name"]):
+        if p.pid != fg:
+            continue
         name = (p.info["name"] or "").lower()
         if name in ("java.exe", "javaw.exe"):  # Java es Minecraft solo si su línea lo dice (no cualquier app Java)
             if not only_mine or name in lib.targets:
                 java.append(p)
             continue
         if name in names:
-            return p
+            return p if stable.see(p.pid) else None
     for p in java:
         if _minecraft(p, lib):
-            return p
+            return p if stable.see(p.pid) else None
     if len(lib.java) > 64:  # que la caché no crezca con cada Java que se abre y se cierra
         alive = {p.pid for p in java}
         lib.java = {k: v for k, v in lib.java.items() if k[0] in alive}
@@ -941,6 +1008,16 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
             elif not session.game.is_running():
                 _close(session)
                 session = None
+            elif (fg := native.foreground_pid()) and fg != session.game.pid and \
+                    (other := find_game(lib, stable, gpu)) and other.pid != session.game.pid:
+                # otro juego lleva unos segundos delante (de Roblox a Geometry Dash): Game Mode se pasa a ese
+                print(f"[detección] Cambio de juego: {session.game_name} -> {other.name()}")
+                _close(session)
+                session = None
+                with contextlib.suppress(psutil.Error):
+                    session = Session(other, cfg, bg_cpus, data_dir)
+                if session:
+                    session.start()
             else:
                 session.refresh()
             time.sleep(cfg["poll_seconds"])

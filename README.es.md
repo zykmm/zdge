@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.2.0 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.2.0-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.2.1 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.2.1-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
   <img alt="Rust + Slint" src="https://img.shields.io/badge/Rust-Slint-000?style=flat-square&labelColor=000" />
@@ -163,13 +163,13 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 
 ## Instalar
 
-**Lo más fácil:** descarga [`ZDGE-1.2.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
+**Lo más fácil:** descarga [`ZDGE-1.2.1-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
 [última versión](https://github.com/zykmm/zdge/releases/latest) y ejecútalo. Acepta el único aviso de Windows: el
 instalador deja ZDGE en `C:\Program Files\ZDGE`, donde solo un administrador puede cambiar el código que ejecuta el
 motor, registra Game Mode y lo deja activo. Tus partidas y ajustes se guardan en `%LOCALAPPDATA%\ZDGE`. Python va
 dentro, así que no necesitas Git, Node ni Rust. Para quitarlo: Configuración > Aplicaciones > Aplicaciones instaladas >
 ZDGE > Desinstalar; antes se restaura cualquier sesión activa. En la misma página están el
-`ZDGE-1.2.0-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
+`ZDGE-1.2.1-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="El instalador de ZDGE: ventana sin marco y translúcida, con un rotor girando, el título ZDGE Game Booster y el botón Instalar en lima" width="70%" />
@@ -194,11 +194,10 @@ pone en marcha. PresentMon se descarga la primera vez que hace falta, y ZDGE com
 de Intel antes de ejecutarlo. Para apagar ZDGE, desactívalo en Administrador de tareas > Aplicaciones de arranque. Para
 quitarlo, ejecuta `python zdge.py uninstall`.
 
-Para compilar tú la app de escritorio necesitas además Node.js y Rust:
+Para compilar tú la ventana de escritorio necesitas además Rust:
 
 ```powershell
-cd ui;  npm install;  npx vite build;  cd ..
-cd app; cargo build --release;  cd ..     # copia app\target\release\zdge.exe como ZDGE.exe
+cargo build --release --manifest-path native/Cargo.toml   # copia native\target\release\zdge-native.exe como ZDGE.exe
 ```
 
 `scripts\build-release.ps1` compila todo y lo mete en el instalador de `setup\` (Tauri, ventana
@@ -214,6 +213,9 @@ python zdge.py blame              # qué app abierta mete el ruido
 python zdge.py history            # cada partida, y qué cambió cuando bajaron los FPS
 python zdge.py pacing             # límite de FPS estable para cada juego
 python zdge.py bench a.csv b.csv  # prueba A/B con intervalos de confianza del 95 %
+python zdge.py bench --timer      # la resolución del reloj con la que Sleep(1) despierta más exacto (--apply, --undo)
+python zdge.py dpc                # qué driver roba más CPU con DPC e ISR (ETW, admin)
+python zdge.py irq --tune-gpu     # elige la CPU de las interrupciones de la GPU con tus partidas (--tune-status, --tune-stop)
 python -m unittest test_zdge test_release  # pruebas, sin administrador
 ```
 
@@ -233,9 +235,6 @@ confianza cruza el cero, el ajuste no hace nada que puedas demostrar: deshazlo.
 
 ## Próximamente
 
-- Afinidad de las interrupciones de la GPU elegida por benchmark
-- Atribución de DPC e ISR por driver con ETW
-- Ajuste fino de la resolución del temporizador dentro de `bench`
 - Estado de la partida de Counter-Strike 2 y Dota 2 con la Game State Integration de Valve
 
 ## Contribuir

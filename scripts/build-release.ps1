@@ -42,11 +42,11 @@ Expand-Archive -LiteralPath $archive -DestinationPath $runtime
 @('python314.zip','.', '..','Lib/site-packages','import site') | Set-Content (Join-Path $runtime 'python314._pth') -Encoding ascii
 Run-Native $Python @('-m','pip','install','--disable-pip-version-check','--ignore-installed','--no-compile','--only-binary=:all:','--platform','win_amd64','--python-version','3.14','--implementation','cp','--abi','cp314','--abi','abi3','--target',(Join-Path $runtime 'Lib/site-packages'),'-r','requirements.txt')
 
-$modules = @('appinfo','apps','audit','autostart','bench','cleanup','culprit','doctor','fixes','frames','gamemode','games','irq','matchlog','native','noise','pacing','paths','ui_server','zdge')
+$modules = @('appinfo','apps','audit','autostart','bench','cleanup','culprit','doctor','dpc','fixes','frames','gamemode','games','irq','matchlog','native','noise','pacing','paths','ui_server','zdge')
 foreach ($module in $modules) { Copy-Item -LiteralPath "$module.py" -Destination $stage }
 Copy-Item -LiteralPath 'native/target/release/zdge-native.exe' -Destination (Join-Path $stage 'ZDGE.exe')
 foreach ($file in @('config.default.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.es.md')) { Copy-Item -LiteralPath $file -Destination $stage }
-Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, gamemode, zdge; print(1)')
+Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, gamemode, dpc, zdge; print(1)')
 
 # Instalador propio (setup/): el paquete va dentro del .exe; ZDGE_PAYLOAD_BYTES alimenta la barra de progreso.
 $payload = Join-Path $root 'build/payload.zip'

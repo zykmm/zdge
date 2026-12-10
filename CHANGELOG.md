@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-09
+
+### Fixed
+
+- A known game open in the background (Roblox stays open minimized) no longer starts Game Mode: only the game in the
+  foreground does. Switching to another game for a few seconds moves Game Mode to it (Roblox -> Geometry Dash was
+  never detected before).
+
+### Added
+
+- `zdge bench --timer`: sweeps the timer resolution and measures how late Sleep(1) wakes at each one; 0.500 ms is not
+  always the most precise. A value is only recommended when it clearly beats the finest one. `--apply` makes Game Mode
+  request it during each session (and sets GlobalTimerResolutionRequests on Windows 11 when run as admin).
+- `zdge dpc` and an automatic 20-second ETW capture one minute into each session: DPC and ISR time per driver, with
+  the longest one (LatencyMon-style), in the session report. Uses Windows' own logman and tracerpt.
+- `zdge irq --tune-gpu`: picks the CPU for the GPU's interrupts with your own sessions as the benchmark (two
+  sessions of the same game per option, after a restart), keeping the best 1 % low or leaving it as it was.
+
 ## [1.2.0] - 2026-12-09
 
 ### Changed

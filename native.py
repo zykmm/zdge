@@ -75,6 +75,52 @@ def timer_resolution_ms() -> tuple[float, float, float]:
     return a.value / 1e4, b.value / 1e4, c.value / 1e4
 
 
+_nt.NtSetTimerResolution.argtypes = [wintypes.ULONG, wintypes.BOOLEAN, ctypes.POINTER(wintypes.ULONG)]
+_k32.Sleep.argtypes = [wintypes.DWORD]
+
+
+def set_timer_resolution(ms: float | None) -> float:
+    """Pide al kernel esta resolución del reloj para este proceso (None = retirar la petición). Devuelve la real, en
+    ms. En Windows 11 solo afecta a este proceso salvo con GlobalTimerResolutionRequests=1 (timer_global())."""
+    cur = wintypes.ULONG()
+    if ms is None:
+        _nt.NtSetTimerResolution(0, False, ctypes.byref(cur))
+    else:
+        _nt.NtSetTimerResolution(int(round(ms * 1e4)), True, ctypes.byref(cur))
+    return cur.value / 1e4
+
+
+def sleep_1ms() -> None:
+    """Sleep(1) de Win32: el que usan los juegos para esperar al siguiente frame. Su error depende de la resolución del
+    reloj (time.sleep de Python usa otro temporizador y no sirve para medirla)."""
+    _k32.Sleep(1)
+
+
+TIMER_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel"
+
+
+def timer_global() -> bool | None:
+    """GlobalTimerResolutionRequests: en Windows 11 hace que la resolución que pide un proceso valga para todos (como
+    en Windows 10). None si no está puesto."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, TIMER_KEY) as k:
+            return bool(winreg.QueryValueEx(k, "GlobalTimerResolutionRequests")[0])
+    except OSError:
+        return None
+
+
+def set_timer_global(on: bool | None) -> None:
+    """Escribe (o borra, con None) GlobalTimerResolutionRequests. Requiere Administrador; vale tras reiniciar."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, TIMER_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on is None:
+            with contextlib.suppress(OSError):
+                winreg.DeleteValue(k, "GlobalTimerResolutionRequests")
+        else:
+            winreg.SetValueEx(k, "GlobalTimerResolutionRequests", 0, winreg.REG_DWORD, int(on))
+
+
 class _PDH_VALUE(ctypes.Structure):
     _fields_ = [("CStatus", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
 

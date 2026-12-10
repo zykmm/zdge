@@ -130,3 +130,109 @@ def render(devs: list[dict]) -> str:
         L.append(f"{d['kind']:<6} {'sí' if d['msi'] else 'no':<4} {POLICIES.get(d['policy'], d['policy']):<20}"
                  f" {','.join(map(str, d['cpus'])) or '-':<6} {d['name']}")
     return "\n".join(L)
+
+
+# ---------------------------------------------------------------- GPU: afinidad elegida por benchmark
+# Mover las interrupciones de la GPU puede mejorar o empeorar los tirones según el PC: no hay regla fija. Así que se
+# prueba. Cada opción (como estaba, y un par de CPUs) se usa durante SESSIONS partidas del MISMO juego y gana la de
+# mejor 1 % low (los peores momentos, que es lo que nota quien juega). El cambio solo vale tras reiniciar: una
+# partida cuenta para una opción solo si Windows arrancó después de aplicarla. Si nada gana con claridad, se deja
+# como estaba. Las sesiones son el benchmark: no hace falta un programa aparte ni quedarse mirando.
+SESSIONS = 2
+MIN_GAIN = 0.03  # +3 % de 1 % low para cambiar la GPU de como estaba
+
+
+def gpu_candidates(game_cpus: list[int], bg_cpus: list[int]) -> list[int | None]:
+    """[None (como estaba), la última CPU del juego, y una de fondo (o la mitad de las del juego)]. Nunca la CPU 0:
+    es la que más interrupciones del sistema recibe ya."""
+    out: list[int | None] = [None]
+    game = [c for c in game_cpus if c != 0] or list(game_cpus)
+    if game:
+        out.append(game[-1])
+    other = [c for c in bg_cpus if c != 0 and c not in game_cpus] or [c for c in game if c not in out]
+    if other:
+        out.append(other[0] if bg_cpus != game_cpus else other[len(other) // 2])
+    return list(dict.fromkeys(out))
+
+
+def restore_devices(backup: Path, paths: set[str]) -> list[str]:
+    """Como undo(), pero solo para estos dispositivos (lo demás que fijaras con --cpu se queda)."""
+    if not backup.exists():
+        return []
+    items = json.loads(backup.read_text(encoding="utf-8"))
+    mine, rest = [i for i in items if i["path"] in paths], [i for i in items if i["path"] not in paths]
+    tmp = backup.with_suffix(".gpu.json")
+    tmp.write_text(json.dumps(mine), encoding="utf-8")
+    names = undo(tmp)
+    if rest:
+        backup.write_text(json.dumps(rest, indent=1), encoding="utf-8")
+    else:
+        backup.unlink(missing_ok=True)
+    return names
+
+
+def tune_start(state: Path, candidates: list[int | None]) -> dict:
+    st = {"candidates": candidates, "i": 0, "applied_at": 0, "game": None,
+          "results": {}, "done": False, "winner": None}
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    return st
+
+
+def _key(c: int | None) -> str:
+    return "default" if c is None else str(c)
+
+
+def _median(xs: list[float]) -> float:
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
+
+
+def pick(st: dict) -> int | None:
+    """Gana la mediana de 1 % low más alta; si no supera a "como estaba" en MIN_GAIN, como estaba."""
+    med = {k: _median(v) for k, v in st["results"].items() if v}
+    base = med.get("default")
+    best = max(med, key=med.get) if med else "default"
+    if best == "default" or base is None or med[best] < base * (1 + MIN_GAIN):
+        return None
+    return int(best)
+
+
+def tune_on_session(state: Path, backup: Path, record: dict, boot_time: float, now: float) -> str | None:
+    """Tras cada partida. Devuelve un aviso para la interfaz (o None): 'next:<cpu>' (aplicada la siguiente prueba,
+    vale tras reiniciar) o 'done:<cpu|default>'."""
+    if not state.exists():
+        return None
+    st = json.loads(state.read_text(encoding="utf-8"))
+    m = record.get("metrics") or {}
+    if st["done"] or not m.get("valid") or not m.get("p1_low"):
+        return None
+    if boot_time < st["applied_at"]:
+        return None  # la opción a prueba aún no está activa: falta reiniciar
+    if st["game"] is None:
+        st["game"] = record.get("game")
+    if record.get("game") != st["game"]:
+        return None  # comparar Valorant con Fortnite no dice nada de la GPU
+    cur = st["candidates"][st["i"]]
+    st["results"].setdefault(_key(cur), []).append(float(m["p1_low"]))
+    msg = None
+    if len(st["results"][_key(cur)]) >= SESSIONS:
+        gpus = [d for d in devices() if d["kind"] == "gpu"]
+        st["i"] += 1
+        if st["i"] < len(st["candidates"]):
+            nxt = st["candidates"][st["i"]]
+            if nxt is None:
+                restore_devices(backup, {d["path"] for d in gpus})
+            else:
+                apply(gpus, nxt, backup)
+            st["applied_at"], msg = now, f"next:{_key(nxt)}"
+        else:
+            win = pick(st)
+            if win is None:
+                restore_devices(backup, {d["path"] for d in gpus})
+            else:
+                apply(gpus, win, backup)
+            st["done"], st["winner"], st["applied_at"] = True, _key(win), now
+            msg = f"done:{_key(win)}"
+    state.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    return msg

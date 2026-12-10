@@ -13,6 +13,7 @@ import psutil
 
 import audit
 import bench
+import dpc
 import gamemode
 import games
 import native
@@ -317,6 +318,81 @@ class LightMode(unittest.TestCase):
         finally:
             child.kill()
             child.wait()
+
+
+class TimerAndDpc(unittest.TestCase):
+    def test_best_timer_needs_a_clear_win(self):
+        rows = [{"ms": 0.5, "real": 0.4999, "error": 0.20, "jitter": 0.1},
+                {"ms": 0.502, "real": 0.4999, "error": 0.22, "jitter": 0.1},
+                {"ms": 0.51, "real": 0.5099, "error": 0.19, "jitter": 0.1},
+                {"ms": 0.52, "real": 0.5199, "error": 0.08, "jitter": 0.05}]
+        self.assertEqual(len(bench.timer_table(rows)), 3)  # 0,500 y 0,502 dan el mismo reloj
+        best = bench.best_timer(rows)
+        self.assertEqual((best["ms"], best["clear"]), (0.52, True))
+        rows[-1]["error"] = 0.19  # todo dentro del ruido: la más fina
+        self.assertEqual((bench.best_timer(rows)["real"], bench.best_timer(rows)["clear"]), (0.4999, False))
+
+    def test_timer_resolution_is_requested_and_released(self):
+        finest = native.timer_resolution_ms()[1]
+        self.assertAlmostEqual(native.set_timer_resolution(finest), finest, delta=0.01)
+        err, _ = bench.sleep_error(10)
+        self.assertLess(err, 5)
+        native.set_timer_resolution(None)
+
+    def test_dpc_parse_and_attribute(self):
+        head = ("  Event Name,       Type,     Event ID,    Version,    Channel,      Level,     Opcode,       Task,"
+                "            Keyword,        PID,        TID,     Processor Number,  Instance ID,   Parent Instance ID,"
+                "     Activity ID,     Related Activity ID,           Clock-Time, Kernel(ms),   User(ms), User Data")
+        pre = "0,  2,  0,  0,  0,  0, 0x0,  0x0,  0x0,  0,  ,  , {0},  ,"
+        lines = [head,
+                 f"  EventTrace,  Header, {pre} 100, 0, 0, 65536, 1",
+                 f"  PerfInfo,  DPC, {pre} 2000, 0, 0, 1000, 0xFFFFF80000001000",       # 100 µs, nvlddmkm
+                 f"  PerfInfo,  ThreadDPC, {pre} 9000, 0, 0, 1000, 0xFFFFF80000001500",  # 800 µs, nvlddmkm
+                 f"  PerfInfo,  ISR, {pre} 3500, 0, 0, 3000, 0xFFFFF80000020010, 1, 5, 0",  # 50 µs, ndis
+                 f"  PerfInfo,  TimerDPC, {pre} 5000, 0, 0, 4000, 0x1234",              # fuera de todo driver
+                 f"  Thread,  CSwitch, {pre} 6000, 0, 0, 1, 2"]
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "t.csv"
+            p.write_text("\n".join(lines), encoding="utf-8")
+            ev = dpc.parse(p)
+        self.assertEqual([e[0] for e in ev], ["dpc", "dpc", "isr", "dpc"])
+        mods = [(0xFFFFF80000000000, 0x10000, "nvlddmkm.sys"), (0xFFFFF80000020000, 0x1000, "ndis.sys")]
+        rows = dpc.attribute(ev, mods, freq=10_000_000, seconds=1.0)
+        self.assertEqual([r["driver"] for r in rows], ["nvlddmkm.sys", "desconocido", "ndis.sys"])
+        nv = rows[0]
+        self.assertEqual((nv["dpc"], nv["us"], nv["max_us"], nv["per_s"]), (2, 900, 800, 2))
+        self.assertIn("puede causar tirones", dpc.render(rows))
+
+
+class ForegroundOnly(unittest.TestCase):
+    """Roblox abierto de fondo no activa Game Mode; Geometry Dash delante, sí (lo que pasó en el PC de un tester)."""
+
+    def test_background_known_game_is_ignored_and_foreground_wins(self):
+        class P:
+            def __init__(self, pid, name, exe):
+                self.pid, self.info, self._exe = pid, {"name": name}, exe
+
+            def name(self):
+                return self.info["name"]
+
+            def exe(self):
+                return self._exe
+
+        roblox = P(10, "RobloxPlayerBeta.exe", r"C:\Users\a\AppData\Local\Roblox\Versions\v\RobloxPlayerBeta.exe")
+        gd = P(20, "GeometryDash.exe", r"D:\SteamLibrary\steamapps\common\Geometry Dash\GeometryDash.exe")
+        lib = mock.Mock(mode="any_fullscreen", targets=set(), java={})
+        lib.by_name.return_value = {"robloxplayerbeta.exe"}
+        lib.is_game.side_effect = lambda exe: "steamapps" in exe.lower()
+        stable = games.Stable(need=1)
+        with mock.patch.object(gamemode.psutil, "process_iter", lambda *a: [roblox, gd]), \
+                mock.patch.object(gamemode.psutil, "Process", lambda pid: {10: roblox, 20: gd}.get(pid) or
+                                  (_ for _ in ()).throw(psutil.NoSuchProcess(pid))):
+            with mock.patch.object(native, "foreground_pid", lambda: 20):
+                self.assertIs(gamemode.find_game(lib, stable), gd)
+            with mock.patch.object(native, "foreground_pid", lambda: 99):  # el escritorio delante
+                self.assertIsNone(gamemode.find_game(lib, stable))
+            with mock.patch.object(native, "foreground_pid", lambda: 10):
+                self.assertIs(gamemode.find_game(lib, stable), roblox)
 
 
 class Calibrate(unittest.TestCase):
@@ -808,6 +884,41 @@ class Irq(unittest.TestCase):
             back = self.i.devices()[0]
             self.assertEqual((back["policy"], back["cpus"]), (0, []))
 
+
+    def _gpu(self):
+        with self.w.CreateKeyEx(self.w.HKEY_CURRENT_USER, r"Software\ZDGETestIrq\PCI\VEN_10DE\inst") as k:
+            self.w.SetValueEx(k, "Class", 0, self.w.REG_SZ, "Display")
+            self.w.SetValueEx(k, "DeviceDesc", 0, self.w.REG_SZ, "NVIDIA GeForce")
+
+    def test_gpu_candidates(self):
+        self.assertEqual(self.i.gpu_candidates(list(range(12)), list(range(12, 16))), [None, 11, 12])
+        self.assertEqual(self.i.gpu_candidates(list(range(8)), list(range(8))), [None, 7, 4])  # sin E-cores
+        self.assertNotIn(0, self.i.gpu_candidates([0, 1], [0, 1]))
+
+    def test_gpu_tune_picks_by_one_percent_low_and_waits_for_reboot(self):
+        self._gpu()
+        rec = lambda game, p1: {"game": game, "metrics": {"valid": True, "p1_low": p1}}
+        with tempfile.TemporaryDirectory() as d:
+            st, back = Path(d) / "tune.json", Path(d) / "irq.json"
+            self.i.tune_start(st, [None, 5, 9])
+            on = lambda r, boot, now: self.i.tune_on_session(st, back, r, boot, now)
+            gpu = lambda: next(x for x in self.i.devices() if x["kind"] == "gpu")
+            self.assertIsNone(on(rec("A.exe", 100), 0, 10))
+            self.assertIsNone(on(rec("B.exe", 50), 0, 11))  # otro juego: no cuenta
+            self.assertEqual(on(rec("A.exe", 104), 0, 12), "next:5")
+            self.assertEqual((gpu()["policy"], gpu()["cpus"]), (4, [5]))
+            self.assertIsNone(on(rec("A.exe", 200), 5, 13))  # arrancó antes de aplicar: aún no vale
+            self.assertIsNone(on(rec("A.exe", 120), 20, 21))
+            self.assertEqual(on(rec("A.exe", 118), 20, 22), "next:9")
+            self.assertIsNone(on(rec("A.exe", 101), 30, 31))
+            self.assertEqual(on(rec("A.exe", 99), 30, 32), "done:5")  # 119 > 102 * 1,03
+            self.assertEqual(gpu()["cpus"], [5])
+            self.i.tune_start(st, [None, 5])
+            on(rec("A.exe", 100), 0, 40); on(rec("A.exe", 100), 0, 41)
+            on(rec("A.exe", 101), 50, 51)
+            self.assertEqual(on(rec("A.exe", 102), 50, 52), "done:default")  # +1,5 %: ruido, como estaba
+            self.assertEqual(gpu()["policy"], 0)
+            self.assertFalse(back.exists())
 
 class Fixes(unittest.TestCase):
     """En HKCU\\Software\\ZDGETest: no toca el registro del sistema ni necesita admin."""

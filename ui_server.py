@@ -591,6 +591,13 @@ def _app(name: str) -> str:
     return name.rsplit(".", 1)[0] if name.lower().endswith(".exe") else name
 
 
+def _irq_where(e: dict, lang: str) -> str:
+    cpu = str(e.get("cpu", ""))
+    if cpu == "default":
+        return "como estaba" if lang == "es" else "as it was"
+    return f"CPU {cpu}"
+
+
 def _light_why(e: dict, lang: str) -> str:
     gb = str(e.get("ram_gb", "?"))
     es, en = {"ram": (f"{gb.replace('.', ',')} GB de RAM", f"{gb} GB RAM"),
@@ -623,6 +630,12 @@ def _line(e: dict) -> dict | None:
                     f"Modest PC ({_light_why(e, 'en')}): light mode, Game Mode goes further"),
         "trim": _b(f"{e.get('mb', 0)} MB de RAM de {e.get('n', 0)} apps de fondo pasan al juego",
                    f"{e.get('mb', 0)} MB of RAM from {e.get('n', 0)} background apps handed to the game"),
+        "timer": _b(f"Reloj del sistema a {e.get('ms', 0)} ms (el más exacto en tu PC según zdge bench --timer)",
+                    f"System clock at {e.get('ms', 0)} ms (the most precise on your PC per zdge bench --timer)"),
+        "irq_next": _b(f"Interrupciones de la GPU: siguiente prueba ({_irq_where(e, 'es')}). Vale cuando reinicies",
+                       f"GPU interrupts: next test ({_irq_where(e, 'en')}). Takes effect when you restart"),
+        "irq_done": _b(f"Interrupciones de la GPU: elegido {_irq_where(e, 'es')} por tus partidas. Vale cuando reinicies",
+                       f"GPU interrupts: {_irq_where(e, 'en')} chosen from your sessions. Takes effect when you restart"),
         "gpu_pref": _b(f"{g} usará la tarjeta gráfica rápida desde la próxima vez que lo abras",
                        f"{g} will use the fast graphics card from the next time you open it"),
         "battery": _b("Portátil sin cargador: en batería Windows limita la potencia. Enchúfalo para más FPS",

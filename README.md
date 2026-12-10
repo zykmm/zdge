@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.2.0 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.2.0-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.2.1 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.2.1-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-000?style=flat-square&labelColor=000" />
   <img alt="Every change is reversible" src="https://img.shields.io/badge/changes-reversible-000?style=flat-square&labelColor=000" />
@@ -160,12 +160,12 @@ the highest one your PC holds for 99 % of frames, below your monitor's VRR ceili
 
 ## Install
 
-**Easiest:** download [`ZDGE-1.2.0-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
+**Easiest:** download [`ZDGE-1.2.1-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
 [latest release](https://github.com/zykmm/zdge/releases/latest) and run it. Accept the one Windows prompt: the
 installer puts ZDGE in `C:\Program Files\ZDGE`, where only an administrator can change the code the engine runs,
 registers Game Mode and leaves it on. Your sessions and settings live in `%LOCALAPPDATA%\ZDGE`. Python is bundled,
 so you do not need Git, Node or Rust. To remove it: Settings > Apps > Installed apps > ZDGE > Uninstall; any active
-session is restored first. A portable `ZDGE-1.2.0-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
+session is restored first. A portable `ZDGE-1.2.1-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="The ZDGE installer: a frameless, see-through window with a spinning rotor, the ZDGE Game Booster title and a lime Install button" width="70%" />
@@ -189,11 +189,10 @@ That installs `psutil` and `Pillow`, registers ZDGE to start at sign-in with adm
 starts it. PresentMon downloads on first use, and ZDGE verifies its SHA-256 and Intel's Authenticode signature before
 running it. To turn ZDGE off, disable it in Task Manager > Startup apps. To remove it, run `python zdge.py uninstall`.
 
-To build the desktop app yourself, you also need Node.js and Rust:
+To build the desktop window yourself, you also need Rust:
 
 ```powershell
-cd ui;  npm install;  npx vite build;  cd ..
-cd app; cargo build --release;  cd ..     # copy app\target\release\zdge.exe to ZDGE.exe
+cargo build --release --manifest-path native/Cargo.toml   # copy native\target\release\zdge-native.exe to ZDGE.exe
 ```
 
 `scripts\build-release.ps1` builds everything and packs it into the installer in `setup\` (Tauri, transparent
@@ -209,6 +208,9 @@ python zdge.py blame              # which open app causes the noise
 python zdge.py history            # every session, and what changed when FPS dropped
 python zdge.py pacing             # stable frame cap per game
 python zdge.py bench a.csv b.csv  # A/B test with 95 % confidence intervals
+python zdge.py bench --timer      # timer resolution at which Sleep(1) wakes most precisely (--apply, --undo)
+python zdge.py dpc                # which driver steals the most CPU with DPCs and ISRs (ETW, admin)
+python zdge.py irq --tune-gpu     # pick the GPU interrupt CPU from your own sessions (--tune-status, --tune-stop)
 python -m unittest test_zdge test_release  # tests, no admin needed
 ```
 
@@ -227,9 +229,6 @@ crosses zero, the tweak does nothing you can prove: revert it.
 
 ## Roadmap
 
-- GPU interrupt affinity chosen by benchmark
-- Per-driver DPC and ISR attribution with ETW
-- Timer resolution micro-tuning inside `bench`
 - Counter-Strike 2 and Dota 2 match state through Valve's Game State Integration
 
 ## Contributing

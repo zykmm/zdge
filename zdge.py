@@ -44,6 +44,7 @@ import cleanup
 import fixes
 import frames
 import irq
+import dpc
 import games
 import gamemode
 import native
@@ -245,7 +246,59 @@ def _frames(path: str) -> list[float]:
     return bench.gameplay(bench.load_frametimes(p), bench.caps_for(bench.csv_app(p)))
 
 
+TIMER_FILE = DATA / "timer.json"
+
+
+def cmd_timer(a) -> None:
+    """zdge bench --timer: la resolución del reloj con la que Sleep(1) despierta más exacto en ESTE PC."""
+    if a.undo:
+        if TIMER_FILE.exists():
+            prev = json.loads(TIMER_FILE.read_text(encoding="utf-8")).get("global_prev")
+            if native.timer_global() != prev:
+                need_admin()
+                native.set_timer_global(prev)
+            TIMER_FILE.unlink()
+            print("Ajuste del temporizador quitado. Reinicia si se cambió GlobalTimerResolutionRequests.")
+        else:
+            print("No hay ajuste del temporizador que quitar.")
+        return
+    worst, finest, cur = native.timer_resolution_ms()
+    print(f"Reloj: {cur:.3f} ms ahora · admite de {finest:.3f} a {worst:.3f} ms")
+    base_err, base_jit = bench.sleep_error(80)
+    print(f"Sin pedir nada, Sleep(1) llega {base_err:.3f} ms tarde de media (±{base_jit:.3f})")
+    rows = bench.timer_sweep(progress=lambda i, n: print(f"\r  midiendo {i}/{n}", end="", flush=True))
+    table, best = bench.timer_table(rows), bench.best_timer(rows)
+    print("\n  pedir    real     error Sleep(1)   variación")
+    for r in table:
+        mark = "  <- mejor" if r["real"] == best["real"] else ""
+        print(f"  {r['ms']:.3f}   {r['real']:.4f}   {r['error']:.3f} ms       {r['jitter']:.3f}{mark}")
+    if best["clear"]:
+        print(f"\nGanador claro: {best['ms']:.3f} ms ({best['error']:.3f} ms de error frente a "
+              f"{table[0]['error']:.3f} con {table[0]['real']:.3f}).")
+    else:
+        print(f"\nNinguna resolución gana con claridad a {table[0]['real']:.3f} ms en este PC: las diferencias son "
+              "ruido. Se queda la más fina.")
+    if not a.apply:
+        print("Para que Game Mode la pida mientras juegas:  python zdge.py bench --timer --apply   (deshacer: --undo)")
+        return
+    glob = native.timer_global()
+    TIMER_FILE.parent.mkdir(parents=True, exist_ok=True)
+    TIMER_FILE.write_text(json.dumps({"ms": best["ms"], "real": best["real"], "global_prev": glob}), encoding="utf-8")
+    print(f"[+] Game Mode pedirá {best['ms']:.3f} ms durante cada partida.")
+    if not glob:
+        if native.is_admin():
+            native.set_timer_global(True)
+            print("[+] GlobalTimerResolutionRequests=1: en Windows 11 la petición vale para el juego. Reinicia.")
+        else:
+            print("    En Windows 11 solo vale para el juego con GlobalTimerResolutionRequests=1: repite como "
+                  "Administrador para ponerlo.")
+
+
 def cmd_bench(a) -> None:
+    if a.timer:
+        return cmd_timer(a)
+    if not a.a:
+        sys.exit("Indica una captura (o usa --timer).")
     fa = _frames(a.a)
     print(f"A {a.a}: {bench.metrics(fa)}")
     if a.b:
@@ -348,7 +401,50 @@ def cmd_ui(a) -> None:
 IRQ_BACKUP = DATA / "irq_backup.json"
 
 
+IRQ_TUNE = DATA / "irq_tune.json"
+
+
+def cmd_irq_tune(a) -> None:
+    if a.tune_stop:
+        need_admin()
+        gpus = {d["path"] for d in irq.devices() if d["kind"] == "gpu"}
+        back = irq.restore_devices(IRQ_BACKUP, gpus)
+        IRQ_TUNE.unlink(missing_ok=True)
+        print("Prueba parada; GPU como estaba" + (f" ({', '.join(back)}). Reinicia." if back else "."))
+        return
+    if a.tune_status:
+        if not IRQ_TUNE.exists():
+            print("No hay ninguna prueba en marcha. Empieza con: python zdge.py irq --tune-gpu")
+            return
+        st = json.loads(IRQ_TUNE.read_text(encoding="utf-8"))
+        names = ["como estaba" if c is None else f"CPU {c}" for c in st["candidates"]]
+        print(f"Juego de referencia: {st['game'] or '(la próxima partida)'}")
+        for c, n in zip(st["candidates"], names):
+            v = st["results"].get("default" if c is None else str(c), [])
+            print(f"  {n:<12} {len(v)}/{irq.SESSIONS} partidas · 1 % low {', '.join(f'{x:.0f}' for x in v) or '-'}")
+        if st["done"]:
+            print(f"Terminada. Elegida: {'como estaba' if st['winner'] == 'default' else 'CPU ' + st['winner']}.")
+        else:
+            waiting = psutil.boot_time() < st["applied_at"]
+            print(f"Probando: {names[st['i']]}{' · reinicia para que surta efecto' if waiting else ''}")
+        return
+    need_admin()
+    if IRQ_TUNE.exists() and not json.loads(IRQ_TUNE.read_text(encoding="utf-8"))["done"]:
+        sys.exit("Ya hay una prueba en marcha: python zdge.py irq --tune-status  (o --tune-stop)")
+    if not [d for d in irq.devices() if d["kind"] == "gpu"]:
+        sys.exit("No encuentro la GPU en los dispositivos PCI.")
+    game_cpus, bg_cpus = gamemode.resolve_cpus(load_cfg())
+    cands = irq.gpu_candidates(game_cpus, bg_cpus)
+    irq.tune_start(IRQ_TUNE, cands)
+    print("Prueba de las interrupciones de la GPU en marcha. Opciones: " +
+          ", ".join("como estaba" if c is None else f"CPU {c}" for c in cands) +
+          f".\nJuega con normalidad: cada opción se mide con {irq.SESSIONS} partidas del mismo juego. Cuando toque la "
+          "siguiente, ZDGE la aplica y te avisa para reiniciar. Al final se queda la de mejor 1 % low (o como estaba).")
+
+
 def cmd_irq(a) -> None:
+    if a.tune_gpu or a.tune_status or a.tune_stop:
+        return cmd_irq_tune(a)
     if a.undo:
         need_admin()
         back = irq.undo(IRQ_BACKUP)
@@ -370,6 +466,22 @@ def cmd_irq(a) -> None:
     for line in irq.apply(pick, a.cpu, IRQ_BACKUP):
         print(f"[+] {line}")
     print(f"Copia en {IRQ_BACKUP}. Reinicia Windows para que surta efecto.")
+
+
+def cmd_dpc(a) -> None:
+    """zdge dpc: qué driver roba más CPU con DPC e ISR ahora mismo (ETW, como LatencyMon)."""
+    need_admin()
+    print(f"Grabando DPC e ISR {a.seconds:.0f} s (juega o usa el PC con normalidad)...")
+    rows = dpc.measure(DATA / "reports" / "dpc-manual.etl", a.seconds)
+    if rows is None:
+        sys.exit("No se pudo grabar: el registrador del kernel lo está usando otra herramienta (LatencyMon, WPR...).")
+    if not rows:
+        print("Ninguna DPC ni ISR en la grabación.")
+        return
+    print("  driver                        % núcleo   DPC/s+ISR/s   máx µs")
+    for r in rows[:15]:
+        print(f"  {r['driver']:<28}  {r['pct']:8.3f}   {r['per_s']:11}   {r['max_us']:6}")
+    print("\n" + dpc.render(rows).splitlines()[-1].strip())
 
 
 def cmd_fix(a) -> None:
@@ -563,8 +675,11 @@ def main() -> None:
     bp.add_argument("--repeats", type=int, default=3)
     bp.add_argument("--min-effect", type=float, default=0.1, help="puntos de %% de ruido para considerar un efecto")
     bp = sub.add_parser("bench")
-    bp.add_argument("a")
+    bp.add_argument("a", nargs="?")
     bp.add_argument("b", nargs="?")
+    bp.add_argument("--timer", action="store_true", help="ajuste fino de la resolución del temporizador")
+    bp.add_argument("--apply", action="store_true")
+    bp.add_argument("--undo", action="store_true")
     sub.add_parser("history").add_argument("--rebuild", action="store_true")
     cp = sub.add_parser("compress")
     cp.add_argument("files", nargs="*")
@@ -582,6 +697,10 @@ def main() -> None:
     ip.add_argument("--cpu", type=int)
     ip.add_argument("--devices", default="usb,net,audio")
     ip.add_argument("--undo", action="store_true")
+    ip.add_argument("--tune-gpu", action="store_true", help="elegir la CPU de las interrupciones de la GPU con tus partidas")
+    ip.add_argument("--tune-status", action="store_true")
+    ip.add_argument("--tune-stop", action="store_true")
+    sub.add_parser("dpc").add_argument("--seconds", type=float, default=10)
     fp = sub.add_parser("fix")
     fp.add_argument("--apply", action="store_true")
     fp.add_argument("--undo", action="store_true")
@@ -591,7 +710,7 @@ def main() -> None:
     a = ap.parse_args()
     {"baseline": cmd_baseline, "audit": cmd_audit, "clean": cmd_clean, "watch": cmd_watch,
      "restore": cmd_restore, "doctor": cmd_doctor, "noise": cmd_noise, "blame": cmd_blame,
-     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "irq": cmd_irq, "ui": cmd_ui, "service": cmd_service,
+     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "irq": cmd_irq, "dpc": cmd_dpc, "ui": cmd_ui, "service": cmd_service,
      "install": cmd_install, "uninstall": cmd_uninstall, "start": cmd_start, "stop": cmd_stop}[a.cmd](a)
 
 

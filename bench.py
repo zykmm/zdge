@@ -598,3 +598,70 @@ def rebuild(path: Path, reports: Path) -> str:
 
 def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- ajuste fino de la resolución del temporizador
+def sleep_error(samples: int = 40) -> tuple[float, float]:
+    """(error medio, desviación) de Sleep(1) en ms con la resolución actual de este proceso. Un juego que limita los
+    FPS con Sleep(1) llega tarde a cada frame exactamente ese error."""
+    import native
+    errs = []
+    for _ in range(samples):
+        t0 = time.perf_counter_ns()
+        native.sleep_1ms()
+        errs.append((time.perf_counter_ns() - t0) / 1e6 - 1.0)
+    errs.sort()
+    errs = errs[: max(1, len(errs) * 9 // 10)]  # sin el 10 % peor: una interrupción suelta no decide el ganador
+    mean = sum(abs(e) for e in errs) / len(errs)
+    return mean, statistics.pstdev(errs)
+
+
+def timer_sweep(lo: float | None = None, hi: float = 1.0, step: float = 0.002, samples: int = 50,
+                passes: int = 2, progress=None) -> list[dict]:
+    """Prueba resoluciones de `lo` (la mejor que admite el PC, normalmente 0,5 ms) a `hi` y mide el error de Sleep(1)
+    con cada una (la idea de MeasureSleep). 0,500 ms no siempre es la mejor: en muchos PCs 0,502-0,508 duerme más
+    exacto. Devuelve [{ms, real, error, jitter}] y deja la resolución como estaba."""
+    import native
+    lo = lo if lo is not None else native.timer_resolution_ms()[1]
+    rows, n = [], int(round((hi - lo) / step)) + 1
+    try:
+        for k in range(passes):  # varias pasadas intercaladas: el ruido del sistema no cae siempre en el mismo valor
+            for i in range(n):
+                want = round(lo + i * step, 4)
+                real = native.set_timer_resolution(want)
+                if abs(real - want) > 0.005:
+                    continue  # otro proceso movió el reloj justo ahora: esta medida no es de `want`
+                err, jit = sleep_error(samples)
+                rows.append({"ms": want, "real": round(real, 4), "error": round(err, 4), "jitter": round(jit, 4)})
+                if progress:
+                    progress(k * n + i + 1, passes * n)
+    finally:
+        native.set_timer_resolution(None)
+    return rows
+
+
+def timer_table(rows: list[dict]) -> list[dict]:
+    """Agrupa por la resolución que da de verdad el kernel (pedir 0,500 o 0,502 suele acabar en lo mismo):
+    [{ms (la menor petición que la da), real, error, jitter, n}], ordenado por real."""
+    groups: dict[float, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(r["real"], []).append(r)
+    out = []
+    for real, g in sorted(groups.items()):
+        out.append({"ms": min(r["ms"] for r in g), "real": real, "n": len(g),
+                    "error": round(statistics.median(r["error"] for r in g), 4),
+                    "jitter": round(statistics.median(r["jitter"] for r in g), 4)})
+    return out
+
+
+def best_timer(rows: list[dict]) -> dict:
+    """La de menor error (mediana de sus medidas); entre casi iguales (±0,01 ms), la más alta: despierta menos a la
+    CPU y gasta menos batería."""
+    table = timer_table(rows)
+    base = table[0]  # la más fina que admite el PC (0,5 ms casi siempre): lo que pediría cualquier juego
+    top = min(r["error"] for r in table)
+    best = max((r for r in table if r["error"] <= top + 0.01), key=lambda r: r["real"])
+    # sin una mejora clara sobre la base, la diferencia es ruido del sistema y no se recomienda nada raro
+    if base["error"] - best["error"] < max(0.02, 0.25 * base["error"]):
+        return base | {"clear": False}
+    return best | {"clear": True}
