@@ -156,8 +156,9 @@ class LightMode(unittest.TestCase):
         self.assertEqual(native.low_end_reasons({"ram_gb": 7.9, "cores": 2, "hdd": True}), ["ram", "cores", "hdd"])
         self.assertEqual(native.low_end_reasons({"ram_gb": 16, "cores": 4, "hdd": None}), ["cores"])
         self.assertEqual(gamemode.light_reasons({"light_mode": "off"}, {"ram_gb": 4, "cores": 2}), [])
-        self.assertEqual(gamemode.light_reasons({"light_mode": "on"}, strong), ["forced"])
-        self.assertEqual(gamemode.light_reasons({}, strong), [])  # auto en un PC potente: nada cambia
+        self.assertEqual(gamemode.light_reasons({"light_mode": "on"}, strong), ["all"])
+        self.assertEqual(gamemode.light_reasons({}, strong), ["all"])  # la base, en todos los PCs
+        self.assertEqual(gamemode.light_reasons({"light_mode": "auto"}, strong), [])  # auto: solo los modestos
         self.assertEqual(gamemode.light_reasons({}, {"ram_gb": 4, "cores": 8}), ["ram"])
 
     def test_real_hardware_reads(self):

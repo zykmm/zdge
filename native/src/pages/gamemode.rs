@@ -43,7 +43,7 @@ fn mem(b: f64, en: bool) -> String {
 fn settings(st: &State) -> Value {
     st.gm.state.as_ref().and_then(|s| s.get("settings")).cloned().unwrap_or_else(|| {
         json!({ "enabled": true, "trigger": "any_fullscreen", "games": [], "freeze": false, "freeze_apps": [],
-                "priority": true, "p_cores": true, "services_basic": true, "services_aggressive": false,
+                "priority": true, "p_cores": true, "services_basic": true, "services_aggressive": true,
                 "standby": { "mode": "gaming", "list_mb": 1024, "free_below_mb": 2048, "interval_secs": 5 } })
     })
 }

@@ -48,9 +48,10 @@ HIBERNATE_AGGRESSIVE = ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "edgeupdate
 # 3,5 a 6,8 ms de CPU por fotograma (de ~250 a ~142 FPS). Pausarlo no rompe nada: Ghost Tune solo deja de ver sensores hasta que acaba la partida.
 REACTIVE = ["StorSvc", "CDPSvc", "GhostTuneSensors"]
 REACTIVE_CPU, REACTIVE_HOT_S = 0.03, 20  # >3 % de un núcleo durante 20 s seguidos
-# Modo ligero (PCs modestos: ≤ 8 GB de RAM, ≤ 4 núcleos o Windows en disco duro). En un PC potente parar servicios
-# apenas se nota; en uno de 4 GB con disco duro, SysMain, el indexador o el actualizador de Google se comen la RAM y el
-# disco que el juego necesita. Ahí Game Mode va más fuerte, siempre solo durante la partida y restaurando al salir:
+# Modo ligero: lo que Game Mode hace por defecto en todos los PCs (antes, solo en los modestos: ≤ 8 GB de RAM,
+# ≤ 4 núcleos o Windows en disco duro). En un PC potente apenas se nota; en uno de 4 GB con disco duro, SysMain, el
+# indexador o el actualizador de Google se comen la RAM y el disco que el juego necesita. Siempre solo durante la
+# partida y restaurando al salir:
 # también el nivel agresivo de servicios y los servicios de terceros en inicio automático (actualizadores, ayudantes
 # de apps), vacía de la RAM las apps de fondo y pone el modo de energía en "Máximo rendimiento".
 # Nunca se paran los servicios de terceros que controlan algo que se usa al jugar: drivers, audio, periféricos,
@@ -124,12 +125,13 @@ NEVER_SUSPEND = {"zdge.exe", "pythonw.exe", "msedgewebview2.exe"}
 
 
 def light_reasons(cfg: dict, hw: dict | None = None) -> list[str]:
-    """Por qué va el modo ligero ('ram', 'cores', 'hdd', 'forced'); vacío = PC normal. config: light_mode auto/on/off."""
-    mode = cfg.get("light_mode", "auto")
+    """Por qué va el modo ligero: 'ram', 'cores', 'hdd' (PC modesto) o 'all' (PC potente: va igual, es la base).
+    Vacío = apagado. config light_mode: on (por defecto, todos los PCs) / auto (solo los modestos) / off."""
+    mode = cfg.get("light_mode", "on")
     if mode == "off":
         return []
     reasons = native.low_end_reasons(hw if hw is not None else native.hardware())
-    return reasons or (["forced"] if mode == "on" else [])
+    return reasons or (["all"] if mode != "auto" else [])
 
 
 def light_services(cfg: dict) -> list[str]:
@@ -591,7 +593,7 @@ class Session:
 
     def start(self) -> None:
         self._act("start", self.game_name)
-        if self.light:
+        if self.light and self.light != ["all"]:  # en un PC potente no hay nada que explicar
             self._act("light", reasons=self.light, ram_gb=self.hw.get("ram_gb"), cores=self.hw.get("cores"))
         self._remember_path()
         self._power()

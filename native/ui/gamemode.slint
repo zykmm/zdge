@@ -251,9 +251,8 @@ export component GameModePage inherits VerticalLayout {
                                     horizontal-stretch: 1;
                                     Text { text: L.t("More thorough", "Más a fondo"); color: Theme.paper; font-size: 14px; font-weight: 600; }
                                     Small {
-                                        text: GmData.services-aggressive
-                                            ? L.t("Also the printer and updaters. You will not be able to print while you play.", "También la impresora y los actualizadores. No podrás imprimir mientras juegas.")
-                                            : L.t("Also pauses the printer and the Edge and Google updaters.", "Pausa también la impresora y los actualizadores de Edge y Google.");
+                                        text: L.t("Also third-party and diagnostics services and updaters; background apps' RAM goes to the game and power goes to maximum. Nothing is closed. You will not be able to print while you play.",
+                                                  "También servicios de terceros y de diagnóstico y los actualizadores; la RAM de las apps de fondo pasa al juego y la energía al máximo. No se cierra nada. No podrás imprimir mientras juegas.");
                                     }
                                 }
                                 VerticalLayout { alignment: center; Switch { on: GmData.services-aggressive; toggled(v) => { GmData.set("services_aggressive", v); } } }

@@ -161,7 +161,8 @@ def _settings() -> dict:
         "priority": s.get("priority", bool(cfg.get("touch_game"))),
         "p_cores": cfg.get("isolate", True),
         "services_basic": bool(cfg.get("hibernate_services", True)),
-        "services_aggressive": bool(cfg.get("aggressive_services")),
+        # "Más a fondo" = modo ligero (encendido por defecto en todos los PCs)
+        "services_aggressive": bool(cfg.get("aggressive_services")) or cfg.get("light_mode", "on") == "on",
         "standby": s.get("standby", {"mode": "gaming" if cfg.get("purge_standby") else "off", "list_mb": 1024,
                                      "free_below_mb": 2048, "interval_secs": 5}),
         "detection": {**DETECTION, **s.get("detection", {}), "check_ms": int(cfg.get("poll_seconds", 2) * 1000)},
@@ -183,6 +184,7 @@ def _apply_settings(s: dict) -> None:
     cfg["touch_game"] = sorted({*names, "javaw.exe", "java.exe"}) if s.get("priority") else []
     cfg["hibernate_services"] = SAFE if s.get("services_basic") else []
     cfg["aggressive_services"] = bool(s.get("services_aggressive"))
+    cfg["light_mode"] = "on" if cfg["aggressive_services"] else "off"
     cfg["purge_standby"] = s.get("standby", {}).get("mode", "off") != "off"
     cfg["poll_seconds"] = max(0.5, s.get("detection", {}).get("check_ms", 2000) / 1000)
     _save_cfg(cfg)
@@ -593,7 +595,7 @@ def _light_why(e: dict, lang: str) -> str:
     gb = str(e.get("ram_gb", "?"))
     es, en = {"ram": (f"{gb.replace('.', ',')} GB de RAM", f"{gb} GB RAM"),
               "cores": (f"{e.get('cores', '?')} núcleos", f"{e.get('cores', '?')} cores"),
-              "hdd": ("disco duro", "hard drive"), "forced": ("activado a mano", "turned on by hand")}, lang == "en"
+              "hdd": ("disco duro", "hard drive")}, lang == "en"
     return ", ".join(es[r][en] for r in e.get("reasons", []) if r in es)
 
 
@@ -731,6 +733,16 @@ def _scan_step(key: str) -> dict:
                            "\"System managed size\".")
         if warn_es:
             return {"title": title, "tone": "warn", "text": _b(es + " " + " ".join(warn_es), en + " " + " ".join(warn_en))}
+        full_es = ("al jugar, Game Mode pausa los servicios de terceros, los de diagnóstico y telemetría de Windows y "
+                   "los actualizadores; pasa al juego la RAM de las apps de fondo y pone el modo de energía al máximo. "
+                   "No cierra nada: todo vuelve a como estaba al cerrar el juego.")
+        full_en = ("while you play, Game Mode pauses third-party services, Windows' diagnostics and telemetry services "
+                   "and updaters; it hands background apps' RAM to the game and sets the power mode to best "
+                   "performance. Nothing is closed: everything goes back when you close the game.")
+        if why == ["all"]:
+            return {"title": title, "tone": "ok",
+                    "text": _b(es + " Tiene potencia de sobra y aun así, " + full_es,
+                               en + " It has power to spare, and still, " + full_en)}
         if why:
             return {"title": title, "tone": "ok",
                     "text": _b(es + " Es un PC modesto: al jugar, Game Mode pausa también los servicios de terceros, "
@@ -742,8 +754,8 @@ def _scan_step(key: str) -> dict:
                                "to the game and sets the power mode to best performance. Nothing is closed: everything "
                                "goes back when you close the game.")}
         return {"title": title, "tone": "info",
-                "text": _b(es + " Tiene potencia de sobra: Game Mode aparta lo justo para no molestar.",
-                           en + " It has power to spare: Game Mode moves aside just enough to stay out of the way.")}
+                "text": _b(es + " El modo ligero está apagado (light_mode en config.json): Game Mode aparta lo justo.",
+                           en + " Light mode is off (light_mode in config.json): Game Mode moves aside just enough.")}
     if key == "cores":
         try:
             topo = native.cpu_topology()
@@ -763,7 +775,7 @@ def _scan_step(key: str) -> dict:
                            "Your CPU has no efficiency cores: ZDGE lowers the priority of other apps instead.")}
     if key == "services":
         names = list(cfg.get("hibernate_services") or [])
-        if cfg.get("aggressive_services"):
+        if cfg.get("aggressive_services") or cfg.get("light_mode", "on") == "on":
             names += ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "gupdate", "Spooler"]
         running = []
         for n in names:
