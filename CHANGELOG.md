@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Installing after an uninstall failed with "os error 32" on C:\Program Files\ZDGE: the empty folder left behind was
   still held (Explorer, or the deferred cleanup). The installer now empties and reuses the folder instead of deleting
   it, and the deferred cleanup only removes it when it is empty, so a quick reinstall can no longer lose files.
+- Installing or uninstalling no longer refuses while a game is open. A game detected in the background (or a
+  leftover status file after a crash) could block uninstalling forever; ZDGE now restores apps and services first
+  and goes ahead.
 
 ## [1.2.2] - 2026-12-09
 

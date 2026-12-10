@@ -114,10 +114,6 @@ impl Reporter {
     }
 }
 
-fn game_running() -> bool {
-    data_dir().map(|d| d.join("data").join("status.json").is_file()).unwrap_or(false)
-}
-
 /// Cierra todo lo que corre desde la carpeta de ZDGE (ZDGE.exe, el motor y la interfaz en runtime\pythonw.exe...):
 /// mientras uno siga vivo, Windows no deja borrar la carpeta (os error 32). El motor de la tarea programada corre
 /// como administrador y no es hijo de ZDGE.exe, así que taskkill /T no lo alcanza.
@@ -204,9 +200,7 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
     leave_dir();
     let dir = install_dir();
     r.step("prepare", 2.0);
-    if game_running() {
-        return Err("game".into());
-    }
+    // con un juego abierto también: `zdge stop`/`uninstall` devuelven apps y servicios antes de tocar nada
     stop_previous(&dir);
     r.step("prepare", 8.0);
 
@@ -300,9 +294,7 @@ fn do_uninstall(r: &Reporter, keep_data: bool) -> Result<String, String> {
     leave_dir();
     let dir = install_dir();
     r.step("restore", 5.0);
-    if game_running() {
-        return Err("game".into());
-    }
+    // con un juego abierto también: `zdge stop`/`uninstall` devuelven apps y servicios antes de tocar nada
     let py = dir.join("runtime").join("python.exe");
     if py.is_file() {
         // quita la tarea y el arranque y restaura cualquier sesión que hubiera quedado a medias
