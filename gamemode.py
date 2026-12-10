@@ -400,6 +400,13 @@ class Session:
             return False
         return True
 
+    def _laptop(self) -> None:
+        """Portátiles: lo que más FPS cuesta no es el software de fondo, es jugar con la GPU integrada o sin cargador."""
+        if len(native.gpus()) >= 2 and native.prefer_fast_gpu(self.game_exe):
+            self._act("gpu_pref", self.game_name)  # vale desde la próxima vez que se abra el juego
+        if self.hw.get("battery") and not native.on_ac_power():
+            self._act("battery")
+
     def _trim(self, p: psutil.Process) -> None:
         """Modo ligero: la RAM de las apps apartadas pasa al juego (se les devuelve sola si la vuelven a usar)."""
         try:
@@ -589,6 +596,7 @@ class Session:
         self._remember_path()
         self._power()
         self.access_keys = native.access_hotkeys_off()
+        self._laptop()
         if self.purge:
             free0 = psutil.virtual_memory().available
             if native.purge_standby_list():
@@ -598,6 +606,7 @@ class Session:
             with contextlib.suppress(psutil.Error):
                 self.game_nice = self.game.nice()
                 prio = _try(self.game.nice, ABOVE)
+                native.set_high_qos(self.game.pid)  # que Windows no lo frene por ahorro de energía
             self._act("prio" if prio else "prio_denied", self.game_name)
         else:
             self._act("anticheat", self.game_name)
@@ -641,6 +650,8 @@ class Session:
         self._act("restore", processes=n, services=len(woke))
         if self.game_nice is not None and self.game.is_running():  # Ctrl+C con el juego todavía abierto
             _try(self.game.nice, self.game_nice)
+            with contextlib.suppress(OSError, ValueError, psutil.Error):
+                native.set_eco_qos(self.game.pid, False)
         self.state_path.unlink(missing_ok=True)
         report, m = self._report(), None
         if self.pm:

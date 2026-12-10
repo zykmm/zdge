@@ -405,6 +405,84 @@ def restore_access_hotkeys(changed: list[str]) -> None:
             _u32_spi.SystemParametersInfoW(put, n * 4, buf, 0)
 
 
+def set_high_qos(pid: int) -> bool:
+    """Le dice a Windows que nunca frene este proceso por ahorro de energía (EcoQoS apagado de forma explícita, no
+    "que decida el sistema"): en un portátil, Windows rebaja los procesos que cree de fondo aunque sean el juego."""
+    return _proc_info(pid, _ProcessPowerThrottling, _PPT(1, 0x1, 0), True)
+
+
+_GPU_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+_VIRTUAL_GPU = ("microsoft basic", "remote", "virtual", "parsec", "idd", "citrix", "vmware", "hyper-v", "spacedesk",
+                "displaylink", "mirage", "meta", "oculus")
+
+
+def gpus() -> list[str]:
+    """Tarjetas gráficas reales instaladas (sin las virtuales de escritorio remoto, Parsec, VR...)."""
+    import winreg
+    out = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _GPU_CLASS)
+    except OSError:
+        return out
+    with root:
+        for i in range(winreg.QueryInfoKey(root)[0]):
+            sub = winreg.EnumKey(root, i)
+            if not sub.isdigit():
+                continue
+            try:
+                with winreg.OpenKey(root, sub) as k:
+                    name = str(winreg.QueryValueEx(k, "DriverDesc")[0])
+            except OSError:
+                continue
+            if name and not any(v in name.lower() for v in _VIRTUAL_GPU) and name not in out:
+                out.append(name)
+    return out
+
+
+_GPU_PREFS = r"Software\Microsoft\DirectX\UserGpuPreferences"
+
+
+def prefer_fast_gpu(exe: str) -> bool:
+    """Configuración › Pantalla › Gráficos › "Alto rendimiento" para este juego: en portátiles con dos GPU evita que
+    corra en la integrada. Solo si nadie eligió antes (lo que el usuario haya puesto, manda). Vale desde la próxima
+    vez que abras el juego. True si se escribió."""
+    import winreg
+    if not exe:
+        return False
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _GPU_PREFS) as k:
+            try:
+                winreg.QueryValueEx(k, exe)
+                return False
+            except FileNotFoundError:
+                winreg.SetValueEx(k, exe, 0, winreg.REG_SZ, "GpuPreference=2;")
+                return True
+    except OSError:
+        return False
+
+
+def _reg_dword(hive, path: str, name: str) -> int | None:
+    import winreg
+    try:
+        with winreg.OpenKey(hive, path) as k:
+            return int(winreg.QueryValueEx(k, name)[0])
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def windows_gaming_checks() -> dict:
+    """Ajustes de Windows que cuestan FPS en PCs justos: grabación en segundo plano de la Xbox Game Bar, el Modo de
+    juego de Windows apagado y el archivo de paginación desactivado (con poca RAM, el juego se cierra sin avisar)."""
+    import winreg
+    import psutil
+    hc = winreg.HKEY_CURRENT_USER
+    dvr = _reg_dword(hc, r"System\GameConfigStore", "GameDVR_Enabled")
+    bg = _reg_dword(hc, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled")
+    gm = _reg_dword(hc, r"Software\Microsoft\GameBar", "AutoGameModeEnabled")
+    return {"background_recording": bool(bg) and dvr != 0, "windows_game_mode": gm != 0,
+            "pagefile_mb": psutil.swap_memory().total // 2**20}
+
+
 def cpu_efficiency_classes() -> dict[int, int]:
     """{cpu_lógica: EfficiencyClass} del grupo 0. En Alder Lake: P-core=1, E-core=0."""
     return {lp: eff for lp, (eff, _) in cpu_topology().items()}

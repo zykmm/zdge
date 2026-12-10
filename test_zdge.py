@@ -256,6 +256,53 @@ class LightMode(unittest.TestCase):
             native.restore_access_hotkeys(changed)
             self.assertEqual((state[0x3A], state[0x32], state[0x34]), (0x1FE, 0x7E, 0x3F))
 
+    def test_fast_gpu_preference_never_overrides_the_user(self):
+        import winreg
+        key = r"Software\\ZDGE-test-gpu"
+        try:
+            with mock.patch.object(native, "_GPU_PREFS", key):
+                self.assertTrue(native.prefer_fast_gpu("C:\\Games\\a.exe"))
+                self.assertFalse(native.prefer_fast_gpu("C:\\Games\\a.exe"))  # ya hay elección: manda
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                    self.assertEqual(winreg.QueryValueEx(k, "C:\\Games\\a.exe")[0], "GpuPreference=2;")
+                self.assertFalse(native.prefer_fast_gpu(""))
+        finally:
+            with mock.patch("sys.stderr"):
+                try:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+                except OSError:
+                    pass
+
+    def test_laptop_checks(self):
+        s = gamemode.Session.__new__(gamemode.Session)
+        s.game_exe, s.game_name, s.hw = "C:\\g.exe", "g.exe", {"battery": True}
+        acts = []
+        s._act = lambda kind, name="", **e: acts.append(kind)
+        with mock.patch.object(native, "gpus", lambda: ["Intel(R) UHD Graphics", "NVIDIA GeForce RTX 3050 Laptop GPU"]), \
+                mock.patch.object(native, "prefer_fast_gpu", lambda exe: True), \
+                mock.patch.object(native, "on_ac_power", lambda: False):
+            s._laptop()
+        self.assertEqual(acts, ["gpu_pref", "battery"])
+        acts.clear()
+        s.hw = {"battery": False}
+        with mock.patch.object(native, "gpus", lambda: ["NVIDIA GeForce RTX 5060"]):
+            s._laptop()  # sobremesa con una sola GPU: nada que hacer
+        self.assertEqual(acts, [])
+
+    def test_real_gpu_and_windows_checks(self):
+        self.assertIsInstance(native.gpus(), list)
+        w = native.windows_gaming_checks()
+        self.assertEqual(set(w), {"background_recording", "windows_game_mode", "pagefile_mb"})
+
+    def test_high_qos_on_own_child(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"],
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            self.assertTrue(native.set_high_qos(child.pid))
+        finally:
+            child.kill()
+            child.wait()
+
     def test_trim_only_frees_big_background_apps(self):
         child = subprocess.Popen([sys.executable, "-c", "b = bytearray(80 * 2**20); import time; time.sleep(30)"],
                                  creationflags=subprocess.CREATE_NO_WINDOW)

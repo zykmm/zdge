@@ -621,6 +621,10 @@ def _line(e: dict) -> dict | None:
                     f"Modest PC ({_light_why(e, 'en')}): light mode, Game Mode goes further"),
         "trim": _b(f"{e.get('mb', 0)} MB de RAM de {e.get('n', 0)} apps de fondo pasan al juego",
                    f"{e.get('mb', 0)} MB of RAM from {e.get('n', 0)} background apps handed to the game"),
+        "gpu_pref": _b(f"{g} usará la tarjeta gráfica rápida desde la próxima vez que lo abras",
+                       f"{g} will use the fast graphics card from the next time you open it"),
+        "battery": _b("Portátil sin cargador: en batería Windows limita la potencia. Enchúfalo para más FPS",
+                      "Laptop on battery: Windows limits power. Plug it in for more FPS"),
         "power": _b("Modo de energía: máximo rendimiento hasta que cierres el juego",
                     "Power mode: best performance until you close the game"),
         "restore": _b(f"Juego cerrado: {e.get('processes', 0)} apps y {e.get('services', 0)} servicios devueltos a la normalidad",
@@ -634,7 +638,7 @@ def _line(e: dict) -> dict | None:
                 "idle": _b(f"{sv}: ya estaba parado", f"{sve}: already stopped")}.get(e.get("result"))
     if not text:
         return None
-    tone = "warn" if k in ("prio_denied", "no_admin") or e.get("result") == "failed" else         "done" if k in ("restore",) else "ok"
+    tone = "warn" if k in ("prio_denied", "no_admin", "battery") or e.get("result") == "failed" else         "done" if k in ("restore",) else "ok"
     return {"t": e["t"], "kind": k, "text": text, "tone": tone}
 
 
@@ -710,6 +714,23 @@ def _scan_step(key: str) -> dict:
         disk = {True: ("disco duro", "a hard drive"), False: ("SSD", "an SSD"), None: ("disco", "a disk")}[hw.get("hdd")]
         es = f"{hw['ram_gb']:.1f} GB de RAM, {hw['cores']} núcleos, Windows en {disk[0]}.".replace(".", ",", 1)
         en = f"{hw['ram_gb']:.1f} GB RAM, {hw['cores']} cores, Windows on {disk[1]}."
+        win = native.windows_gaming_checks()
+        warn_es, warn_en = [], []
+        if win["background_recording"]:
+            warn_es.append("La Xbox Game Bar graba en segundo plano: quítalo en Configuración › Juegos › Capturas "
+                           "(cuesta FPS en PCs justos).")
+            warn_en.append("Xbox Game Bar records in the background: turn it off in Settings › Gaming › Captures "
+                           "(it costs FPS on tight PCs).")
+        if not win["windows_game_mode"]:
+            warn_es.append("El Modo de juego de Windows está apagado: actívalo en Configuración › Juegos.")
+            warn_en.append("Windows Game Mode is off: turn it on in Settings › Gaming.")
+        if win["pagefile_mb"] == 0 and hw["ram_gb"] <= 16:
+            warn_es.append("No hay archivo de paginación: con poca RAM los juegos se cierran sin avisar. Déjalo en "
+                           "\"Tamaño administrado por el sistema\".")
+            warn_en.append("There is no page file: with little RAM games close without warning. Set it to "
+                           "\"System managed size\".")
+        if warn_es:
+            return {"title": title, "tone": "warn", "text": _b(es + " " + " ".join(warn_es), en + " " + " ".join(warn_en))}
         if why:
             return {"title": title, "tone": "ok",
                     "text": _b(es + " Es un PC modesto: al jugar, Game Mode pausa también los servicios de terceros, "
