@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-09
+
+### Fixed
+
+- Installing after an uninstall failed with "os error 32" on C:\Program Files\ZDGE: the empty folder left behind was
+  still held (Explorer, or the deferred cleanup). The installer now empties and reuses the folder instead of deleting
+  it, and the deferred cleanup only removes it when it is empty, so a quick reinstall can no longer lose files.
+
 ## [1.2.2] - 2026-12-09
 
 ### Changed

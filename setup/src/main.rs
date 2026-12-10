@@ -156,7 +156,7 @@ fn has_files(dir: &Path) -> bool {
 /// sin ventanas y aunque este proceso ya haya terminado.
 fn remove_dir_later(dir: &Path) {
     // hasta ~1 min: un intento cada 2 s. raw_arg: cmd.exe no entiende las comillas escapadas al estilo de Rust
-    let cmd = format!("/c for /l %i in (1,1,30) do (rd /s /q \"{0}\" 2>nul & ping 127.0.0.1 -n 3 > nul & if not exist \"{0}\" exit)", dir.display());
+    let cmd = format!("/c for /l %i in (1,1,30) do (rd \"{0}\" 2>nul & ping 127.0.0.1 -n 3 > nul & if not exist \"{0}\" exit)", dir.display());
     let _ = Command::new(sys32("cmd.exe"))
         .raw_arg(&cmd)
         .current_dir(env::temp_dir())
@@ -176,6 +176,30 @@ fn remove_dir_retry(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Vacía la carpeta para la instalación nueva, sin borrar la carpeta en sí: tras desinstalar suele quedar vacía y
+/// retenida por el Explorador o por el borrado diferido (os error 32 al reinstalar). Solo falla si queda un archivo.
+fn clear_dir(dir: &Path) -> Result<(), String> {
+    if remove_dir_retry(dir).is_ok() {
+        return Ok(());
+    }
+    for i in 0..10 {
+        if let Ok(it) = fs::read_dir(dir) {
+            for e in it.flatten() {
+                let p = e.path();
+                let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+            }
+        }
+        if !has_files(dir) {
+            return Ok(());
+        }
+        if i < 9 {
+            kill_from_dir(dir);
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    Err(format!("{}: hay un programa usando archivos de esta carpeta. Reinicia el PC y vuelve a instalar.", dir.display()))
+}
+
 fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
     leave_dir();
     let dir = install_dir();
@@ -189,7 +213,7 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
     // 1. archivos
     let tmp = env::temp_dir().join(format!("zdge-payload-{}.zip", std::process::id()));
     fs::write(&tmp, PAYLOAD).map_err(|e| e.to_string())?;
-    remove_dir_retry(&dir)?;
+    clear_dir(&dir)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let total: u64 = PAYLOAD_BYTES.parse().unwrap_or(0).max(1);
     let done = Arc::new(AtomicBool::new(false));
