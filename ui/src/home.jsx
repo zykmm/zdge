@@ -240,7 +240,7 @@ export function HomePage({ state }) {
                 <Mark className="size-10 text-paper" live={mode === "active"} />
               )}
             </Rotor>
-            <div className="hero-copy min-w-0 flex-1">
+            <div className="hero-copy w-full min-w-0 flex-1">
               <span className={`tag ${badge[0]}`}>
                 <span className={`size-1.5 rounded-full ${mode === "active" || mode === "ready" ? "bg-black" : "bg-current"} ${mode === "active" ? "pulse-dot" : ""}`} />
                 {badge[1]}

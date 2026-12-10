@@ -31,7 +31,7 @@ import paths  # noqa: E402
 DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
 UI_SETTINGS = DATA / "ui_settings.json"
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 TOKEN = os.environ.get("ZDGE_UI_TOKEN") or secrets.token_urlsafe(24)  # ZDGE.exe pasa el suyo por esta variable
 EVENTS: list[queue.Queue] = []
 LAST_PING = [time.time()]
@@ -1011,17 +1011,20 @@ def _cleanup_apply(cleanup, wanted: set[str]):
     # carpetas de Windows (Windows Update, C:\Windows\Temp...): esta interfaz corre sin administrador y ahí cada
     # archivo fallaría con «acceso denegado»; esa parte la hace un proceso elevado, con un solo aviso de UAC
     adm = [] if native.is_admin() else [i for i in items if i.get("admin")]
-    state = {"done": 0}
+    # la barra se reparte: primero lo tuyo, luego (con permiso) lo de Windows. La primera parte nunca pasa de su
+    # tramo: apply() termina diciendo «100 %» y eso dejaba la barra llena antes de empezar lo de Windows
+    adm_bytes = sum(i.get("bytes", 0) for i in adm)
+    first = total - adm_bytes
 
     def progress(done_bytes, _total, _pct):
-        state["done"] = done_bytes
-        emit("cleanup://progress", {"pct": min(100, done_bytes * 100 // total), "bytes": done_bytes, "total": total})
+        d = min(done_bytes, first)
+        emit("cleanup://progress", {"pct": min(100, d * 100 // total), "bytes": d, "total": total})
 
     emit("cleanup://progress", {"pct": 0, "bytes": 0, "total": total})
     res = cleanup.apply(items, progress=progress, admin=False if adm else None)
     denied: list[str] = []
     if adm:
-        res2 = _clean_elevated([i["id"] for i in adm], state["done"], total)
+        res2 = _clean_elevated([i["id"] for i in adm], first, total)
         if res2 is None:
             denied = [i["id"] for i in adm]
             for i in adm:  # lo que no se borró por no aceptar el aviso cuenta como no borrado
@@ -1070,6 +1073,8 @@ def _clean_elevated(ids: list[str], done_before: int, total: int) -> dict | None
                                 "admin_wait": True})
     h = _runas_process(["clean", "--admin-only", "--ids", ",".join(ids), "--progress", str(prog),
                         "--total", str(max(1, total - done_before))])
+    if h:  # ya aceptado: el proceso elevado manda desde aquí
+        emit("cleanup://progress", {"pct": min(100, done_before * 100 // total), "bytes": done_before, "total": total})
     if not h:
         return None
     last: dict = {}

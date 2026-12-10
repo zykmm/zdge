@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-09
+
+### Changed
+
+- Cleanup is 2–6× faster at deleting and 2–10× faster at scanning (measured on 60,000 files): each worker lists and
+  empties a whole folder, and file age and size come from the directory listing instead of opening every file. At most
+  a few thousand files are queued at once, so cleaning Windows Update (400,000+ files) no longer takes hundreds of MB.
+- The Windows prompt during cleanup says "Python": the progress text now explains that it is the ZDGE engine.
+
+### Fixed
+
+- With Windows folders selected, the progress bar filled to 100 % before the Windows prompt and stayed there while
+  the elevated part was still deleting for minutes. The elevated process was told only 1 byte was left. The bar is now
+  split between your files and the Windows part.
+- On a medium-width window the home headline collapsed to one letter per line.
+
 ## [1.1.5] - 2026-12-09
 
 ### Fixed

@@ -574,7 +574,9 @@
 @media (max-width: 1080px) {
   .hero-grid { grid-template-columns: 1fr; }
 }
-/* el titular se ajusta a su columna: nunca invade la de «Última partida» */
+/* el titular se ajusta a su columna: nunca invade la de «Última partida».
+   Ojo: con container-type, el bloque no mide su contenido; en columna necesita w-full (home.jsx) o se queda
+   en ancho 0 y el titular sale letra a letra (ventana mediana, rotor encima del texto). */
 .hero-copy { container-type: inline-size; }
 .hero-title {
   font-size: clamp(1.75rem, 10.5cqi, 2.75rem);

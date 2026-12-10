@@ -315,7 +315,7 @@ export function CleanupPage() {
               {prog.measuring
                 ? t("Measuring what you picked…", "Midiendo lo elegido…")
                 : prog.admin_wait
-                  ? t("Accept the Windows prompt to clean Windows folders…", "Acepta el aviso de Windows para limpiar sus carpetas…")
+                  ? t("Accept the Windows prompt (it says “Python”: that's the ZDGE engine) to clean Windows folders…", "Acepta el aviso de Windows (sale como «Python»: es el motor de ZDGE) para limpiar sus carpetas…")
                   : t("Cleaning…", "Limpiando…")}
             </span>
             <span className="num font-bold tabular-nums">{prog.pct ?? 0}%</span>

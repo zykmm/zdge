@@ -1067,10 +1067,33 @@ class Cleanup(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = self._tree(Path(d, "x"), 40)
             seen = []
-            with mock.patch.object(cleanup, "_roots", lambda: iter([("user_temp", "system", "u", "u", True, [root])])),                     mock.patch.object(Path, "unlink", side_effect=PermissionError("acceso denegado")):
+            with mock.patch.object(cleanup, "_roots", lambda: iter([("user_temp", "system", "u", "u", True, [root])])),                     mock.patch.object(os, "unlink", side_effect=PermissionError("acceso denegado")):
                 res = cleanup.apply([{"id": "user_temp", "bytes": 4000}], progress=lambda b, t, p: seen.append(p))
             self.assertEqual(res["user_temp"]["errors"], 40)
             self.assertGreaterEqual(max(seen), 99)  # antes se quedaba en 0 % hasta el final
+
+    def test_bar_is_not_full_before_the_windows_part(self):
+        """1.1.4: apply() acababa en «100 %», la barra se llenaba antes del aviso de UAC y al proceso elevado se le
+        decía que quedaba 1 byte (y la barra se quedaba en 100 % mientras borraba 5 GB)."""
+        import cleanup
+        import ui_server
+        items = [{"id": "user_temp", "bytes": 1000, "files": 1, "admin": False},
+                 {"id": "update_cache", "bytes": 9000, "files": 9, "admin": True}]
+        ev, calls = [], []
+
+        def elevated(ids, done_before, total):
+            calls.append((ids, done_before, total, [e["pct"] for e in ev]))
+            return {"update_cache": {"bytes": 9000, "files": 9, "errors": 0}}
+
+        with mock.patch.object(ui_server, "emit", lambda e, p: ev.append(p)),                 mock.patch.object(ui_server.native, "is_admin", lambda: False),                 mock.patch.object(ui_server, "_clean_elevated", elevated),                 mock.patch.object(cleanup, "apply", lambda items, progress=None, admin=None: (
+                    progress(1000, 10000, 10), progress(10000, 10000, 100),
+                    {"user_temp": {"bytes": 1000, "files": 1, "errors": 0}})[-1]),                 mock.patch.dict(ui_server._CLEAN, {"at": time.time(), "items": items}):
+            res = ui_server._cleanup_apply(cleanup, {"user_temp", "update_cache"})
+        (ids, done_before, total, before), = calls
+        self.assertEqual((ids, done_before, total), (["update_cache"], 1000, 10000))
+        self.assertLessEqual(max(before), 10)  # la parte de Windows aún no empezó: la barra no puede estar llena
+        self.assertEqual(ev[-1]["pct"], 100)
+        self.assertEqual(res["files"], 10)
 
 
 if __name__ == "__main__":
