@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
+### Changed
+
+- ZDGE.exe is a native Rust + Slint window: it no longer needs WebView2. All eight screens are ported, with the tray
+  icon, a single window and hide-on-close. With the window open it uses ~1-11 % of a core (was ~65 %), 0.1 % in the
+  tray, and it stops drawing while a fullscreen game is in front.
+- Light mode is the base on every PC (the "More thorough" switch, on by default): while you play, Game Mode also
+  pauses third-party, diagnostics and telemetry services and updaters, hands background apps' RAM to the game and
+  sets the power mode to best performance. Nothing is closed and everything is restored when the game closes, also
+  after a crash. Drivers, audio, peripherals, VPNs, anti-cheat and game stores are never touched.
+
+### Added
+
+- Laptops with two graphics cards: games get Windows' "High performance" GPU preference unless you chose one.
+  A laptop on battery gets a warning to plug in the charger.
+- The Sticky/Filter/Toggle Keys shortcuts are off while you play (unless you use the feature), without saving it.
+- "Check my PC" has a new "Your PC" step: RAM, cores, disk type, and warnings for Xbox Game Bar background
+  recording, Windows Game Mode off or a missing page file.
+
 ## [1.1.7] - 2026-12-09
 
 ### Fixed
