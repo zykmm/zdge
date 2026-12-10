@@ -31,7 +31,7 @@ import paths  # noqa: E402
 DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
 UI_SETTINGS = DATA / "ui_settings.json"
-VERSION = "1.1.6"
+VERSION = "1.1.7"
 TOKEN = os.environ.get("ZDGE_UI_TOKEN") or secrets.token_urlsafe(24)  # ZDGE.exe pasa el suyo por esta variable
 EVENTS: list[queue.Queue] = []
 LAST_PING = [time.time()]
@@ -1336,10 +1336,22 @@ def main(open_window: bool = True, port: int = 0, watchdog: bool = False) -> Non
         threading.Thread(target=_keep_engine, daemon=True).start()
     if open_window or watchdog:
 
+        # Desde ZDGE.exe, la señal es que ZDGE.exe siga vivo: con la ventana escondida la página está dormida (no
+        # gasta CPU) y no manda /ping, y eso no significa que se haya cerrado. En el navegador, el /ping de la página.
+        parent = None
+        if watchdog:
+            with contextlib.suppress(psutil.Error, AttributeError):
+                parent = psutil.Process().parent()
+                if parent is None or not parent.name().lower().startswith("zdge"):
+                    parent = None
+
         def _watchdog():
             while True:
                 time.sleep(5)
-                if time.time() - LAST_PING[0] > 20:  # ventana cerrada
+                if parent is not None:
+                    if not parent.is_running():  # comprueba también la hora de creación: no confunde un PID reusado
+                        os._exit(0)
+                elif time.time() - LAST_PING[0] > 20:  # ventana cerrada
                     os._exit(0)
         threading.Thread(target=_watchdog, daemon=True).start()
     srv.serve_forever()

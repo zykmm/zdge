@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-09
+
+### Fixed
+
+- With the window closed to the tray or minimized, the WebView kept drawing the UI's animations and used about
+  0.6 of a CPU core all the time, games included. The page now sleeps (WebView2 `IsVisible=false` + `TrySuspend`)
+  and wakes up as it was when the window is shown: 62 % → 0.5 % of a core in the tray, 65 % → 0 % minimized,
+  287 → 221 MB.
+- The UI server no longer relies on the page's heartbeat when started by `ZDGE.exe`: it exits when `ZDGE.exe` does,
+  so a sleeping page does not shut it down.
+
 ## [1.1.6] - 2026-12-09
 
 ### Changed

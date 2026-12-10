@@ -4598,11 +4598,13 @@ dependencies = [
 
 [[package]]
 name = "zdge"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

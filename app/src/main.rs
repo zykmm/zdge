@@ -3,7 +3,10 @@
 // La ventana es solo la cara: el trabajo lo hace el motor de ZDGE en Python (ui_server.py), que se lanza oculto en un
 // puerto libre de 127.0.0.1 con un token aleatorio. La X esconde la ventana en la bandeja; «Salir» en el menú del icono
 // cierra la ventana y el motor de la interfaz con ella; si esta ventana
-// muriera sin avisar, el motor se apaga solo a los 20 s sin latidos (--watchdog).
+// muriera sin avisar, el motor se apaga solo a los pocos segundos al ver que ZDGE.exe ya no está (--watchdog).
+//
+// Con la ventana escondida (X) o minimizada, la página DUERME (WebView2: IsVisible=false + TrySuspend): no dibuja
+// animaciones ni ejecuta nada. Antes seguía animando a escondidas y WebView2 gastaba ~1 núcleo, también jugando.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::hash_map::RandomState;
@@ -12,6 +15,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -160,8 +164,39 @@ fn run_engine(python: Option<String>) -> i32 {
     }
 }
 
+static ASLEEP: AtomicBool = AtomicBool::new(false);
+
+/// Duerme o despierta la página. Dormida: WebView2 la trata como oculta (sin dibujar, sin temporizadores) y, si puede,
+/// la congela y suelta memoria. Las peticiones en curso (una limpieza, por ejemplo) siguen en el motor y su
+/// respuesta llega al despertar.
+fn set_awake(app: &tauri::AppHandle, awake: bool) {
+    if ASLEEP.swap(!awake, Ordering::SeqCst) == !awake {
+        return; // ya estaba así
+    }
+    let Some(w) = app.get_webview_window("main") else { return };
+    let _ = w.with_webview(move |pw| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use webview2_com::TrySuspendCompletedHandler;
+        use windows::core::Interface;
+        let c = pw.controller();
+        let wv3 = c.CoreWebView2().ok().and_then(|w| w.cast::<ICoreWebView2_3>().ok());
+        if awake {
+            let _ = c.SetIsVisible(true);
+            if let Some(w) = wv3 {
+                let _ = w.Resume();
+            }
+        } else {
+            let _ = c.SetIsVisible(false);
+            if let Some(w) = wv3 {
+                let _ = w.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        }
+    });
+}
+
 /// Trae la ventana al frente (desde la bandeja o al abrir ZDGE otra vez).
 fn reveal(app: &tauri::AppHandle) {
+    set_awake(app, true);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -205,11 +240,16 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| reveal(app)))
         .manage(Engine(Mutex::new(None)))
-        .on_window_event(|w, e| {
-            if let WindowEvent::CloseRequested { api, .. } = e {
+        .on_window_event(|w, e| match e {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = w.hide();
+                set_awake(w.app_handle(), false);
             }
+            // minimizar / restaurar desde la barra de tareas
+            WindowEvent::Resized(_) => set_awake(w.app_handle(), !w.is_minimized().unwrap_or(false)),
+            WindowEvent::Focused(true) => set_awake(w.app_handle(), true),
+            _ => {}
         })
         .setup(|app| {
             tray(app)?;
