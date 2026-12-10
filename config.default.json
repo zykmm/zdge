@@ -75,5 +75,6 @@
     "usoclient.exe"
   ],
   "isolate": true,
+  "light_mode": "auto",
   "trigger": "any_fullscreen"
 }

@@ -10,7 +10,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::{App, State};
 use crate::fmt::t;
-use crate::{AppWindow, L};
+use crate::{AppWindow, Motion, L};
 
 pub fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
@@ -19,6 +19,8 @@ pub fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
 pub fn render(ui: &AppWindow, st: &State) {
     let en = st.en;
     ui.global::<L>().set_en(en);
+    ui.global::<Motion>().set_on(!st.low_end && !st.covered);
+    ui.global::<Motion>().set_awake(!st.covered);
     ui.set_connected(st.connected);
     ui.set_lost(st.lost);
     ui.set_error(st.error.clone().into());

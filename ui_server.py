@@ -589,6 +589,14 @@ def _app(name: str) -> str:
     return name.rsplit(".", 1)[0] if name.lower().endswith(".exe") else name
 
 
+def _light_why(e: dict, lang: str) -> str:
+    gb = str(e.get("ram_gb", "?"))
+    es, en = {"ram": (f"{gb.replace('.', ',')} GB de RAM", f"{gb} GB RAM"),
+              "cores": (f"{e.get('cores', '?')} núcleos", f"{e.get('cores', '?')} cores"),
+              "hdd": ("disco duro", "hard drive"), "forced": ("activado a mano", "turned on by hand")}, lang == "en"
+    return ", ".join(es[r][en] for r in e.get("reasons", []) if r in es)
+
+
 def _line(e: dict) -> dict | None:
     k, n = e.get("kind"), e.get("name", "")
     g, ap, sv, sve = _pretty(n), _app(n), _svc(n), _svc(n, "en")
@@ -609,6 +617,12 @@ def _line(e: dict) -> dict | None:
         "no_admin": _b("Sin permisos de administrador: los servicios no se pueden pausar",
                        "No administrator rights: services cannot be paused"),
         "svc_hot": _b(f"{sv} gastaba CPU en plena partida: pausado", f"{sve} was using CPU mid-match: paused"),
+        "light": _b(f"PC modesto ({_light_why(e, 'es')}): modo ligero, Game Mode va más a fondo",
+                    f"Modest PC ({_light_why(e, 'en')}): light mode, Game Mode goes further"),
+        "trim": _b(f"{e.get('mb', 0)} MB de RAM de {e.get('n', 0)} apps de fondo pasan al juego",
+                   f"{e.get('mb', 0)} MB of RAM from {e.get('n', 0)} background apps handed to the game"),
+        "power": _b("Modo de energía: máximo rendimiento hasta que cierres el juego",
+                    "Power mode: best performance until you close the game"),
         "restore": _b(f"Juego cerrado: {e.get('processes', 0)} apps y {e.get('services', 0)} servicios devueltos a la normalidad",
                       f"Game closed: {e.get('processes', 0)} apps and {e.get('services', 0)} services back to normal"),
     }.get(k)
@@ -661,7 +675,7 @@ def gm_activity(_a=None):
 
 # ---------------------------------------------------------------- "Revisar mi PC": comprobaciones reales, una a una
 SCAN = {"running": False, "steps": [], "done": False}
-SCAN_STEPS = ["apps", "cores", "services", "ram", "clean", "games", "service"]
+SCAN_STEPS = ["pc", "apps", "cores", "services", "ram", "clean", "games", "service"]
 
 
 def _scan_step(key: str) -> dict:
@@ -688,6 +702,25 @@ def _scan_step(key: str) -> dict:
                            "que no le quiten potencia al juego.",
                            f"{names} open apps are using {cpu:.0f}% of the CPU right now. While you play, ZDGE moves "
                            "them aside so they do not take power from the game.")}
+    if key == "pc":
+        import gamemode
+        hw = native.hardware()
+        why = gamemode.light_reasons(cfg, hw)
+        title = _b("Tu PC", "Your PC")
+        disk = {True: ("disco duro", "a hard drive"), False: ("SSD", "an SSD"), None: ("disco", "a disk")}[hw.get("hdd")]
+        es = f"{hw['ram_gb']:.1f} GB de RAM, {hw['cores']} núcleos, Windows en {disk[0]}.".replace(".", ",", 1)
+        en = f"{hw['ram_gb']:.1f} GB RAM, {hw['cores']} cores, Windows on {disk[1]}."
+        if why:
+            return {"title": title, "tone": "ok",
+                    "text": _b(es + " Es un PC modesto: al jugar, Game Mode pausa también los servicios de terceros y "
+                               "los más pesados de Windows, pasa al juego la RAM de las apps de fondo y pone el modo de "
+                               "energía al máximo. Todo vuelve a como estaba al cerrar el juego.",
+                               en + " This is a modest PC: while you play, Game Mode also pauses third-party services "
+                               "and Windows' heaviest ones, hands background apps' RAM to the game and sets the power "
+                               "mode to best performance. Everything goes back when you close the game.")}
+        return {"title": title, "tone": "info",
+                "text": _b(es + " Tiene potencia de sobra: Game Mode aparta lo justo para no molestar.",
+                           en + " It has power to spare: Game Mode moves aside just enough to stay out of the way.")}
     if key == "cores":
         try:
             topo = native.cpu_topology()

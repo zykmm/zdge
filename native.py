@@ -236,6 +236,141 @@ def purge_standby_list() -> bool:
     return _nt.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd)) == 0
 
 
+_k32.K32EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+
+
+def trim_working_set(pid: int) -> bool:
+    """Saca de la RAM física las páginas de un proceso (EmptyWorkingSet): pasan a la lista Standby/Modified y el juego
+    puede usar esa memoria. Si el proceso las vuelve a tocar, Windows se las devuelve; en un PC con 4-8 GB es lo
+    que evita que el juego tire del archivo de paginación."""
+    h = _k32.OpenProcess(0x0500, False, pid)  # PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION
+    if not h:
+        return False
+    try:
+        return bool(_k32.K32EmptyWorkingSet(h))
+    finally:
+        _k32.CloseHandle(h)
+
+
+class _SPQ(ctypes.Structure):  # STORAGE_PROPERTY_QUERY
+    _fields_ = [("PropertyId", wintypes.DWORD), ("QueryType", wintypes.DWORD), ("Extra", ctypes.c_ubyte * 1)]
+
+
+class _SEEK(ctypes.Structure):  # DEVICE_SEEK_PENALTY_DESCRIPTOR
+    _fields_ = [("Version", wintypes.DWORD), ("Size", wintypes.DWORD), ("IncursSeekPenalty", wintypes.BOOLEAN)]
+
+
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.HANDLE]
+_k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                 wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+
+
+def system_disk_hdd() -> bool | None:
+    """¿Windows está en un disco duro mecánico? (IOCTL_STORAGE_QUERY_PROPERTY, StorageDeviceSeekPenaltyProperty).
+    Sin permisos de administrador: abrir el volumen con acceso 0 basta. None si no se sabe."""
+    import os
+    drive = os.environ.get("SystemDrive", "C:")
+    h = _k32.CreateFileW(f"\\\\.\\{drive}", 0, 3, None, 3, 0, None)  # FILE_SHARE_READ|WRITE, OPEN_EXISTING
+    if not h or h == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        q, out, n = _SPQ(7, 0), _SEEK(), wintypes.DWORD()
+        if not _k32.DeviceIoControl(h, 0x2D1400, ctypes.byref(q), ctypes.sizeof(q), ctypes.byref(out),
+                                    ctypes.sizeof(out), ctypes.byref(n), None):
+            return None
+        return bool(out.IncursSeekPenalty)
+    finally:
+        _k32.CloseHandle(h)
+
+
+def hardware() -> dict:
+    """Lo que define un PC modesto: RAM, núcleos físicos y si Windows está en un disco duro."""
+    import psutil
+    return {"ram_gb": round(psutil.virtual_memory().total / 2**30, 1), "cores": psutil.cpu_count(False) or 0,
+            "threads": psutil.cpu_count() or 0, "hdd": system_disk_hdd(), "battery": _battery()}
+
+
+LOW_RAM_GB, LOW_CORES = 8.5, 4  # 8 GB "de verdad" se ven como 7,8-7,9 GB
+
+
+def low_end_reasons(hw: dict) -> list[str]:
+    """Vacía = PC normal. 'ram' (≤ 8 GB), 'cores' (≤ 4 núcleos físicos), 'hdd' (Windows en disco mecánico)."""
+    out = []
+    if hw.get("ram_gb", 99) <= LOW_RAM_GB:
+        out.append("ram")
+    if 0 < hw.get("cores", 99) <= LOW_CORES:
+        out.append("cores")
+    if hw.get("hdd"):
+        out.append("hdd")
+    return out
+
+
+class _SPS(ctypes.Structure):  # SYSTEM_POWER_STATUS
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
+                ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", wintypes.DWORD),
+                ("BatteryFullLifeTime", wintypes.DWORD)]
+
+
+def _power_status() -> _SPS | None:
+    s = _SPS()
+    return s if _k32.GetSystemPowerStatus(ctypes.byref(s)) else None
+
+
+def _battery() -> bool:
+    s = _power_status()
+    return bool(s) and s.BatteryFlag not in (128, 255)  # 128 = sin batería, 255 = desconocido
+
+
+def on_ac_power() -> bool:
+    s = _power_status()
+    return not s or s.ACLineStatus != 0  # 0 = con batería; 1 = enchufado; 255 = no se sabe (sobremesa)
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def parse(cls, s: str) -> "_GUID":
+        import uuid
+        u = uuid.UUID(s)
+        g = cls(u.time_low, u.time_mid, u.time_hi_version)
+        g.Data4[:] = list(u.bytes[8:])
+        return g
+
+    def __str__(self) -> str:
+        import uuid
+        return str(uuid.UUID(bytes_le=bytes(self)))
+
+
+# el control "Modo de energía" de Configuración (Windows 10 1709+) sobre el plan Equilibrado
+BEST_PERFORMANCE = "ded574b5-45a0-4f42-8737-46345c09c238"
+try:
+    _pp = ctypes.WinDLL("powrprof")
+    _pp.PowerGetActualOverlayScheme.argtypes = [ctypes.POINTER(_GUID)]
+    _pp.PowerSetActiveOverlayScheme.argtypes = [ctypes.POINTER(_GUID)]
+except (OSError, AttributeError):
+    _pp = None
+
+
+def power_mode() -> str | None:
+    """Modo de energía activo (GUID del overlay). None si este Windows no tiene el control."""
+    g = _GUID()
+    if not _pp or _pp.PowerGetActualOverlayScheme(ctypes.byref(g)) != 0:
+        return None
+    return str(g)
+
+
+def set_power_mode(guid: str) -> bool:
+    """Mismo efecto que mover "Modo de energía" en Configuración: no cambia el plan ni deja nada que reparar."""
+    if not _pp:
+        return False
+    g = _GUID.parse(guid)
+    return _pp.PowerSetActiveOverlayScheme(ctypes.byref(g)) == 0
+
+
 def cpu_efficiency_classes() -> dict[int, int]:
     """{cpu_lógica: EfficiencyClass} del grupo 0. En Alder Lake: P-core=1, E-core=0."""
     return {lp: eff for lp, (eff, _) in cpu_topology().items()}

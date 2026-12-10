@@ -90,6 +90,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut st = app.st.lock().unwrap();
         st.visible = true;
         st.en = load_lang();
+        st.low_end = desktop::low_end();
         // para probar una pantalla concreta sin tocar la ventana
         st.route = std::env::var("ZDGE_NATIVE_ROUTE").unwrap_or_else(|_| "home".into());
     }
@@ -243,11 +244,16 @@ fn poll(app: App, e: engine::Engine) {
         if app.engine().is_none_or(|cur| cur.port != e.port) {
             return;
         }
-        let (route, visible) = {
+        let (route, visible, was_covered) = {
             let st = app.st.lock().unwrap();
-            (st.route.clone(), st.visible)
+            (st.route.clone(), st.visible, st.covered)
         };
-        if !visible {
+        // jugando a pantalla completa con ZDGE abierto detrás: la ventana se queda quieta y callada
+        let covered = visible && desktop::other_fullscreen();
+        if covered != was_covered {
+            app.update(|st| st.covered = covered);
+        }
+        if !visible || covered {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }

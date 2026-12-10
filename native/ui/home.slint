@@ -1,6 +1,6 @@
 // Inicio (home.jsx, gains.jsx, effort.jsx): estado de Game Mode, última partida, tu evolución, lo que ZDGE está haciendo,
 // revisión del PC y el PC en directo. GPL-3.0-only.
-import { Theme, L, Api, Tile, CutPanel, Tag, Icon, GhostButton, Rotor, Mark, Spark, Readout, HeroCopy, SectionTitle, Small,
+import { Theme, L, Motion, Api, Tile, CutPanel, Tag, Icon, GhostButton, Rotor, Mark, Spark, Readout, HeroCopy, SectionTitle, Small,
          AppIcon, SolidButton, Soft, Spinner, Gauge, Progress, Lead } from "theme.slint";
 
 export struct Delta { text: string, tone: color, arrow: string }
@@ -175,7 +175,7 @@ component Activity inherits CutPanel {
                 alignment: center;
                 Rectangle {
                     width: 10px; height: 10px; border-radius: 5px; background: Theme.volt;
-                    opacity: 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg));
+                    opacity: Motion.on ? 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
                 }
             }
             if !HomeData.act-active: VerticalLayout { alignment: center; Icon { source: @image-url("icons/shield-check.svg"); tint: Theme.volt; width: 20px; height: 20px; } }

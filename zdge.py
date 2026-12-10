@@ -138,6 +138,7 @@ def cmd_watch(a) -> None:
 def cmd_restore(a) -> None:
     gamemode.restore_file(DATA / "session_state.json")
     gamemode.restore_file(DATA / "blame_state.json")
+    gamemode.restore_power(DATA)
     if woke := audit.wake(DATA / "hibernated_services.json"):
         print(f"[restore] Servicios reanudados: {', '.join(woke)}")
 

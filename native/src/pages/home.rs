@@ -402,6 +402,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     let running = sc.is_some_and(|x| b(x, "running"));
     h.set_scan_running(running);
     let label = |k: &str| match k {
+        "pc" => t(en, "Looking at your PC", "Mirando tu PC"),
         "apps" => t(en, "Counting background apps", "Contando apps en segundo plano"),
         "cores" => t(en, "Looking at CPU cores", "Mirando los núcleos del procesador"),
         "services" => t(en, "Checking Windows services", "Revisando servicios de Windows"),

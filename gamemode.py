@@ -48,6 +48,26 @@ HIBERNATE_AGGRESSIVE = ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "edgeupdate
 # 3,5 a 6,8 ms de CPU por fotograma (de ~250 a ~142 FPS). Pausarlo no rompe nada: Ghost Tune solo deja de ver sensores hasta que acaba la partida.
 REACTIVE = ["StorSvc", "CDPSvc", "GhostTuneSensors"]
 REACTIVE_CPU, REACTIVE_HOT_S = 0.03, 20  # >3 % de un núcleo durante 20 s seguidos
+# Modo ligero (PCs modestos: ≤ 8 GB de RAM, ≤ 4 núcleos o Windows en disco duro). En un PC potente parar servicios
+# apenas se nota; en uno de 4 GB con disco duro, SysMain, el indexador o el actualizador de Google se comen la RAM y el
+# disco que el juego necesita. Ahí Game Mode va más fuerte, siempre solo durante la partida y restaurando al salir:
+# también el nivel agresivo de servicios y los servicios de terceros en inicio automático (actualizadores, ayudantes
+# de apps), vacía de la RAM las apps de fondo y pone el modo de energía en "Máximo rendimiento".
+# Nunca se paran los servicios de terceros que controlan algo que se usa al jugar: drivers, audio, periféricos,
+# ventiladores y modos de energía del fabricante del portátil, VPN, antitrampas y las tiendas de juegos (Steam y Epic
+# los necesitan VAC y Easy Anti-Cheat).
+LIGHT_KEEP = ["nvidia", "amd", "radeon", "intel", "realtek", "audio", "sound", "nahimic", "dolby", "waves", "sonic",
+              "logitech", "lghub", "logioptions", "razer", "corsair", "steelseries", "hyperx", "roccat", "wooting",
+              "asus", "armoury", "msi", "lenovo", "vantage", "legion", "dell", "alienware", "hpsvc", "omen", "acer",
+              "predator", "nitro", "gigabyte", "aorus", "synaptics", "elan", "touchpad", "fan", "thermal", "battery",
+              "power", "killer", "vpn", "wireguard", "openvpn", "tailscale", "zerotier", "hamachi", "nord", "proton",
+              "steam", "epic", "battle.net", "blizzard", "ubisoft", "uplay", "eabackground", "origin", "rockstar",
+              "riot", "vgc", "vgk", "anticheat", "battleye", "faceit", "parsec", "anydesk", "teamviewer", "rustdesk",
+              "sunshine", "bluetooth", "defender", "security", "antivirus", "kaspersky", "eset", "avast", "avg",
+              "bitdefender", "norton", "mcafee", "malwarebytes", "printer", "clicktorun", "office", "zdge"]
+# carpetas genéricas que no dicen de quién es el servicio (y en las que "rog", "ea"... aparecerían por casualidad)
+_GENERIC = ("program files (x86)", "program files", "common files", "programdata", "windowsapps", "appdata")
+TRIM_MIN_MB = 30  # apps de fondo con menos RAM no compensan el trabajo de vaciarlas
 
 
 def _try(fn, *args) -> bool:
@@ -87,6 +107,68 @@ def eligible(p: psutil.Process, never: list[str], skip_pids: set[int], lib: game
 
 # la ventana de ZDGE y su motor: pausarlos dejaría la app congelada en plena partida
 NEVER_SUSPEND = {"zdge.exe", "pythonw.exe", "msedgewebview2.exe"}
+
+
+def light_reasons(cfg: dict, hw: dict | None = None) -> list[str]:
+    """Por qué va el modo ligero ('ram', 'cores', 'hdd', 'forced'); vacío = PC normal. config: light_mode auto/on/off."""
+    mode = cfg.get("light_mode", "auto")
+    if mode == "off":
+        return []
+    reasons = native.low_end_reasons(hw if hw is not None else native.hardware())
+    return reasons or (["forced"] if mode == "on" else [])
+
+
+def light_services(cfg: dict) -> list[str]:
+    """Servicios de terceros en inicio automático que el modo ligero pausa (sin los que controlan algo del juego)."""
+    try:
+        svcs = audit.read_services()
+    except OSError:
+        return []
+    out, open_apps = [], None
+    for n in audit.service_candidates(svcs, list(cfg.get("service_keep", []))):
+        hay = f"{n} {svcs[n]['path']}".lower()
+        for g in _GENERIC:
+            hay = hay.replace(g, " ")
+        if any(k in hay for k in LIGHT_KEEP) or not audit.stoppable(n):
+            continue
+        folder = _service_dir(svcs[n]["path"])
+        if open_apps is None:
+            open_apps = _open_app_paths()
+        if folder and any(a.startswith(folder) for a in open_apps):
+            continue  # el ayudante de una app que tienes abierta (Codex, un cliente de nube...): pararlo la rompería
+        out.append(n)
+    return out
+
+
+def _service_dir(image_path: str) -> str:
+    """Carpeta del ejecutable de un servicio ("C:\\X\\app\\resources\\svc.exe" /args -> c:\\x\\app\\)."""
+    raw = image_path.strip()
+    exe = raw[1:raw.find('"', 1)] if raw.startswith('"') else raw.split(" /")[0].split(" -")[0]
+    folder = os.path.dirname(exe).lower()
+    if os.path.basename(folder) in ("resources", "bin", "service", "services", "x64", "x86"):
+        folder = os.path.dirname(folder)
+    return folder + "\\" if folder else ""
+
+
+def _open_app_paths() -> list[str]:
+    """Ejecutables abiertos que no son servicios ni actualizadores/gestores de cierres (esos no son "una app abierta")."""
+    svc_pids = set(audit.service_pids())
+    out = []
+    for p in psutil.process_iter(["exe"]):
+        exe = (p.info["exe"] or "").lower()
+        if exe and p.pid not in svc_pids and not any(w in os.path.basename(exe) for w in ("update", "crash", "report")):
+            out.append(exe)
+    return out
+
+
+def restore_power(data_dir: Path) -> None:
+    """Devuelve el modo de energía que había antes de la partida (también tras un cierre forzado)."""
+    path = data_dir / "power_mode.json"
+    if not path.exists():
+        return
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        native.set_power_mode(json.loads(path.read_text(encoding="utf-8"))["prev"])
+    path.unlink(missing_ok=True)
 
 
 def never_list(cfg: dict) -> list[str]:
@@ -156,13 +238,19 @@ class Session:
         self.bg_cpus, self.lib = bg_cpus, games.Library(cfg, data_dir / "learned_games.json")
         # Con antitrampas no se toca el juego; solo los de esta lista, que no tienen
         self.touch = self.game_name.lower() in {t.lower() for t in cfg.get("touch_game", [])}
-        self.purge, self.game_nice = cfg.get("purge_standby", False), None
+        self.hw = native.hardware()
+        self.light = light_reasons(cfg, self.hw)
+        # con disco duro, vaciar la caché Standby obliga a releer del disco lo que el juego ya tenía en RAM
+        self.purge, self.game_nice = cfg.get("purge_standby", False) and not self.hw.get("hdd"), None
         self.all_cpus = list(range(psutil.cpu_count()))
         self.never = never_list(cfg)
         self.suspend = {s.lower() for s in cfg["suspend"]}
         self.hibernate = list(cfg.get("hibernate_services", HIBERNATE_SAFE))
-        if cfg.get("aggressive_services"):
+        if cfg.get("aggressive_services") or self.light:
             self.hibernate += [s for s in cfg.get("hibernate_aggressive", HIBERNATE_AGGRESSIVE) if s not in self.hibernate]
+        if self.light:
+            self.hibernate += [s for s in light_services(cfg) if s not in self.hibernate]
+        self.trimmed_mb, self.trimmed_n = 0, 0
         self.reactive = [s for s in cfg.get("reactive_services", REACTIVE) if s not in self.hibernate]
         self.react: dict[str, tuple[float, float, float]] = {}  # servicio -> (t, cpu, desde cuándo está caliente)
         self.reacted: list[str] = []
@@ -273,7 +361,36 @@ class Session:
             _try(p.ionice, psutil.IOPRIO_LOW)
         if name.lower() in self.suspend and name.lower() not in NEVER_SUSPEND:
             rec["suspended"] = _try(p.suspend)  # NtSuspendProcess: 0 % CPU, 0 despertares, la RAM queda intacta
+        if self.light:
+            self._trim(p)
         self._act("frozen" if rec["suspended"] else "app", name)
+
+    def _trim(self, p: psutil.Process) -> None:
+        """Modo ligero: la RAM de las apps apartadas pasa al juego (se les devuelve sola si la vuelven a usar)."""
+        try:
+            before = p.memory_info().rss
+            if before < TRIM_MIN_MB * 2**20 or not native.trim_working_set(p.pid):
+                return
+            self.trimmed_mb += max(0, before - p.memory_info().rss) // 2**20
+            self.trimmed_n += 1
+        except (psutil.Error, OSError):
+            pass
+
+    def _power(self) -> None:
+        """Modo ligero o portátil enchufado: "Máximo rendimiento" mientras dura la partida. En batería no: un portátil
+        modesto en batería se calienta y se agota sin ganar nada (el cargador es lo que da la potencia)."""
+        if not (self.light or self.hw.get("battery")) or not native.on_ac_power():
+            return
+        prev = native.power_mode()
+        if prev is None or prev == native.BEST_PERFORMANCE:
+            return
+        path = self.data_dir / "power_mode.json"
+        with contextlib.suppress(OSError):
+            path.write_text(json.dumps({"prev": prev}), encoding="utf-8")  # antes de tocar: se revierte aunque caiga
+            if native.set_power_mode(native.BEST_PERFORMANCE):
+                self._act("power")
+            else:
+                path.unlink(missing_ok=True)
 
     def set_suspend(self, names) -> tuple[int, int]:
         """La lista de "Pausar mientras juegas" cambió en plena partida: reanuda lo quitado y pausa lo añadido."""
@@ -432,7 +549,10 @@ class Session:
 
     def start(self) -> None:
         self._act("start", self.game_name)
+        if self.light:
+            self._act("light", reasons=self.light, ram_gb=self.hw.get("ram_gb"), cores=self.hw.get("cores"))
         self._remember_path()
+        self._power()
         if self.purge:
             free0 = psutil.virtual_memory().available
             if native.purge_standby_list():
@@ -455,6 +575,8 @@ class Session:
         self.cpu0 = _cpu_snapshot()
         self._kernel_start()
         self.refresh()  # para los servicios ya, o cuando el antitrampas lleve ANTICHEAT_GRACE_S arrancado
+        if self.trimmed_n:
+            self._act("trim", n=self.trimmed_n, mb=self.trimmed_mb)
         self._status()
         if native.is_admin() and not self.hibernated:
             self._act("svc_wait", seconds=max(0, round(self.ready_at - time.time())), n=len(self.hibernate))
@@ -478,6 +600,7 @@ class Session:
         (self.data_dir / "status.json").unlink(missing_ok=True)
         n = restore_state(self.touched)
         woke = audit.wake(self.svc_path)
+        restore_power(self.data_dir)
         self._act("restore", processes=n, services=len(woke))
         if self.game_nice is not None and self.game.is_running():  # Ctrl+C con el juego todavía abierto
             _try(self.game.nice, self.game_nice)
@@ -709,6 +832,7 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
     with contextlib.suppress(OSError):
         cfg_mtime = cfg_path.stat().st_mtime if cfg_path else 0.0
     restore_file(data_dir / "session_state.json")  # si la sesión anterior se cerró a la fuerza
+    restore_power(data_dir)
     if woke := audit.wake(data_dir / "hibernated_services.json"):
         print(f"[restore] Servicios reanudados de una sesión interrumpida: {', '.join(woke)}")
     if native.is_admin():  # para aislar el mantenimiento de Windows (procesos de SYSTEM) y ver los hilos del kernel

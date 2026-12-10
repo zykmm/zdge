@@ -17,6 +17,14 @@ export global Theme {
     out property <color> amber: #fcd34d;
 }
 
+/// Movimiento continuo. on: adornos que giran o laten (rotor, puntos). awake: también los spinners de carga.
+/// En un PC modesto los adornos se quedan quietos; con un juego a pantalla completa delante, todo.
+/// Lo que no se mueve no pide fotogramas: la ventana no gasta CPU que el juego necesita.
+export global Motion {
+    in property <bool> on: true;
+    in property <bool> awake: true;
+}
+
 export global L {
     in-out property <bool> en: false;
     public pure function t(en-text: string, es-text: string) -> string {
@@ -114,7 +122,7 @@ export component Tag inherits Rectangle {
             y: (parent.height - 6px) / 2;
             width: 6px; height: 6px; border-radius: 3px;
             background: root.kind == "volt" ? #000 : root.fg;
-            opacity: root.pulse ? 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
+            opacity: root.pulse && Motion.on ? 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
         }
         Text {
             text: root.text;
@@ -205,7 +213,7 @@ export component Mark inherits Rectangle {
 export component Rotor inherits Rectangle {
     in property <string> mode: "ready";
     property <duration> spin: root.mode == "active" ? 1.8s : root.mode == "warn" ? 20s : 9s;
-    property <float> turns: root.mode == "off" ? 0 : animation-tick() / root.spin;
+    property <float> turns: root.mode == "off" || !Motion.on ? 0 : animation-tick() / root.spin;
     property <string> tone: root.mode == "warn" ? "heat" : "volt";
     width: 160px; height: 160px;
     Image {
@@ -407,7 +415,7 @@ export component Spinner inherits Rectangle {
         width: parent.width; height: parent.height;
         source: @image-url("icons/loader.svg");
         colorize: root.tint;
-        transform-rotation: (animation-tick() / 1s) * 360deg;
+        transform-rotation: Motion.awake ? (animation-tick() / 1s) * 360deg : 0deg;
     }
 }
 
@@ -520,7 +528,7 @@ export component Gauge inherits Rectangle {
     Rectangle {
         x: 0; height: parent.height; clip: true;
         width: parent.width * clamp(root.pulse && root.value <= 0 ? 1 : root.value, 0, 1);
-        opacity: root.pulse ? 0.45 + 0.55 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
+        opacity: root.pulse && Motion.awake ? 0.45 + 0.55 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
         animate width { duration: 600ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
         Rectangle {
             x: 0; width: root.width;

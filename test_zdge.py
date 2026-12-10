@@ -147,6 +147,81 @@ class Hibernate(unittest.TestCase):
         self.assertTrue(any(psutil.Process(pid).name().lower() == "svchost.exe" for pid in list(m)[:20]))
 
 
+class LightMode(unittest.TestCase):
+    """PCs modestos: Game Mode va más a fondo, siempre solo durante la partida."""
+
+    def test_low_end_detection(self):
+        strong = {"ram_gb": 15.8, "cores": 10, "hdd": False}
+        self.assertEqual(native.low_end_reasons(strong), [])
+        self.assertEqual(native.low_end_reasons({"ram_gb": 7.9, "cores": 2, "hdd": True}), ["ram", "cores", "hdd"])
+        self.assertEqual(native.low_end_reasons({"ram_gb": 16, "cores": 4, "hdd": None}), ["cores"])
+        self.assertEqual(gamemode.light_reasons({"light_mode": "off"}, {"ram_gb": 4, "cores": 2}), [])
+        self.assertEqual(gamemode.light_reasons({"light_mode": "on"}, strong), ["forced"])
+        self.assertEqual(gamemode.light_reasons({}, strong), [])  # auto en un PC potente: nada cambia
+        self.assertEqual(gamemode.light_reasons({}, {"ram_gb": 4, "cores": 8}), ["ram"])
+
+    def test_real_hardware_reads(self):
+        hw = native.hardware()
+        self.assertGreater(hw["ram_gb"], 0)
+        self.assertGreater(hw["cores"], 0)
+        self.assertIn(hw["hdd"], (True, False, None))
+
+    def test_service_dir(self):
+        self.assertEqual(gamemode._service_dir('"C:\\Program Files\\X\\app\\resources\\svc.exe" --run'),
+                         "c:\\program files\\x\\app\\")
+        self.assertEqual(gamemode._service_dir("C:\\Tools\\up.exe /svc"), "c:\\tools\\")
+
+    def test_light_services_keep_what_games_and_open_apps_need(self):
+        def svc(path):
+            return {"start": 2, "type": 0x10, "delayed": 0, "path": path}
+        svcs = {"GoogleUpdater": svc('"C:\\Program Files (x86)\\Google\\GoogleUpdater\\updater.exe" --system'),
+                "AdobeARMservice": svc('"C:\\Program Files (x86)\\Common Files\\Adobe\\ARM\\armsvc.exe"'),
+                "Steam Client Service": svc('"C:\\Program Files (x86)\\Common Files\\Steam\\steamservice.exe" /RunAsService'),
+                "LGHUBUpdaterService": svc('"C:\\Program Files\\LGHUB\\lghub_updater.exe" --run-as-service'),
+                "LenovoVantageService": svc('"C:\\Program Files (x86)\\Lenovo\\VantageService\\svc.exe"'),
+                "CloudSync": svc('"C:\\Program Files\\CloudSync\\bin\\helper.exe"'),
+                "ClickToRunSvc": svc('"C:\\Program Files\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeClickToRun.exe" /service'),
+                "EasyAntiCheat_EOS": svc('"C:\\Program Files (x86)\\EasyAntiCheat_EOS\\EasyAntiCheat_EOS.exe"')}
+        with mock.patch.object(audit, "read_services", lambda: svcs), \
+                mock.patch.object(gamemode, "_open_app_paths", lambda: ["c:\\program files\\cloudsync\\cloudsync.exe"]):
+            out = gamemode.light_services({"service_keep": []})
+        self.assertEqual(sorted(out), ["AdobeARMservice", "GoogleUpdater"])
+
+    def test_power_mode_is_restored_even_after_a_crash(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(native, "power_mode", lambda: "balanced-guid"), \
+                mock.patch.object(native, "on_ac_power", lambda: True), \
+                mock.patch.object(native, "set_power_mode", lambda g: calls.append(g) or True):
+            s = gamemode.Session.__new__(gamemode.Session)
+            s.light, s.hw, s.data_dir = ["ram"], {"battery": False}, Path(d)
+            s.activity_path = Path(d) / "activity.jsonl"
+            s._power()
+            self.assertEqual(calls, [native.BEST_PERFORMANCE])
+            self.assertTrue((Path(d) / "power_mode.json").exists())  # escrito antes de tocar nada
+            gamemode.restore_power(Path(d))  # lo que hace el motor al arrancar tras un cierre forzado
+            self.assertEqual(calls, [native.BEST_PERFORMANCE, "balanced-guid"])
+            self.assertFalse((Path(d) / "power_mode.json").exists())
+            calls.clear()
+            s.light = []  # PC potente de sobremesa: no se toca el modo de energía
+            s._power()
+            self.assertEqual(calls, [])
+
+    def test_trim_only_frees_big_background_apps(self):
+        child = subprocess.Popen([sys.executable, "-c", "b = bytearray(80 * 2**20); import time; time.sleep(30)"],
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            time.sleep(1.5)
+            s = gamemode.Session.__new__(gamemode.Session)
+            s.trimmed_mb = s.trimmed_n = 0
+            s._trim(psutil.Process(child.pid))
+            self.assertEqual(s.trimmed_n, 1)
+            self.assertGreater(s.trimmed_mb, 40)
+        finally:
+            child.kill()
+            child.wait()
+
+
 class Calibrate(unittest.TestCase):
     CORE = {c: c // 2 for c in range(12)} | {c: 6 + (c - 12) for c in range(12, 16)}  # 12600K: SMT en P-cores
 

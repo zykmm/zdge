@@ -1,13 +1,13 @@
 // ZDGE: ventana nativa (Slint), sin WebView. Barra lateral, cabecera y las ocho pantallas de la interfaz web.
 // Monocromo + un acento lima, cortes en ángulo, bordes de luz y el rotor del instalador. GPL-3.0-only.
-import { Theme, L, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small } from "theme.slint";
+import { Theme, L, Motion, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small } from "theme.slint";
 import { HomePage, HomeData } from "home.slint";
 import { StatsPage, StatsData } from "stats.slint";
 import { GameModePage, GmData } from "gamemode.slint";
 import { MonitorPage, HistoryPage, HelpPage, MonitorData, HistoryData } from "extras.slint";
 import { CleanupPage, AppsPage, CleanData, AppsData } from "tools.slint";
 
-export { Theme, L, Api, HomeData, StatsData, GmData, MonitorData, HistoryData, CleanData, AppsData }
+export { Theme, L, Motion, Api, HomeData, StatsData, GmData, MonitorData, HistoryData, CleanData, AppsData }
 
 export component AppWindow inherits Window {
     title: "ZDGE";

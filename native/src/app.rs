@@ -21,6 +21,8 @@ pub struct State {
     pub en: bool,
     pub route: String,
     pub visible: bool, // escondida en la bandeja o minimizada: no se pide nada al motor
+    pub covered: bool,  // un juego a pantalla completa delante: ni fotogramas ni peticiones
+    pub low_end: bool,  // PC modesto: los adornos (rotor, puntos que laten) se quedan quietos
     pub connected: bool,
     pub lost: bool,
     pub error: String,
