@@ -373,8 +373,8 @@ class Session:
         self.touched[p.pid] = rec  # registrar antes de modificar: lo que se toque, se revierte
         if self.bg_cpus != self.all_cpus:
             self._place(p, rec)
-        if rec["nice"] == NORMAL:
-            _try(p.nice, BELOW)
+        if rec["nice"] in (NORMAL, ABOVE, psutil.HIGH_PRIORITY_CLASS):
+            _try(p.nice, BELOW)  # también las que se suben solas: nada de fondo por encima del juego
         rec["eco"] = native.set_eco_qos(p.pid, True)  # frecuencia eficiente: deja presupuesto térmico/energía al juego
         if rec["mem"] is not None:
             native.set_memory_priority(p.pid, native.MEMORY_PRIORITY_VERY_LOW)
@@ -439,6 +439,22 @@ class Session:
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             return dpc.analyze(self.dpc_cap.etl, secs)
         return None
+
+    def _prio_at_launch(self) -> None:
+        """Juegos que no se tocan (antitrampas): la prioridad alta la pone Windows al abrirlo la próxima vez
+        (PerfOptions), sin abrir su proceso. Se apunta para quitarla al desinstalar."""
+        if not native.is_admin():
+            return
+        exe = self.game_name.lower()
+        log = self.data_dir / "ifeo.json"
+        mine = set(json.loads(log.read_text(encoding="utf-8"))) if log.exists() else set()
+        if native.ifeo_get(exe) is not None:
+            if exe in mine and self.game.nice() == ABOVE:
+                self._act("prio_launch", self.game_name)
+            return  # ya estaba (nuestra o puesta por quien juega): no se cambia
+        if native.ifeo_priority(exe, native.IFEO_ABOVE_NORMAL):
+            log.write_text(json.dumps(sorted(mine | {exe})), encoding="utf-8")
+            self._act("prio_next", self.game_name)
 
     def _timer(self) -> None:
         """La resolución del reloj que eligió `zdge bench --timer --apply`, solo mientras dura la partida."""
@@ -660,6 +676,7 @@ class Session:
             self._act("prio" if prio else "prio_denied", self.game_name)
         else:
             self._act("anticheat", self.game_name)
+            self._prio_at_launch()
         with contextlib.suppress(OSError):
             self.perf = native.PerfCounters(PERF_LIMIT)
         self._start_presentmon()

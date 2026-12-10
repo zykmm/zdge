@@ -96,6 +96,40 @@ def sleep_1ms() -> None:
     _k32.Sleep(1)
 
 
+IFEO = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+IFEO_ABOVE_NORMAL = 6  # PerfOptions\CpuPriorityClass: 1 baja, 2 normal, 3 alta, 5 bajo lo normal, 6 sobre lo normal
+
+
+def ifeo_priority(exe: str, cls: int | None, hive=None) -> bool:
+    """Prioridad con la que Windows arranca este .exe (PerfOptions). La pone el propio Windows al crear el proceso:
+    nadie abre el juego, así que vale también con antitrampas. cls=None la quita. Requiere Administrador."""
+    import winreg
+    hive = hive or winreg.HKEY_LOCAL_MACHINE
+    key = rf"{IFEO}\{exe}\PerfOptions"
+    try:
+        if cls is None:
+            with winreg.OpenKey(hive, key, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, "CpuPriorityClass")
+            with contextlib.suppress(OSError):
+                winreg.DeleteKey(hive, key)  # solo si quedó vacía
+            return True
+        with winreg.CreateKeyEx(hive, key, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "CpuPriorityClass", 0, winreg.REG_DWORD, cls)
+        return True
+    except OSError:
+        return False
+
+
+def ifeo_get(exe: str, hive=None) -> int | None:
+    import winreg
+    hive = hive or winreg.HKEY_LOCAL_MACHINE
+    try:
+        with winreg.OpenKey(hive, rf"{IFEO}\{exe}\PerfOptions") as k:
+            return winreg.QueryValueEx(k, "CpuPriorityClass")[0]
+    except OSError:
+        return None
+
+
 TIMER_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel"
 
 

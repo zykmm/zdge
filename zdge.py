@@ -647,6 +647,10 @@ def cmd_uninstall(a) -> None:
     autostart.unregister()
     time.sleep(1)
     cmd_restore(a)
+    if (ifeo := DATA / "ifeo.json").exists() and native.is_admin():  # prioridad al abrir los juegos con antitrampas
+        for exe in json.loads(ifeo.read_text(encoding="utf-8")):
+            native.ifeo_priority(exe, None)
+        ifeo.unlink()
     print("Desinstalado: ZDGE ya no arranca solo.")
 
 

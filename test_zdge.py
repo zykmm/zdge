@@ -395,6 +395,23 @@ class ForegroundOnly(unittest.TestCase):
                 self.assertIs(gamemode.find_game(lib, stable), roblox)
 
 
+class LaunchPriority(unittest.TestCase):
+    def test_ifeo_priority_set_read_and_removed(self):
+        import winreg
+        saved = native.IFEO
+        native.IFEO = r"Software\ZDGETestIfeo"
+        try:
+            hk = winreg.HKEY_CURRENT_USER
+            self.assertIsNone(native.ifeo_get("game.exe", hk))
+            self.assertTrue(native.ifeo_priority("game.exe", native.IFEO_ABOVE_NORMAL, hk))
+            self.assertEqual(native.ifeo_get("game.exe", hk), 6)
+            self.assertTrue(native.ifeo_priority("game.exe", None, hk))
+            self.assertIsNone(native.ifeo_get("game.exe", hk))
+        finally:
+            native.IFEO = saved
+            subprocess.run(["reg", "delete", r"HKCU\Software\ZDGETestIfeo", "/f"], capture_output=True)
+
+
 class Calibrate(unittest.TestCase):
     CORE = {c: c // 2 for c in range(12)} | {c: 6 + (c - 12) for c in range(12, 16)}  # 12600K: SMT en P-cores
 

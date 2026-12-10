@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-09
+
+### Changed
+
+- Games with anti-cheat (Roblox, Valorant, Fortnite...) now get above-normal priority too: Windows sets it when the
+  game starts (Image File Execution Options), so ZDGE still never opens the game's process. Takes effect from the
+  next launch; removed on uninstall.
+- Background apps that raise their own priority above normal also drop to below normal during the session.
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed
