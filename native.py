@@ -371,6 +371,40 @@ def set_power_mode(guid: str) -> bool:
     return _pp.PowerSetActiveOverlayScheme(ctypes.byref(g)) == 0
 
 
+_u32_spi = ctypes.WinDLL("user32", use_last_error=True)
+_u32_spi.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+# (SPI_GET, SPI_SET, nº de DWORD de la estructura, bit "atajo activo", bit "función encendida")
+_ACCESS_KEYS = {"sticky": (0x3A, 0x3B, 2, 0x4, 0x1),   # STICKYKEYS: Mayús 5 veces
+                "filter": (0x32, 0x33, 6, 0x4, 0x1),   # FILTERKEYS: Mayús derecha 8 s
+                "toggle": (0x34, 0x35, 2, 0x4, 0x1)}   # TOGGLEKEYS: Bloq Num 5 s
+
+
+def access_hotkeys_off() -> list[str]:
+    """Apaga los atajos de Teclas especiales (pulsar Mayús 5 veces abre un aviso que saca al escritorio en plena
+    partida; Razer Cortex hace lo mismo). Solo el atajo y solo si la función no está en uso: quien usa Teclas
+    especiales las conserva. Sin guardar en el perfil (fWinIni=0): al reiniciar Windows vuelve solo a lo de antes,
+    aunque ZDGE se cierre a la fuerza. Devuelve lo que cambió, para restore_access_hotkeys()."""
+    changed = []
+    for key, (get, put, n, hot, on) in _ACCESS_KEYS.items():
+        buf = (wintypes.DWORD * n)(n * 4)
+        if not _u32_spi.SystemParametersInfoW(get, n * 4, buf, 0):
+            continue
+        if buf[1] & hot and not buf[1] & on:
+            buf[1] &= ~hot
+            if _u32_spi.SystemParametersInfoW(put, n * 4, buf, 0):
+                changed.append(key)
+    return changed
+
+
+def restore_access_hotkeys(changed: list[str]) -> None:
+    for key in changed:
+        get, put, n, hot, _ = _ACCESS_KEYS[key]
+        buf = (wintypes.DWORD * n)(n * 4)
+        if _u32_spi.SystemParametersInfoW(get, n * 4, buf, 0):
+            buf[1] |= hot
+            _u32_spi.SystemParametersInfoW(put, n * 4, buf, 0)
+
+
 def cpu_efficiency_classes() -> dict[int, int]:
     """{cpu_lógica: EfficiencyClass} del grupo 0. En Alder Lake: P-core=1, E-core=0."""
     return {lp: eff for lp, (eff, _) in cpu_topology().items()}

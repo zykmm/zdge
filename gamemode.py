@@ -64,9 +64,23 @@ LIGHT_KEEP = ["nvidia", "amd", "radeon", "intel", "realtek", "audio", "sound", "
               "steam", "epic", "battle.net", "blizzard", "ubisoft", "uplay", "eabackground", "origin", "rockstar",
               "riot", "vgc", "vgk", "anticheat", "battleye", "faceit", "parsec", "anydesk", "teamviewer", "rustdesk",
               "sunshine", "bluetooth", "defender", "security", "antivirus", "kaspersky", "eset", "avast", "avg",
-              "bitdefender", "norton", "mcafee", "malwarebytes", "printer", "clicktorun", "office", "zdge"]
+              "bitdefender", "norton", "mcafee", "malwarebytes", "printer", "clicktorun", "office", "discord",
+              "obs", "streamlabs", "spotify", "teams", "zoom", "slack", "whatsapp", "telegram", "zdge"]
 # carpetas genéricas que no dicen de quién es el servicio (y en las que "rog", "ea"... aparecerían por casualidad)
 _GENERIC = ("program files (x86)", "program files", "common files", "programdata", "windowsapps", "appdata")
+# Más servicios de Windows que el modo ligero pausa: diagnóstico, telemetría, sincronización de correo y calendario,
+# ubicación, el seguimiento de accesos directos, la salud de Update y la IA de Windows 11 (WSAIFabricSvc). Ninguno
+# está en el camino de un juego, de la red, del audio ni de los mandos (reports/Servicios de Windows al jugar.md);
+# los que no están en marcha no se tocan. Advanced SystemCare y Razer Cortex paran listas parecidas.
+LIGHT_WINDOWS = ["DPS", "WdiServiceHost", "WdiSystemHost", "diagsvc", "TrkWks", "dmwappushservice", "lfsvc",
+                 "WMPNetworkSvc", "uhssvc", "OneSyncSvc", "MessagingService", "WSAIFabricSvc", "SEMgrSvc", "wisvc",
+                 "RetailDemo", "RemoteRegistry", "Fax", "MicrosoftEdgeElevationService"]
+# Procesos que el modo ligero pausa solos (además de los que elijas): actualizadores, gestores de cierres y los
+# widgets y Enlace Móvil de Windows. Esperan sin hacer nada útil durante la partida y despiertan a descargar o
+# indexar; pausados no gastan CPU, disco ni red, y al cerrar el juego siguen donde estaban. Nada se cierra: no se
+# pierde trabajo. Nunca los de las tiendas de juegos ni los que cuelgan del propio juego.
+LIGHT_SUSPEND = ("update", "updater", "crashhandler", "crashpad", "crashreport", "widgets.exe", "widgetservice.exe",
+                 "phoneexperiencehost.exe", "yourphone", "adobearm", "jusched", "reporter.exe")
 TRIM_MIN_MB = 30  # apps de fondo con menos RAM no compensan el trabajo de vaciarlas
 
 
@@ -249,7 +263,8 @@ class Session:
         if cfg.get("aggressive_services") or self.light:
             self.hibernate += [s for s in cfg.get("hibernate_aggressive", HIBERNATE_AGGRESSIVE) if s not in self.hibernate]
         if self.light:
-            self.hibernate += [s for s in light_services(cfg) if s not in self.hibernate]
+            self.hibernate += [s for s in LIGHT_WINDOWS + light_services(cfg) if s not in self.hibernate]
+        self.access_keys: list[str] = []
         self.trimmed_mb, self.trimmed_n = 0, 0
         self.reactive = [s for s in cfg.get("reactive_services", REACTIVE) if s not in self.hibernate]
         self.react: dict[str, tuple[float, float, float]] = {}  # servicio -> (t, cpu, desde cuándo está caliente)
@@ -359,11 +374,31 @@ class Session:
             native.set_memory_priority(p.pid, native.MEMORY_PRIORITY_VERY_LOW)
         if rec["io"] is not None:
             _try(p.ionice, psutil.IOPRIO_LOW)
-        if name.lower() in self.suspend and name.lower() not in NEVER_SUSPEND:
+        auto = self.light and self._noise(p, name)
+        if (name.lower() in self.suspend or auto) and name.lower() not in NEVER_SUSPEND:
             rec["suspended"] = _try(p.suspend)  # NtSuspendProcess: 0 % CPU, 0 despertares, la RAM queda intacta
+            rec["auto"] = auto and rec["suspended"]
         if self.light:
             self._trim(p)
         self._act("frozen" if rec["suspended"] else "app", name)
+
+    def _noise(self, p: psutil.Process, name: str) -> bool:
+        """¿Actualizador, gestor de cierres o widget que se puede pausar sin que nada lo eche de menos?"""
+        low = name.lower()
+        if not any(k in low for k in LIGHT_SUSPEND):
+            return False
+        try:
+            hay = p.exe().lower()
+            for g in _GENERIC:
+                hay = hay.replace(g, " ")
+            if any(k in hay for k in LIGHT_KEEP):
+                return False  # el actualizador de Steam, Epic, Riot, los drivers... se deja
+            for parent in p.parents():  # el gestor de cierres del juego (o de su launcher) nunca
+                if parent.pid == self.game.pid:
+                    return False
+        except psutil.Error:
+            return False
+        return True
 
     def _trim(self, p: psutil.Process) -> None:
         """Modo ligero: la RAM de las apps apartadas pasa al juego (se les devuelve sola si la vuelven a usar)."""
@@ -397,7 +432,7 @@ class Session:
         self.suspend = {s.lower() for s in names}
         resumed = paused = 0
         for pid, r in self.touched.items():
-            want = r["name"].lower() in self.suspend and r["name"].lower() not in NEVER_SUSPEND
+            want = (r["name"].lower() in self.suspend or r.get("auto")) and r["name"].lower() not in NEVER_SUSPEND
             if bool(r["suspended"]) == want:
                 continue
             with contextlib.suppress(psutil.Error):
@@ -553,6 +588,7 @@ class Session:
             self._act("light", reasons=self.light, ram_gb=self.hw.get("ram_gb"), cores=self.hw.get("cores"))
         self._remember_path()
         self._power()
+        self.access_keys = native.access_hotkeys_off()
         if self.purge:
             free0 = psutil.virtual_memory().available
             if native.purge_standby_list():
@@ -601,6 +637,7 @@ class Session:
         n = restore_state(self.touched)
         woke = audit.wake(self.svc_path)
         restore_power(self.data_dir)
+        native.restore_access_hotkeys(self.access_keys)
         self._act("restore", processes=n, services=len(woke))
         if self.game_nice is not None and self.game.is_running():  # Ctrl+C con el juego todavía abierto
             _try(self.game.nice, self.game_nice)

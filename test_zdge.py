@@ -207,6 +207,55 @@ class LightMode(unittest.TestCase):
             s._power()
             self.assertEqual(calls, [])
 
+    def test_light_windows_tier_never_touches_protected_services(self):
+        for n in gamemode.LIGHT_WINDOWS:
+            self.assertTrue(audit.stoppable(n), n)
+
+    def test_noise_pauses_updaters_but_not_stores_voice_or_the_game(self):
+        class P:
+            def __init__(self, exe, parents=()):
+                self._exe, self._parents = exe, parents
+
+            def exe(self):
+                return self._exe
+
+            def parents(self):
+                return [mock.Mock(pid=x) for x in self._parents]
+
+        s = gamemode.Session.__new__(gamemode.Session)
+        s.game = mock.Mock(pid=4242)
+        pf = "C:\\Program Files (x86)\\"
+        self.assertTrue(s._noise(P(pf + "Google\\Update\\GoogleUpdate.exe"), "GoogleUpdate.exe"))
+        self.assertTrue(s._noise(P(pf + "BraveSoftware\\Update\\BraveCrashHandler.exe"), "BraveCrashHandler.exe"))
+        self.assertFalse(s._noise(P(pf + "Steam\\steamupdater.exe"), "steamupdater.exe"))
+        self.assertFalse(s._noise(P("C:\\Users\\a\\AppData\\Local\\Discord\\Update.exe"), "Update.exe"))
+        self.assertFalse(s._noise(P("D:\\Games\\X\\CrashReportClient.exe", parents=(4242,)), "CrashReportClient.exe"))
+        self.assertFalse(s._noise(P(pf + "Brave\\brave.exe"), "brave.exe"))  # la app en sí, nunca
+
+    def test_list_change_keeps_light_mode_pauses(self):
+        s = gamemode.Session.__new__(gamemode.Session)
+        s.suspend, s.touched = set(), {1: {"name": "GoogleUpdate.exe", "suspended": True, "auto": True, "ctime": 0}}
+        with mock.patch.object(gamemode.psutil, "Process") as proc:
+            self.assertEqual(s.set_suspend([]), (0, 0))  # quitar apps de tu lista no despierta los actualizadores
+            proc.assert_not_called()
+
+    def test_access_hotkeys_only_when_the_feature_is_not_in_use(self):
+        state = {0x3A: 0x1FE, 0x32: 0x7E, 0x34: 0x3F}  # sticky: atajo on · filter: atajo on · toggle: en uso
+
+        def spi(action, size, buf, ini):
+            self.assertEqual(ini, 0)  # nunca se guarda en el perfil
+            if action in state:
+                buf[1] = state[action]
+            else:
+                state[action - 1] = buf[1]
+            return 1
+        with mock.patch.object(native._u32_spi, "SystemParametersInfoW", spi):
+            changed = native.access_hotkeys_off()
+            self.assertEqual(changed, ["sticky", "filter"])
+            self.assertEqual((state[0x3A] & 4, state[0x32] & 4, state[0x34] & 4), (0, 0, 4))
+            native.restore_access_hotkeys(changed)
+            self.assertEqual((state[0x3A], state[0x32], state[0x34]), (0x1FE, 0x7E, 0x3F))
+
     def test_trim_only_frees_big_background_apps(self):
         child = subprocess.Popen([sys.executable, "-c", "b = bytearray(80 * 2**20); import time; time.sleep(30)"],
                                  creationflags=subprocess.CREATE_NO_WINDOW)

@@ -712,12 +712,14 @@ def _scan_step(key: str) -> dict:
         en = f"{hw['ram_gb']:.1f} GB RAM, {hw['cores']} cores, Windows on {disk[1]}."
         if why:
             return {"title": title, "tone": "ok",
-                    "text": _b(es + " Es un PC modesto: al jugar, Game Mode pausa también los servicios de terceros y "
-                               "los más pesados de Windows, pasa al juego la RAM de las apps de fondo y pone el modo de "
-                               "energía al máximo. Todo vuelve a como estaba al cerrar el juego.",
-                               en + " This is a modest PC: while you play, Game Mode also pauses third-party services "
-                               "and Windows' heaviest ones, hands background apps' RAM to the game and sets the power "
-                               "mode to best performance. Everything goes back when you close the game.")}
+                    "text": _b(es + " Es un PC modesto: al jugar, Game Mode pausa también los servicios de terceros, "
+                               "los de diagnóstico y telemetría de Windows y los actualizadores; pasa al juego la RAM de "
+                               "las apps de fondo y pone el modo de energía al máximo. No cierra nada: todo vuelve a "
+                               "como estaba al cerrar el juego.",
+                               en + " This is a modest PC: while you play, Game Mode also pauses third-party services, "
+                               "Windows' diagnostics and telemetry services and updaters; it hands background apps' RAM "
+                               "to the game and sets the power mode to best performance. Nothing is closed: everything "
+                               "goes back when you close the game.")}
         return {"title": title, "tone": "info",
                 "text": _b(es + " Tiene potencia de sobra: Game Mode aparta lo justo para no molestar.",
                            en + " It has power to spare: Game Mode moves aside just enough to stay out of the way.")}
