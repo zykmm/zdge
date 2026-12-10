@@ -1,0 +1,461 @@
+// Inicio (home.jsx, gains.jsx, effort.jsx): estado de Game Mode, última partida, tu evolución, lo que ZDGE está haciendo,
+// revisión del PC y el PC en directo. GPL-3.0-only.
+import { Theme, L, Api, Tile, CutPanel, Tag, Icon, GhostButton, Rotor, Mark, Spark, Readout, HeroCopy, SectionTitle, Small,
+         AppIcon, SolidButton, Soft, Spinner, Gauge, Progress, Lead } from "theme.slint";
+
+export struct Delta { text: string, tone: color, arrow: string }
+export struct GainRow { game: string, icon: image, has-icon: bool, sessions: string, first: string, now: string, d-avg: Delta, pct: string, d-p1: Delta, d-stutter: Delta }
+export struct Step { icon: string, title: string, value: string, sub: string, bar: float, pulse: bool }
+export struct FeedItem { text: string, time: string, tone: string }
+export struct ScanStep { title: string, text: string, tone: string, clean: bool }
+
+export global HomeData {
+    in property <string> mode: "loading";
+    in property <string> rotor-mode: "off";
+    in property <string> badge-text;
+    in property <string> badge-kind: "dim";
+    in property <string> hero-title;
+    in property <string> hero-lead;
+    in property <[string]> chips;
+    in property <string> note;
+    in property <bool> busy;
+    in property <bool> show-outdated;
+    // última partida
+    in property <bool> has-last;
+    in property <string> last-game;
+    in property <string> last-when;
+    in property <image> last-icon;
+    in property <bool> has-icon;
+    in property <string> last-score;
+    in property <string> last-score-label;
+    in property <string> last-avg;
+    in property <string> last-p1;
+    in property <string> last-stutter;
+    in property <bool> stutter-warn;
+    in property <string> trend-line;
+    in property <string> trend-area;
+    in property <int> trend-n;
+    // tu evolución
+    in property <bool> gains-show;
+    in property <string> gains-hours;
+    in property <string> gains-sessions;
+    in property <string> gains-games;
+    in property <[GainRow]> gains;
+    // ZDGE trabajando / lo que hizo
+    in property <bool> act-show;
+    in property <bool> act-active;
+    in property <string> act-title;
+    in property <string> act-minutes;
+    in property <[Step]> act-steps;
+    in property <bool> act-legacy;
+    in property <[FeedItem]> act-items;
+    // revisar mi PC
+    in property <bool> scan-show;
+    in property <bool> scan-started;
+    in property <bool> scan-running;
+    in property <string> scan-title;
+    in property <string> scan-sub;
+    in property <string> scan-button;
+    in property <float> scan-pct;
+    in property <string> scan-current;
+    in property <[ScanStep]> scan-steps;
+    // tu PC ahora
+    in property <[Tile]> tiles;
+
+    callback run(string);
+    callback scan-start();
+}
+
+export component TileIcon inherits Icon {
+    in property <string> name;
+    source: root.name == "cpu" ? @image-url("icons/cpu.svg") : root.name == "gpu" ? @image-url("icons/gpu.svg")
+        : root.name == "memory" ? @image-url("icons/memory.svg") : root.name == "wifi" ? @image-url("icons/wifi.svg")
+        : root.name == "pause" ? @image-url("icons/pause.svg") : root.name == "timer" ? @image-url("icons/timer.svg")
+        : root.name == "snowflake" ? @image-url("icons/snowflake.svg") : @image-url("icons/activity.svg");
+}
+
+component DeltaText inherits HorizontalLayout {
+    in property <Delta> d;
+    spacing: 4px; alignment: end;
+    if root.d.arrow != "": VerticalLayout {
+        alignment: center;
+        Icon {
+            width: 14px; height: 14px; tint: root.d.tone;
+            source: root.d.arrow == "up" ? @image-url("icons/arrow-up.svg") : root.d.arrow == "down" ? @image-url("icons/arrow-down.svg") : @image-url("icons/equal.svg");
+        }
+    }
+    Text { text: root.d.text; color: root.d.tone; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+}
+
+component Gains inherits CutPanel {
+    VerticalLayout {
+        padding: 32px; spacing: 0;
+        HorizontalLayout {
+            spacing: 32px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 8px; alignment: end;
+                SectionTitle { text: L.t("Your progress", "Tu evolución"); font-family: "Archivo"; font-size: 22px; }
+                Small {
+                    text: L.t("Each game against its first measured session. Real frames from PresentMon; drivers, patches and settings count too.",
+                              "Cada juego frente a su primera partida medida. Fotogramas reales de PresentMon; drivers, parches y ajustes también cuentan.");
+                    max-width: 620px;
+                }
+            }
+            HorizontalLayout {
+                spacing: 40px; alignment: end;
+                for kv in [
+                    { k: L.t("Hours measured", "Horas medidas"), v: HomeData.gains-hours },
+                    { k: L.t("Sessions", "Partidas"), v: HomeData.gains-sessions },
+                    { k: L.t("Games", "Juegos"), v: HomeData.gains-games }]: VerticalLayout {
+                    alignment: end; spacing: 4px;
+                    Text { text: kv.k; color: Theme.ash; font-size: 12px; }
+                    Text { text: kv.v; color: Theme.paper; font-size: 24px; font-weight: 700; }
+                }
+            }
+        }
+        if HomeData.gains.length > 0: Rectangle {
+            border-radius: 12px; background: #00000033; clip: true;
+            VerticalLayout {
+                padding-top: 4px;
+                tbl := HorizontalLayout {
+                    padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                    Text { horizontal-stretch: 1.6; preferred-width: 0px; text: L.t("Game", "Juego"); color: Theme.ash; font-size: 12px; }
+                    Text { horizontal-stretch: 1; preferred-width: 0px; text: L.t("Average FPS", "FPS medio"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
+                    Text { horizontal-stretch: 1; preferred-width: 0px; text: L.t("Change", "Cambio"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
+                    Text { horizontal-stretch: 0.8; preferred-width: 0px; text: L.t("1% low", "1 % bajo"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
+                    Text { horizontal-stretch: 0.8; preferred-width: 0px; text: L.t("Stutters/min", "Tirones/min"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
+                }
+                for r[i] in HomeData.gains: Rectangle {
+                    if i > 0: Rectangle { y: 0; height: 1px; background: #ffffff0d; }
+                    HorizontalLayout {
+                        padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                        HorizontalLayout {
+                            horizontal-stretch: 1.6; preferred-width: 0px; min-width: 0px; spacing: 12px;
+                            VerticalLayout { alignment: center; AppIcon { width: 28px; height: 28px; source: r.icon; has: r.has-icon; } }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: r.game; color: Theme.paper; font-size: 14px; font-weight: 600; overflow: elide; }
+                                Text { text: r.sessions; color: Theme.ash; font-size: 12px; }
+                            }
+                        }
+                        HorizontalLayout {
+                            horizontal-stretch: 1; preferred-width: 0px; alignment: end; spacing: 0;
+                            Text { text: r.first + " → "; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+                            Text { text: r.now; color: Theme.paper; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            horizontal-stretch: 1; preferred-width: 0px; alignment: end; spacing: 8px;
+                            DeltaText { d: r.d-avg; }
+                            Text { text: r.pct; color: Theme.ash; font-size: 12px; vertical-alignment: center; }
+                        }
+                        DeltaText { horizontal-stretch: 0.8; preferred-width: 0px; d: r.d-p1; }
+                        DeltaText { horizontal-stretch: 0.8; preferred-width: 0px; d: r.d-stutter; }
+                    }
+                }
+            }
+        }
+        if HomeData.gains.length == 0: Lead {
+            text: L.t("Play the same game twice with Game Mode on and its before/after shows up here.",
+                      "Juega dos veces al mismo juego con Game Mode activo y aquí verás su antes y después.");
+        }
+        HorizontalLayout {
+            alignment: start; padding-top: 24px;
+            GhostButton { text: L.t("Session details", "Detalle de partidas"); has-icon: false; clicked => { Api.go("stats"); } }
+        }
+    }
+}
+
+component Activity inherits CutPanel {
+    live: HomeData.act-active;
+    VerticalLayout {
+        padding: 32px; spacing: 0;
+        HorizontalLayout {
+            spacing: 12px;
+            if HomeData.act-active: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px; height: 10px; border-radius: 5px; background: Theme.volt;
+                    opacity: 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg));
+                }
+            }
+            if !HomeData.act-active: VerticalLayout { alignment: center; Icon { source: @image-url("icons/shield-check.svg"); tint: Theme.volt; width: 20px; height: 20px; } }
+            SectionTitle { text: HomeData.act-title; font-family: "Archivo"; font-size: 22px; horizontal-stretch: 1; }
+            if HomeData.act-active: Text { text: HomeData.act-minutes; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            padding-top: 24px;
+            for s[i] in HomeData.act-steps: Rectangle {
+                horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
+                if i > 0: Rectangle { x: 0; width: 1px; background: #ffffff12; }
+                VerticalLayout {
+                    padding-left: i == 0 ? 0 : 24px; padding-right: i == 2 ? 0 : 24px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        VerticalLayout { alignment: center; TileIcon { name: s.icon; } }
+                        Text { text: s.title; color: Theme.ash; font-size: 14px; overflow: elide; }
+                    }
+                    Text { text: s.value; color: Theme.paper; font-size: 30px; font-weight: 700; }
+                    Text { text: s.sub; color: Theme.ash; font-size: 12px; overflow: elide; min-height: 20px; }
+                    Rectangle { height: 16px; }
+                    Gauge { value: s.bar; pulse: s.pulse; }
+                }
+            }
+        }
+        if HomeData.act-legacy: HorizontalLayout {
+            padding-top: 20px; spacing: 8px; alignment: start;
+            VerticalLayout { alignment: center; Icon { source: @image-url("icons/info.svg"); } }
+            Small { text: L.t("The step-by-step list of what ZDGE does will appear when you restart Game Mode after this session.",
+                              "La lista paso a paso de lo que hace ZDGE aparecerá cuando reinicies Game Mode tras esta partida."); }
+        }
+        if !HomeData.act-legacy && HomeData.act-items.length > 0: Flickable {
+            height: min(288px, HomeData.act-items.length * 40px) + 20px;
+            content-height: feed.preferred-height;
+            feed := VerticalLayout {
+                padding-top: 20px; spacing: 4px; width: parent.width - 4px;
+                for it[i] in HomeData.act-items: Rectangle {
+                    height: 36px; border-radius: 12px; background: i == 0 ? #ffffff0d : transparent;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px; spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                tint: it.tone == "warn" ? Theme.amber : Theme.paper;
+                                source: it.tone == "done" ? @image-url("icons/shield-check.svg") : it.tone == "warn" ? @image-url("icons/warn.svg") : @image-url("icons/circle-check.svg");
+                            }
+                        }
+                        Text { text: it.text; color: Theme.paper; font-size: 14px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        Text { text: it.time; color: Theme.graphite; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Scan inherits CutPanel {
+    VerticalLayout {
+        padding: 32px; spacing: 0;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1; alignment: center; spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px; alignment: start;
+                    VerticalLayout { alignment: center; Icon { source: @image-url("icons/scan-search.svg"); tint: Theme.paper; width: 20px; height: 20px; } }
+                    SectionTitle { text: HomeData.scan-title; font-size: 20px; }
+                }
+                Small { text: HomeData.scan-sub; }
+            }
+            VerticalLayout {
+                alignment: center;
+                SolidButton {
+                    text: HomeData.scan-button; busy: HomeData.scan-running; has-icon: true; icon: @image-url("icons/scan-search.svg");
+                    enabled: !HomeData.scan-running;
+                    clicked => { HomeData.scan-start(); }
+                }
+            }
+        }
+        if HomeData.scan-started: VerticalLayout {
+            padding-top: 20px; spacing: 20px;
+            Progress { value: HomeData.scan-pct; }
+            GridLayout {
+                spacing: 12px;
+                for st[i] in HomeData.scan-steps: Soft {
+                    col: mod(i, 2); row: floor(i / 2);
+                    HorizontalLayout {
+                        padding: 16px; spacing: 12px;
+                        VerticalLayout {
+                            alignment: start; padding-top: 2px;
+                            Icon {
+                                width: 20px; height: 20px;
+                                tint: st.tone == "warn" ? Theme.amber : st.tone == "ok" ? Theme.paper : Theme.ash;
+                                source: st.tone == "warn" ? @image-url("icons/circle-alert.svg") : st.tone == "ok" ? @image-url("icons/circle-check.svg") : @image-url("icons/info.svg");
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 4px; alignment: start;
+                            Text { text: st.title; color: Theme.paper; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+                            Small { text: st.text; }
+                            if st.clean: HorizontalLayout {
+                                alignment: start; padding-top: 4px;
+                                Text {
+                                    text: L.t("Open Cleanup", "Abrir Limpieza") + " →"; color: Theme.paper; font-size: 14px; font-weight: 600;
+                                    TouchArea { mouse-cursor: pointer; clicked => { Api.go("clean"); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if HomeData.scan-running: Rectangle {
+                    col: mod(HomeData.scan-steps.length, 2); row: floor(HomeData.scan-steps.length / 2);
+                    border-radius: 16px; border-width: 1px; border-color: #ffffff1a;
+                    HorizontalLayout {
+                        padding: 16px; spacing: 12px; alignment: start;
+                        VerticalLayout { alignment: center; Spinner { width: 20px; height: 20px; } }
+                        Small { text: HomeData.scan-current; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HomePage inherits VerticalLayout {
+    in property <length> page-width;
+    property <bool> wide: root.page-width >= 1180px;
+    // la web: font-size clamp(1.75rem, 10.5cqi, 2.75rem) sobre la columna del texto
+    property <length> hero-w: root.page-width * 1.4 / 2.4 - 80px - (root.wide ? 208px : 0px);
+    property <length> title-size: max(28px, min(44px, root.hero-w * 0.105));
+    spacing: 24px;
+
+    // ------------------------------------------ hero + última partida
+    CutPanel {
+        live: HomeData.mode == "active";
+        HorizontalLayout {
+            VerticalLayout {
+                horizontal-stretch: 1.4; preferred-width: 0px;
+                padding: 40px; alignment: start;
+                if !root.wide: VerticalLayout {
+                    spacing: 32px;
+                    HorizontalLayout {
+                        alignment: start;
+                        Rotor {
+                            mode: HomeData.rotor-mode;
+                            if HomeData.mode == "loading" || HomeData.mode == "starting": Spinner { width: 28px; height: 28px; }
+                            if HomeData.mode != "loading" && HomeData.mode != "starting": Mark { width: 40px; height: 40px; }
+                        }
+                    }
+                    HeroCopy {
+                        badge-text: HomeData.badge-text; badge-kind: HomeData.badge-kind; live: HomeData.mode == "active";
+                        title: HomeData.hero-title; title-size: root.title-size; lead: HomeData.hero-lead; chips: HomeData.chips;
+                        mode: HomeData.mode; busy: HomeData.busy; note: HomeData.note; show-outdated: HomeData.show-outdated;
+                        run(c) => { HomeData.run(c); }
+                        go(r) => { Api.go(r); }
+                    }
+                }
+                if root.wide: HorizontalLayout {
+                    spacing: 48px; alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Rotor {
+                            mode: HomeData.rotor-mode;
+                            if HomeData.mode == "loading" || HomeData.mode == "starting": Spinner { width: 28px; height: 28px; }
+                            if HomeData.mode != "loading" && HomeData.mode != "starting": Mark { width: 40px; height: 40px; }
+                        }
+                    }
+                    HeroCopy {
+                        horizontal-stretch: 1;
+                        badge-text: HomeData.badge-text; badge-kind: HomeData.badge-kind; live: HomeData.mode == "active";
+                        title: HomeData.hero-title; title-size: root.title-size; lead: HomeData.hero-lead; chips: HomeData.chips;
+                        mode: HomeData.mode; busy: HomeData.busy; note: HomeData.note; show-outdated: HomeData.show-outdated;
+                        run(c) => { HomeData.run(c); }
+                        go(r) => { Api.go(r); }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: #ffffff0f; }
+            Rectangle {
+                horizontal-stretch: 1; preferred-width: 0px;
+                background: #ffffff05;
+                VerticalLayout {
+                    padding: 40px; alignment: start;
+                    Text { text: L.t("Last session", "Última partida"); color: Theme.ash; font-size: 14px; font-weight: 600; }
+                    if !HomeData.has-last: Lead {
+                        text: L.t("Play with Game Mode on and your FPS, stutters and smoothness show up here.", "Juega con Game Mode activo y aquí verás tus FPS, tirones y fluidez.");
+                    }
+                    if HomeData.has-last: VerticalLayout {
+                        padding-top: 16px;
+                        HorizontalLayout {
+                            spacing: 12px; alignment: start;
+                            AppIcon { source: HomeData.last-icon; has: HomeData.has-icon; }
+                            VerticalLayout {
+                                alignment: center; spacing: 4px;
+                                Text { text: HomeData.last-game; color: Theme.paper; font-size: 20px; font-weight: 900; overflow: elide; }
+                                Text { text: HomeData.last-when; color: Theme.ash; font-size: 12px; }
+                            }
+                        }
+                        Rectangle { height: 24px; }
+                        Text { text: L.t("Smoothness", "Fluidez"); color: Theme.ash; font-size: 14px; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start; padding-top: 4px;
+                            Text { text: HomeData.last-score; color: Theme.volt; font-size: 36px; font-weight: 900; vertical-alignment: bottom; }
+                            VerticalLayout { padding-bottom: 7px; Text { text: "/ 100"; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
+                            VerticalLayout { padding-bottom: 7px; padding-left: 8px; Text { text: HomeData.last-score-label; color: Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: bottom; } }
+                        }
+                        VerticalLayout {
+                            padding-top: 20px;
+                            Readout { first: true; label: L.t("Average FPS", "FPS medio"); value: HomeData.last-avg; unit: "FPS"; }
+                            Readout { label: L.t("1% low", "1 % bajo"); value: HomeData.last-p1; unit: "FPS"; }
+                            Readout { label: L.t("Stutters", "Tirones"); value: HomeData.last-stutter; unit: "/min"; warn: HomeData.stutter-warn; }
+                        }
+                        if HomeData.trend-n > 1: VerticalLayout {
+                            padding-top: 20px; spacing: 8px;
+                            Text {
+                                text: L.t("Average FPS, last " + HomeData.trend-n + " sessions", "FPS medio, últimas " + HomeData.trend-n + " partidas");
+                                color: Theme.ash; font-size: 12px;
+                            }
+                            Spark { height: 48px; vh: 48; line: HomeData.trend-line; area: HomeData.trend-area; }
+                        }
+                        HorizontalLayout {
+                            alignment: start; padding-top: 24px;
+                            GhostButton {
+                                text: L.t("All sessions", "Todas las partidas"); icon: @image-url("icons/chart.svg");
+                                clicked => { Api.go("stats"); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if HomeData.gains-show: Gains { }
+    if HomeData.act-show: Activity { }
+    if HomeData.scan-show: Scan { }
+
+    // ------------------------------------------ tu PC ahora
+    HorizontalLayout {
+        padding-top: 24px;
+        Text {
+            text: L.t("Your PC right now", "Tu PC ahora"); color: Theme.paper;
+            font-family: "Archivo"; font-size: 22px; font-weight: 900; vertical-alignment: bottom;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        GhostButton {
+            text: L.t("More detail", "Más detalle"); icon: @image-url("icons/chevron-right.svg"); icon-after: true;
+            clicked => { Api.go("resources"); }
+        }
+    }
+    CutPanel {
+        HorizontalLayout {
+            for tile[i] in HomeData.tiles: Rectangle {
+                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                if i > 0: Rectangle { x: 0; width: 1px; background: #ffffff0f; }
+                VerticalLayout {
+                    padding: 20px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        VerticalLayout { alignment: center; TileIcon { name: tile.icon; } }
+                        Text { text: tile.label; color: Theme.ash; font-size: 14px; }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px; alignment: start; padding-top: 12px;
+                        Text { text: tile.value; color: Theme.paper; font-size: 30px; font-weight: 700; vertical-alignment: bottom; }
+                        if tile.value != "–": VerticalLayout { padding-bottom: 5px; Text { text: tile.unit; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
+                    }
+                    Text { text: tile.hint; color: Theme.ash; font-size: 12px; overflow: elide; }
+                    Rectangle { height: 16px; }
+                    Spark { height: 36px; vh: 36; line: tile.line; area: tile.area; tone: tile.amber ? #fbbf24 : #f5f5f2; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 8px; spacing: 8px; alignment: start;
+        Icon { source: @image-url("icons/gamepad.svg"); }
+        Text {
+            text: L.t("ZDGE never touches games with anti-cheat: it only sets everything else aside.", "ZDGE nunca toca juegos con anticheat: solo aparta lo demás.");
+            color: Theme.ash; font-size: 12px; vertical-alignment: center;
+        }
+    }
+}

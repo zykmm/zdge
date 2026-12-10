@@ -1304,8 +1304,9 @@ def _edge() -> str | None:
     return None
 
 
-def main(open_window: bool = True, port: int = 0, watchdog: bool = False) -> None:
-    if not (DIST / "index.html").exists():
+def main(open_window: bool = True, port: int = 0, watchdog: bool = False, api_only: bool = False) -> None:
+    """api_only: solo datos (/invoke, /events, /icon) para la ventana nativa de ZDGE; no hace falta ui/dist."""
+    if not api_only and not (DIST / "index.html").exists():
         sys.exit("Falta ui/dist: compila la interfaz con `npm run build` dentro de ui/.")
     # la interfaz no debe competir con un juego: núcleos de fondo, prioridad baja y EcoQoS
     me = psutil.Process()
@@ -1358,5 +1359,5 @@ def main(open_window: bool = True, port: int = 0, watchdog: bool = False) -> Non
 
 
 if __name__ == "__main__":
-    main(open_window="--no-window" not in sys.argv, watchdog="--watchdog" in sys.argv,
+    main(open_window="--no-window" not in sys.argv, watchdog="--watchdog" in sys.argv, api_only="--api-only" in sys.argv,
          port=int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0)

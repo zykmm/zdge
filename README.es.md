@@ -14,7 +14,7 @@
   <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.1.7 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.1.7-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
-  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-000?style=flat-square&labelColor=000" />
+  <img alt="Rust + Slint" src="https://img.shields.io/badge/Rust-Slint-000?style=flat-square&labelColor=000" />
   <img alt="Todo cambio es reversible" src="https://img.shields.io/badge/cambios-reversibles-000?style=flat-square&labelColor=000" />
 </p>
 
@@ -157,7 +157,7 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 | `audit.py` | Fotos de servicios, drivers, entradas Run y tareas programadas, y qué cambió desde la última |
 | `cleanup.py` | Solo archivos regenerables de más de 24 horas; nunca cachés de shaders, Prefetch, Program Files ni datos de ZDGE |
 | `apps.py` | Apps instaladas por peso, el desinstalador de cada app y los restos a la papelera o a una copia `.reg` |
-| `ui_server.py`, `ui/`, `app/` | API local en 127.0.0.1 con un token aleatorio, interfaz en React y ventana Tauri 2 |
+| `ui_server.py`, `native/`, `ui/` | API local en 127.0.0.1 con un token aleatorio; `ZDGE.exe`, una ventana nativa en Rust (Slint, sin WebView2); la interfaz en React para el navegador |
 
 </details>
 

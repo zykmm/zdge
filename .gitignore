@@ -4,9 +4,8 @@ data/
 tools/
 __pycache__/
 *.pyc
-# Compilados y dependencias: se regeneran (cargo tauri build / npm install + npx vite build)
-app/target/
-app/cargo.log
+# Compilados y dependencias: se regeneran (cargo build en native/ y setup/)
+native/target/
 ui/node_modules/
 ui/dist/
 ui/build.log

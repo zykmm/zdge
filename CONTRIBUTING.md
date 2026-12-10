@@ -55,11 +55,16 @@ python -m unittest test_zdge test_release
 
 `test_zdge` covers the engine (noise attribution, game mode, metrics, pacing);
 `test_release` covers the install and onboarding path. Run both before opening a pull
-request. CI runs the same tests, builds the UI and checks the Tauri app.
+request. CI runs the same tests, builds the browser UI and checks the native window.
 
 ### Build the interface
 
-The UI is React + Vite under `ui/`, wrapped by Tauri 2 in `app/`:
+`ZDGE.exe` is a native Rust window in `native/` (Slint, software renderer, no WebView2). Each screen of
+`ui/src/*.jsx` has its module in `native/src/pages/`, with the same data, maths and texts; the layout lives in
+`native/ui/*.slint`. Build it with `cargo build --release --manifest-path native/Cargo.toml` and copy
+`native/target/release/zdge-native.exe` to `ZDGE.exe`. `ZDGE_NATIVE_ROUTE=stats` opens a given screen.
+
+The browser interface is React + Vite under `ui/` (`python ui_server.py`):
 
 ```powershell
 cd ui
@@ -68,8 +73,7 @@ npm run build
 ```
 
 `npm test` runs the Playwright UI tests (CI installs Chromium first with
-`npx playwright install chromium`). The desktop binary is `cargo build --release
---manifest-path app/Cargo.toml`; copy the result to `ZDGE.exe` as the README describes.
+`npx playwright install chromium`).
 
 ### Code style
 
@@ -144,12 +148,17 @@ python -m unittest test_zdge test_release
 
 `test_zdge` cubre el motor (atribución de ruido, modo juego, métricas, pacing);
 `test_release` cubre la instalación y la puesta en marcha. Ejecuta las dos antes de abrir
-un pull request. CI ejecuta las mismas pruebas, compila la interfaz y comprueba la app de
-Tauri.
+un pull request. CI ejecuta las mismas pruebas, compila la interfaz del navegador y comprueba
+la ventana nativa.
 
 ### Compilar la interfaz
 
-La interfaz es React + Vite en `ui/`, envuelta por Tauri 2 en `app/`:
+`ZDGE.exe` es una ventana nativa en Rust en `native/` (Slint, renderizado por software, sin WebView2). Cada
+pantalla de `ui/src/*.jsx` tiene su módulo en `native/src/pages/`, con los mismos datos, cálculos y textos; el
+diseño está en `native/ui/*.slint`. Se compila con `cargo build --release --manifest-path native/Cargo.toml` y
+se copia `native/target/release/zdge-native.exe` como `ZDGE.exe`. `ZDGE_NATIVE_ROUTE=stats` abre una pantalla.
+
+La interfaz del navegador es React + Vite en `ui/` (`python ui_server.py`):
 
 ```powershell
 cd ui
@@ -158,8 +167,7 @@ npm run build
 ```
 
 `npm test` ejecuta las pruebas de Playwright (CI instala Chromium primero con
-`npx playwright install chromium`). El binario de escritorio es `cargo build --release
---manifest-path app/Cargo.toml`; copia el resultado a `ZDGE.exe` como explica el README.
+`npx playwright install chromium`).
 
 ### Estilo de código
 

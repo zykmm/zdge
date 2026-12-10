@@ -1,0 +1,260 @@
+// Monitor, Historial y Ayuda (extras.jsx, help.jsx). GPL-3.0-only.
+import { Theme, L, Api, Tile, Icon, CutPanel, Soft, SectionTitle, Small, Lead, PageTitle, Spark, Loading, SolidButton,
+         Warn } from "theme.slint";
+import { TileIcon } from "home.slint";
+
+export struct HistRow { text: string, time: string, tone: string }
+
+export global MonitorData {
+    in property <[Tile]> tiles;
+}
+
+export global HistoryData {
+    in property <string> state: "loading"; // loading | error | empty | ok
+    in property <string> error;
+    in property <[HistRow]> rows;
+}
+
+export component MonitorPage inherits VerticalLayout {
+    in property <length> page-width;
+    property <int> cols: root.page-width >= 976px ? 3 : 2;
+    spacing: 0;
+    PageTitle { text: L.t("Monitor", "Monitor"); }
+    Rectangle { height: 16px; }
+    Lead {
+        text: L.t("Live load from this machine. ZDGE reads these numbers while it isolates background work.",
+                  "Carga en directo de esta máquina. ZDGE lee estos datos mientras aparta el trabajo de fondo.");
+    }
+    if MonitorData.tiles.length == 0: VerticalLayout { padding-top: 40px; Loading { text: L.t("Reading sensors…", "Leyendo sensores…"); } }
+    if MonitorData.tiles.length > 0: VerticalLayout {
+        padding-top: 32px; spacing: 16px;
+        for r in ceil(MonitorData.tiles.length / root.cols): HorizontalLayout {
+            spacing: 16px;
+            for c in root.cols: cell := Rectangle {
+                property <int> k: r * root.cols + c;
+                horizontal-stretch: 1; preferred-width: 0px; height: 172px;
+                if cell.k < MonitorData.tiles.length: panel := CutPanel {
+                    cut: 10px;
+                    width: parent.width; height: parent.height;
+                    property <Tile> t: MonitorData.tiles[cell.k];
+                    VerticalLayout {
+                        padding: 20px; spacing: 0;
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            VerticalLayout { alignment: center; TileIcon { name: panel.t.icon; } }
+                            Text { text: panel.t.label; color: Theme.ash; font-size: 14px; }
+                        }
+                        HorizontalLayout {
+                            padding-top: 12px; spacing: 4px; alignment: start;
+                            Text { text: panel.t.value; color: Theme.paper; font-family: "Archivo Display"; font-size: 36px; vertical-alignment: bottom; }
+                            VerticalLayout { padding-bottom: 6px; Text { text: panel.t.unit; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
+                        }
+                        Text { text: panel.t.hint; color: Theme.ash; font-size: 12px; overflow: elide; }
+                        Rectangle { vertical-stretch: 1; }
+                        Spark { height: 40px; vh: 40; line: panel.t.line; area: panel.t.area; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HistoryPage inherits VerticalLayout {
+    spacing: 0;
+    PageTitle { text: L.t("History", "Historial"); }
+    Rectangle { height: 16px; }
+    Lead {
+        text: L.t("Every move ZDGE made in your last sessions, newest first. Each change is undone when the game closes: the green shield marks the restore.",
+                  "Cada paso que dio ZDGE en tus últimas partidas, lo más reciente primero. Cada cambio se deshace al cerrar el juego: el escudo marca la restauración.");
+    }
+    if HistoryData.state == "error": VerticalLayout { padding-top: 32px; Warn { text: HistoryData.error; } }
+    if HistoryData.state == "loading": VerticalLayout { padding-top: 40px; Loading { text: L.t("Loading…", "Cargando…"); } }
+    if HistoryData.state == "empty": VerticalLayout {
+        padding-top: 40px; alignment: start;
+        CutPanel {
+            max-width: 672px;
+            VerticalLayout {
+                padding: 32px; spacing: 8px;
+                Icon { source: @image-url("icons/scroll.svg"); width: 32px; height: 32px; }
+                SectionTitle { text: L.t("Nothing recorded yet", "Todavía no hay nada registrado"); }
+                Small { text: L.t("Play a session with Game Mode on. What ZDGE does, and its restore, will show up here.",
+                                  "Juega una partida con Game Mode activo. Aquí aparecerá lo que hizo ZDGE y su restauración."); }
+            }
+        }
+    }
+    if HistoryData.state == "ok": VerticalLayout {
+        padding-top: 32px;
+        CutPanel {
+            VerticalLayout {
+                for r[i] in HistoryData.rows: Rectangle {
+                    if i > 0: Rectangle { y: 0; height: 1px; background: #ffffff0d; }
+                    HorizontalLayout {
+                        padding-left: 24px; padding-right: 24px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                tint: r.tone == "done" ? Theme.volt : r.tone == "warn" ? Theme.amber : Theme.ash;
+                                source: r.tone == "done" ? @image-url("icons/shield-check.svg") : r.tone == "warn" ? @image-url("icons/warn.svg") : @image-url("icons/circle-check.svg");
+                            }
+                        }
+                        Text {
+                            text: r.text; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1;
+                            font-weight: r.tone == "done" ? 600 : 400; vertical-alignment: center;
+                        }
+                        Text { text: r.time; color: Theme.graphite; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component HelpSection inherits CutPanel {
+    in property <string> title;
+    in property <string> lead;
+    VerticalLayout {
+        padding: 28px; spacing: 20px;
+        VerticalLayout {
+            spacing: 8px;
+            SectionTitle { text: root.title; }
+            if root.lead != "": Small { text: root.lead; max-width: 672px; }
+        }
+        @children
+    }
+}
+
+component Line inherits Soft {
+    in property <string> text;
+    in property <string> icon: "check"; // check | shield | warn | x
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; spacing: 12px;
+        VerticalLayout {
+            alignment: start; padding-top: 2px;
+            Icon {
+                tint: root.icon == "warn" ? Theme.amber : root.icon == "x" ? Theme.ash : Theme.paper;
+                source: root.icon == "shield" ? @image-url("icons/shield-check.svg") : root.icon == "warn" ? @image-url("icons/warn.svg")
+                    : root.icon == "x" ? @image-url("icons/x.svg") : @image-url("icons/circle-check.svg");
+            }
+        }
+        Text { text: root.text; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+}
+
+component Faq inherits Rectangle {
+    in property <string> q;
+    in property <string> a;
+    property <bool> open: false;
+    border-radius: 16px;
+    background: root.open ? #ffffff12 : #ffffff0d;
+    VerticalLayout {
+        padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 16px;
+            Text { text: root.q; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: @image-url("icons/plus.svg");
+                    transform-rotation: root.open ? 45deg : 0deg;
+                    animate transform-rotation { duration: 300ms; }
+                }
+            }
+        }
+        if root.open: Small { text: root.a; }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.open = !root.open; } }
+}
+
+export component HelpPage inherits VerticalLayout {
+    spacing: 24px;
+    VerticalLayout {
+        spacing: 16px;
+        PageTitle { text: L.t("Help", "Ayuda"); }
+        Lead {
+            text: L.t("ZDGE measures your PC while you play, isolates noise, and puts everything back when you close the game. If something looks wrong, start here.",
+                      "ZDGE mide tu PC mientras juegas, aparta el ruido y lo deja todo como estaba al cerrar el juego. Si algo va mal, empieza aquí.");
+        }
+    }
+    HelpSection {
+        title: L.t("What ZDGE never does", "Lo que ZDGE nunca hace");
+        lead: L.t("These rules are hard-coded and override any setting.", "Estas reglas están en el código y mandan sobre cualquier ajuste.");
+        VerticalLayout {
+            spacing: 12px;
+            Line { icon: "shield"; text: L.t("It never reads or writes game memory or game files.", "Nunca lee ni escribe la memoria ni los archivos del juego."); }
+            Line { icon: "shield"; text: L.t("It never touches a game process when an anti-cheat is present.", "Nunca toca el proceso del juego si hay antitrampas."); }
+            Line { icon: "shield"; text: L.t("It never stops networking, audio, Bluetooth, controllers, Defender or anti-cheat services.", "Nunca detiene la red, el audio, el Bluetooth, los mandos, Defender ni los servicios de antitrampas."); }
+            Line { icon: "shield"; text: L.t("It pauses third-party software for the session only, then restores it.", "Solo pausa software de terceros durante la partida y luego lo restaura."); }
+        }
+    }
+    HelpSection {
+        title: L.t("Common questions", "Preguntas frecuentes");
+        VerticalLayout {
+            spacing: 12px;
+            Faq {
+                q: L.t("Game Mode is off. How do I turn it back on?", "Game Mode está apagado. ¿Cómo lo enciendo?");
+                a: L.t("ZDGE stays on unless you disabled it in Task Manager > Startup apps. Open Task Manager, find ZDGE, and choose Enable. Then sign out and back in, or run ZDGE.exe again.",
+                       "ZDGE sigue activo salvo que lo desactivaras en Administrador de tareas > Aplicaciones de arranque. Abre el Administrador de tareas, busca ZDGE y elige Habilitar. Luego cierra y vuelve a iniciar sesión, o vuelve a ejecutar ZDGE.exe.");
+            }
+            Faq {
+                q: L.t("My game is not recognized. What now?", "Mi juego no se reconoce. ¿Y ahora?");
+                a: L.t("Open the game in fullscreen. ZDGE notices 3D GPU use and remembers it. You can also add the .exe under Game Mode > Only my games. If it is a known launcher game that is missing, open a game-not-detected issue on GitHub with the .exe path.",
+                       "Abre el juego a pantalla completa. ZDGE nota el uso 3D de la GPU y lo recuerda. También puedes añadir el .exe en Game Mode > Solo con mis juegos. Si es de un launcher conocido y falta, abre una incidencia «game not detected» en GitHub con la ruta del .exe.");
+            }
+            Faq {
+                q: L.t("A program is stuck after I closed the game.", "Un programa se ha quedado colgado al cerrar el juego.");
+                a: L.t("ZDGE restores what it paused when the session ends. If a process is still suspended, open Game Mode and remove it from the pause list, or sign out. The state file is rewritten on the next start, so nothing stays frozen forever.",
+                       "ZDGE restaura lo que pausó al acabar la sesión. Si un proceso sigue en pausa, abre Game Mode y quítalo de la lista, o cierra sesión. El archivo de estado se reescribe al arrancar, así que nada se queda congelado para siempre.");
+            }
+            Faq {
+                q: L.t("Windows undid my tweaks. Is that a bug?", "Windows ha deshecho mis cambios. ¿Es un fallo?");
+                a: L.t("No. ZDGE pauses services during play instead of disabling them, because Windows 11 re-enables what you disable. That is the design: reversible session isolation, not a permanent debloat.",
+                       "No. ZDGE pausa los servicios durante la partida en vez de desactivarlos, porque Windows 11 reactiva lo que desactivas. Ese es el diseño: aislamiento reversible por sesión, no un debloat permanente.");
+            }
+            Faq {
+                q: L.t("How do I compare two sessions fairly?", "¿Cómo comparo dos sesiones con rigor?");
+                a: L.t("Play the same route twice before and twice after a change, then run the bench command on the captures. If the 95% confidence interval crosses zero, the change is not proven: revert it.",
+                       "Juega la misma ruta dos veces antes y dos después de un cambio, y luego ejecuta el comando bench sobre las capturas. Si el intervalo de confianza del 95 % cruza el cero, el cambio no está demostrado: deshazlo.");
+            }
+        }
+    }
+    HelpSection {
+        title: L.t("If something went wrong", "Si algo ha salido mal");
+        lead: L.t("Every change is written to a state file before it is applied. The next start restores anything left mid-session.",
+                  "Cada cambio se apunta en un archivo de estado antes de aplicarse. El siguiente arranque restaura lo que haya quedado a medias.");
+        VerticalLayout {
+            spacing: 12px;
+            Line { icon: "check"; text: L.t("Close the game and wait a few seconds. Affinities, priorities and services come back automatically.", "Cierra el juego y espera unos segundos. Las afinidades, prioridades y servicios vuelven solos."); }
+            Line { icon: "warn"; text: L.t("If ZDGE was killed mid-match, run ZDGE.exe again. It restores the snapshot on start.", "Si ZDGE se cerró a mitad de partida, vuelve a ejecutar ZDGE.exe. Restaura la foto al arrancar."); }
+            Line { icon: "x"; text: L.t("To remove ZDGE: Settings › Apps › Installed apps › ZDGE › Uninstall. It restores any active session first.", "Para quitar ZDGE: Configuración › Aplicaciones › Aplicaciones instaladas › ZDGE › Desinstalar. Antes restaura cualquier sesión activa."); }
+        }
+    }
+    HelpSection {
+        title: L.t("Command line", "Línea de comandos");
+        lead: L.t("For advanced checks. Open a terminal in the install folder; the installer ships its own Python in runtime\\.",
+                  "Para comprobaciones avanzadas. Abre una terminal en la carpeta de instalación; el instalador trae su propio Python en runtime\\.");
+        VerticalLayout {
+            spacing: 8px;
+            for cmd in ["runtime\\python.exe zdge.py clean --apply", "runtime\\python.exe zdge.py doctor", "runtime\\python.exe zdge.py noise",
+                        "runtime\\python.exe zdge.py blame", "runtime\\python.exe zdge.py history", "runtime\\python.exe zdge.py pacing"]: Rectangle {
+                border-radius: 12px; background: #00000066;
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                    Text { text: cmd; color: Theme.paper; font-family: "Consolas"; font-size: 14px; }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 8px; spacing: 6px; alignment: start;
+                Small { text: L.t("Full guide:", "Guía completa:"); }
+                Text {
+                    text: "github.com/zykmm/zdge"; color: Theme.paper; font-size: 14px;
+                    TouchArea { mouse-cursor: pointer; clicked => { Api.open-url("https://github.com/zykmm/zdge"); } }
+                }
+                VerticalLayout { alignment: center; Icon { source: @image-url("icons/external-link.svg"); width: 14px; height: 14px; tint: Theme.paper; } }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start; padding-top: 16px;
+        SolidButton { text: L.t("Back to overview", "Volver al inicio"); clicked => { Api.go("home"); } }
+    }
+}

@@ -1,0 +1,409 @@
+// Game Mode (gamemode-setup.jsx + GameModeRoute): qué hace ZDGE cuando juegas, qué apps pausa y cuándo se activa.
+// GPL-3.0-only.
+import { Theme, L, Api, Icon, Surface, Soft, SectionTitle, Small, Lead, PageTitle, AppIcon, FeatureIcon, Badge, Switch,
+         SmallGhost, Spinner, SearchField, Warn, Loading } from "theme.slint";
+
+export struct AppChip { name: string, title: string, sub: string, icon: image, has-icon: bool }
+
+export global GmData {
+    in property <bool> loaded;
+    in property <string> note;
+    in property <bool> busy;
+    in property <bool> hybrid;
+    in property <bool> p-cores;
+    in property <bool> services-basic;
+    in property <bool> services-aggressive;
+    in property <bool> ram;
+    in property <bool> priority;
+    in property <bool> freeze;
+    in property <bool> library;
+    in property <[AppChip]> freeze-apps;
+    in property <[AppChip]> games;
+    in property <bool> installed-loaded;
+    in property <[AppChip]> installed;       // con «Automático»: los juegos que ZDGE reconoce
+    in property <[AppChip]> installed-free;  // con «Solo mis juegos»: los instalados que aún no están en tu lista
+    in property <string> picking;            // "" | freeze | games
+    in property <string> picker-hint;
+    in property <string> picker-err;
+    in property <string> picker-empty;
+    in property <string> picker-more;        // «Ver también N procesos sin ventana» / «Ver solo apps con ventana»
+    in property <bool> refreshing;
+    in property <[AppChip]> picker;
+    in-out property <string> query;
+    callback set(string, bool);
+    callback remove-freeze(int);
+    callback remove-game(int);
+    callback add-installed(int);
+    callback start-pick(string);
+    callback close-pick();
+    callback refresh();
+    callback pick(int);
+    callback query-edited(string);
+    callback query-accepted(string);
+    callback toggle-all();
+}
+
+component Feature inherits Surface {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    in property <string> badge;
+    in property <bool> on;
+    in property <string> key;
+    // las dos columnas se reparten el ancho a partes iguales, sin importar lo largo de cada texto
+    horizontal-stretch: 1; preferred-width: 0px;
+    opacity: root.on ? 1 : 0.7;
+    VerticalLayout {
+        padding: 24px; spacing: 20px; alignment: start;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout { alignment: start; FeatureIcon { icon: root.icon; on: root.on; } }
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 4px; alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    // el título se parte en dos líneas si no cabe: si no, impone su ancho a toda la columna
+                    Text { text: root.title; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 17px; font-weight: 900; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                    if root.badge != "": VerticalLayout { alignment: center; Badge { text: root.badge; } }
+                }
+                Small { text: root.text; }
+            }
+            VerticalLayout { alignment: start; Switch { on: root.on; toggled(v) => { GmData.set(root.key, v); } } }
+        }
+        @children
+    }
+}
+
+component Chip inherits Soft {
+    in property <AppChip> a;
+    in property <bool> removable: true;
+    in property <bool> addable: false;
+    callback remove();
+    callback add();
+    hover: root.addable && cta.has-hover;
+    height: 64px;
+    HorizontalLayout {
+        padding: 12px; padding-right: root.removable || root.addable ? 40px : 12px; spacing: 12px;
+        AppIcon { source: root.a.icon; has: root.a.has-icon; }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1; min-width: 0px;
+            Text { text: root.a.title; color: Theme.paper; font-size: 14px; font-weight: 600; overflow: elide; }
+            Text { text: root.a.sub; color: Theme.ash; font-size: 12px; overflow: elide; }
+        }
+    }
+    cta := TouchArea { enabled: root.addable; mouse-cursor: pointer; clicked => { root.add(); } }
+    if root.addable: Icon { x: parent.width - 28px; source: @image-url("icons/plus.svg"); }
+    if root.removable: Rectangle {
+        x: parent.width - 36px; y: (parent.height - 28px) / 2; width: 28px; height: 28px; border-radius: 14px;
+        background: xta.has-hover ? #ffffff1a : transparent;
+        Icon { source: @image-url("icons/x.svg"); tint: xta.has-hover ? Theme.paper : Theme.ash; }
+        xta := TouchArea { mouse-cursor: pointer; clicked => { root.remove(); } }
+    }
+}
+
+component AddTile inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 64px; border-radius: 16px;
+    border-width: 1px; border-color: ata.has-hover ? #ffffff66 : #ffffff33;
+    HorizontalLayout {
+        alignment: center; spacing: 8px;
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/plus.svg"); tint: ata.has-hover ? Theme.paper : Theme.ash; } }
+        Text { text: root.text; color: ata.has-hover ? Theme.paper : Theme.ash; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+    }
+    ata := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// Tus apps abiertas, con su icono y nombre: un clic y se añaden.
+component Picker inherits Rectangle {
+    border-radius: 16px; border-width: 1px; border-color: #ffffff1a;
+    VerticalLayout {
+        padding: 20px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            SearchField {
+                horizontal-stretch: 1;
+                text <=> GmData.query;
+                placeholder: L.t("Search an open app or type its .exe", "Busca una app abierta o escribe su .exe");
+                edited(t) => { GmData.query-edited(t); }
+                accepted(t) => { GmData.query-accepted(t); }
+            }
+            SmallGhost { text: L.t("Refresh", "Actualizar"); has-icon: true; icon: @image-url("icons/refresh.svg"); busy: GmData.refreshing; clicked => { GmData.refresh(); } }
+            SmallGhost { text: L.t("Done", "Listo"); clicked => { GmData.close-pick(); } }
+        }
+        if GmData.picker-hint != "": Small { text: GmData.picker-hint; }
+        if GmData.picker-err != "": Text { text: GmData.picker-err; color: Theme.amber; font-size: 14px; wrap: word-wrap; }
+        Flickable {
+            height: min(416px, ceil(GmData.picker.length / 3) * 72px + 8px);
+            content-height: pg.preferred-height;
+            pg := VerticalLayout {
+                width: parent.width - 6px;
+                    spacing: 8px;
+                    for r in ceil((GmData.picker.length + 0) / 3): HorizontalLayout {
+                        spacing: 8px;
+                        for c in 3: cell := Rectangle {
+                            property <int> k: r * 3 + c;
+                            horizontal-stretch: 1; preferred-width: 0px; height: 64px;
+                            if cell.k < GmData.picker.length: Chip { width: parent.width; a: GmData.picker[cell.k]; removable: false; addable: true; add => { GmData.pick(cell.k); } }
+                        }
+                    }
+                }
+        }
+        if GmData.picker.length == 0: Small { text: GmData.picker-empty; }
+        if GmData.picker-more != "": HorizontalLayout {
+            alignment: start;
+            Text {
+                text: GmData.picker-more; color: Theme.ash; font-size: 14px;
+                TouchArea { mouse-cursor: pointer; clicked => { GmData.toggle-all(); } }
+            }
+        }
+    }
+}
+
+component Block inherits VerticalLayout {
+    in property <string> title;
+    in property <string> lead;
+    in property <bool> has-switch: false;
+    in property <bool> switch-on;
+    in property <string> switch-key;
+    spacing: 0; padding-top: 40px;
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 4px; alignment: end;
+            Text { text: root.title; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 24px; font-weight: 900; wrap: word-wrap; }
+            if root.lead != "": Small { text: root.lead; max-width: 768px; }
+        }
+        if root.has-switch: VerticalLayout { alignment: end; Switch { on: root.switch-on; toggled(v) => { GmData.set(root.switch-key, v); } } }
+    }
+    @children
+}
+
+component Choice inherits Surface {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    in property <string> badge;
+    in property <bool> on;
+    callback clicked();
+    selected: root.on;
+    opacity: root.on ? 1 : cta.has-hover ? 0.9 : 0.6;
+    HorizontalLayout {
+        padding: 24px; spacing: 16px;
+        VerticalLayout { alignment: start; FeatureIcon { icon: root.icon; on: root.on; } }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 4px; alignment: start;
+            HorizontalLayout {
+                spacing: 8px; alignment: start;
+                Text { text: root.title; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 17px; font-weight: 900; vertical-alignment: center; }
+                if root.badge != "": VerticalLayout { alignment: center; Badge { text: root.badge; } }
+            }
+            Small { text: root.text; }
+        }
+        VerticalLayout {
+            alignment: start; padding-top: 4px;
+            Rectangle {
+                width: 20px; height: 20px; border-radius: 10px; border-width: 2px;
+                border-color: root.on ? Theme.paper : #ffffff4d; background: root.on ? Theme.paper : transparent;
+            }
+        }
+    }
+    cta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component GameModePage inherits VerticalLayout {
+    spacing: 0;
+    PageTitle { text: "Game Mode"; }
+    Rectangle { height: 16px; }
+    Lead {
+        text: L.t("What ZDGE does while you play. Everything is reversible: when you close the game, Windows goes back to how it was.",
+                  "Lo que ZDGE hace mientras juegas. Todo es reversible: al cerrar el juego, Windows vuelve a como estaba.");
+    }
+    if GmData.note != "": VerticalLayout { padding-top: 16px; Warn { text: GmData.note; } }
+    if GmData.busy: VerticalLayout { padding-top: 16px; Loading { text: L.t("Saving…", "Guardando…"); } }
+    if !GmData.loaded: VerticalLayout { padding-top: 96px; HorizontalLayout { alignment: center; Spinner { width: 24px; height: 24px; } } }
+    if GmData.loaded: VerticalLayout {
+        spacing: 0;
+        Block {
+            title: L.t("What ZDGE does while you play", "Qué hace ZDGE cuando juegas");
+            lead: L.t("Toggle each one with a click. When you close the game, everything goes back to how it was.",
+                      "Activa o apaga cada cosa con un toque. Al cerrar el juego, todo vuelve a como estaba.");
+            GridLayout {
+                padding-top: 20px; spacing: 16px;
+                if GmData.hybrid: Feature {
+                        col: 0; row: 0;
+                        icon: @image-url("icons/cpu.svg"); key: "p_cores"; on: GmData.p-cores;
+                        title: L.t("Fast cores for the game", "Núcleos rápidos para el juego");
+                        badge: L.t("Helps the most", "Lo que más ayuda");
+                        text: L.t("Other apps move to the efficiency cores so they do not take power from the game.",
+                                  "Las demás apps se van a los núcleos de ahorro, así no le quitan potencia al juego.");
+                    }
+                    Feature {
+                        col: GmData.hybrid ? 1 : 0; row: 0;
+                        icon: @image-url("icons/zap.svg"); key: "services_basic"; on: GmData.services-basic;
+                        title: L.t("Pause Windows services", "Pausar servicios de Windows");
+                        text: L.t("Search, Windows Update, telemetry and background downloads wait until you finish.",
+                                  "Búsqueda, Windows Update, telemetría y descargas en segundo plano esperan a que acabes.");
+                        if GmData.services-basic: Soft {
+                            HorizontalLayout {
+                                padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text { text: L.t("More thorough", "Más a fondo"); color: Theme.paper; font-size: 14px; font-weight: 600; }
+                                    Small {
+                                        text: GmData.services-aggressive
+                                            ? L.t("Also the printer and updaters. You will not be able to print while you play.", "También la impresora y los actualizadores. No podrás imprimir mientras juegas.")
+                                            : L.t("Also pauses the printer and the Edge and Google updaters.", "Pausa también la impresora y los actualizadores de Edge y Google.");
+                                    }
+                                }
+                                VerticalLayout { alignment: center; Switch { on: GmData.services-aggressive; toggled(v) => { GmData.set("services_aggressive", v); } } }
+                            }
+                        }
+                    }
+                    Feature {
+                        col: GmData.hybrid ? 0 : 1; row: GmData.hybrid ? 1 : 0;
+                        icon: @image-url("icons/memory.svg"); key: "ram"; on: GmData.ram;
+                        title: L.t("Free up RAM", "Liberar memoria RAM");
+                        text: L.t("If you are low on free RAM, ZDGE clears what Windows keeps \"just in case\" so there are no stutters.",
+                                  "Si te queda poca RAM libre, ZDGE vacía la que Windows guarda «por si acaso» para que no haya tirones.");
+                    }
+                    Feature {
+                        col: 1; row: 1;
+                        icon: @image-url("icons/rocket.svg"); key: "priority"; on: GmData.priority;
+                        title: L.t("High priority for the game", "Prioridad alta al juego");
+                        text: L.t("Windows serves your game first. Games with anti-cheat are never touched.",
+                                  "Windows atiende antes a tu juego. Los juegos con anticheat no se tocan nunca.");
+                    }
+            }
+        }
+
+        Block {
+            title: L.t("Apps paused while you play", "Apps en pausa mientras juegas");
+            lead: L.t("They stay still without closing and hand their memory to the game. They come back on their own when you close the game, or right away if you remove them here.",
+                      "Se quedan quietas sin cerrarse y le dejan su memoria al juego. Vuelven solas al cerrar el juego, o al momento si las quitas de aquí.");
+            has-switch: true; switch-on: GmData.freeze; switch-key: "freeze";
+            if !GmData.freeze: VerticalLayout { padding-top: 16px; Small { text: L.t("Off: no apps are paused.", "Apagado: ninguna app se pausa."); } }
+            if GmData.freeze: VerticalLayout {
+                padding-top: 20px; spacing: 12px;
+                VerticalLayout {
+                    spacing: 12px;
+                    for r in ceil((GmData.freeze-apps.length + (GmData.picking != "freeze" ? 1 : 0)) / 4): HorizontalLayout {
+                        spacing: 12px;
+                        for c in 4: fcell := Rectangle {
+                            property <int> k: r * 4 + c;
+                            horizontal-stretch: 1; preferred-width: 0px; height: 64px;
+                            if fcell.k < GmData.freeze-apps.length: Chip { width: parent.width; a: GmData.freeze-apps[fcell.k]; remove => { GmData.remove-freeze(fcell.k); } }
+                            if fcell.k == GmData.freeze-apps.length && GmData.picking != "freeze": AddTile { width: parent.width; text: L.t("Add app", "Añadir app"); clicked => { GmData.start-pick("freeze"); } }
+                        }
+                    }
+                }
+                if GmData.freeze-apps.length == 0 && GmData.picking != "freeze": Small {
+                    text: L.t("None yet. Try your browser or apps you do not use while you play.", "Aún no hay ninguna. Prueba con el navegador o apps que no uses mientras juegas.");
+                }
+                if GmData.picking == "freeze": Picker { }
+                HorizontalLayout {
+                    padding-top: 4px; spacing: 8px;
+                    VerticalLayout { padding-top: 2px; alignment: start; Icon { source: @image-url("icons/shield-alert.svg"); } }
+                    Small {
+                        horizontal-stretch: 1;
+                        text: L.t("Do not add the game launcher, the anti-cheat, Discord if you use voice chat, or mouse and keyboard software.",
+                                  "No añadas el launcher del juego, el anticheat, Discord si hablas por voz ni los programas del ratón o el teclado.");
+                    }
+                }
+            }
+        }
+
+        Block {
+            title: L.t("When does it turn on?", "¿Cuándo se activa?");
+            HorizontalLayout {
+                padding-top: 20px; spacing: 16px;
+                Choice {
+                    horizontal-stretch: 1; preferred-width: 0px;
+                    icon: @image-url("icons/monitor.svg"); on: !GmData.library;
+                    title: L.t("Automatic", "Automático"); badge: L.t("Recommended", "Recomendado");
+                    text: L.t("With all your games and anything else in fullscreen. You do not have to do anything.",
+                              "Con todos tus juegos y con cualquier otro a pantalla completa. No tienes que hacer nada.");
+                    clicked => { GmData.set("library", false); }
+                }
+                Choice {
+                    horizontal-stretch: 1; preferred-width: 0px;
+                    icon: @image-url("icons/gamepad.svg"); on: GmData.library;
+                    title: L.t("Only my games", "Solo con mis juegos");
+                    text: L.t("You choose which games turn it on.", "Tú eliges qué juegos lo activan.");
+                    clicked => { GmData.set("library", true); }
+                }
+            }
+            if !GmData.library: VerticalLayout {
+                padding-top: 24px; spacing: 16px;
+                Small {
+                    text: L.t("Games ZDGE recognizes on your PC. Any other game you open in fullscreen counts too: it notices 3D graphics use and remembers it from then on.",
+                              "Juegos que ZDGE reconoce en tu PC. También cualquier otro que abras a pantalla completa: lo nota porque usa la tarjeta gráfica en 3D, y desde ese momento lo recuerda.");
+                }
+                VerticalLayout {
+                    spacing: 12px;
+                    for r in ceil((GmData.installed.length + 0) / 4): HorizontalLayout {
+                        spacing: 12px;
+                        for c in 4: icell := Rectangle {
+                            property <int> k: r * 4 + c;
+                            horizontal-stretch: 1; preferred-width: 0px; height: 64px;
+                            if icell.k < GmData.installed.length: Chip { width: parent.width; a: GmData.installed[icell.k]; removable: false; }
+                        }
+                    }
+                }
+                if GmData.installed-loaded && GmData.installed.length == 0: Small {
+                    text: L.t("No games installed from Steam, Epic, Riot, Xbox or GOG yet.", "Aún no hay juegos instalados en Steam, Epic, Riot, Xbox o GOG.");
+                }
+            }
+            if GmData.library: VerticalLayout {
+                padding-top: 20px; spacing: 20px;
+                VerticalLayout {
+                    spacing: 12px;
+                    for r in ceil((GmData.games.length + (GmData.picking != "games" ? 1 : 0)) / 4): HorizontalLayout {
+                        spacing: 12px;
+                        for c in 4: gcell := Rectangle {
+                            property <int> k: r * 4 + c;
+                            horizontal-stretch: 1; preferred-width: 0px; height: 64px;
+                            if gcell.k < GmData.games.length: Chip { width: parent.width; a: GmData.games[gcell.k]; remove => { GmData.remove-game(gcell.k); } }
+                            if gcell.k == GmData.games.length && GmData.picking != "games": AddTile { width: parent.width; text: L.t("Add game", "Añadir juego"); clicked => { GmData.start-pick("games"); } }
+                        }
+                    }
+                }
+                if GmData.picking == "games" && GmData.installed-free.length > 0: VerticalLayout {
+                    spacing: 12px;
+                    Text { text: L.t("Your installed games", "Tus juegos instalados"); color: Theme.paper; font-size: 14px; font-weight: 600; }
+                    VerticalLayout {
+                    spacing: 8px;
+                    for r in ceil((GmData.installed-free.length + 0) / 3): HorizontalLayout {
+                        spacing: 8px;
+                        for c in 3: fricell := Rectangle {
+                            property <int> k: r * 3 + c;
+                            horizontal-stretch: 1; preferred-width: 0px; height: 64px;
+                            if fricell.k < GmData.installed-free.length: Chip { width: parent.width; a: GmData.installed-free[fricell.k]; removable: false; addable: true; add => { GmData.add-installed(fricell.k); } }
+                        }
+                    }
+                }
+                }
+                if GmData.picking == "games": Picker { }
+            }
+        }
+
+        VerticalLayout {
+            padding-top: 40px;
+            Surface {
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding: 24px; spacing: 16px;
+                        FeatureIcon { icon: @image-url("icons/chart.svg"); on: false; }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 4px;
+                            Text { text: L.t("How did your sessions go?", "¿Cómo te fue en tus partidas?"); color: Theme.paper; font-family: "Archivo Expanded"; font-size: 17px; font-weight: 900; }
+                            Small { text: L.t("FPS, stutters and smoothness for each session, in Stats.", "FPS, tirones y fluidez de cada partida, en Estadísticas."); }
+                        }
+                        VerticalLayout { alignment: center; Icon { source: @image-url("icons/chevron-right.svg"); width: 20px; height: 20px; } }
+                    }
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { Api.go("stats"); } }
+            }
+        }
+    }
+}

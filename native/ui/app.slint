@@ -1,0 +1,216 @@
+// ZDGE: ventana nativa (Slint), sin WebView. Barra lateral, cabecera y las ocho pantallas de la interfaz web.
+// Monocromo + un acento lima, cortes en ángulo, bordes de luz y el rotor del instalador. GPL-3.0-only.
+import { Theme, L, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small } from "theme.slint";
+import { HomePage, HomeData } from "home.slint";
+import { StatsPage, StatsData } from "stats.slint";
+import { GameModePage, GmData } from "gamemode.slint";
+import { MonitorPage, HistoryPage, HelpPage, MonitorData, HistoryData } from "extras.slint";
+import { CleanupPage, AppsPage, CleanData, AppsData } from "tools.slint";
+
+export { Theme, L, Api, HomeData, StatsData, GmData, MonitorData, HistoryData, CleanData, AppsData }
+
+export component AppWindow inherits Window {
+    title: "ZDGE";
+    icon: @image-url("img/icon.png");
+    no-frame: true;
+    min-width: 1100px; min-height: 700px;
+    preferred-width: 1440px; preferred-height: 900px;
+    background: #000;
+    default-font-family: "Archivo";
+    default-font-size: 14px;
+
+    in-out property <string> route: "home";
+    in property <bool> connected: false;
+    in property <bool> lost: false;      // el motor contestaba y dejó de hacerlo
+    in property <string> error;          // no se pudo arrancar el motor
+    in property <string> card-label;
+    in property <string> card-tone: "paper";
+    in property <string> version: "v1.1";
+    in-out property <length> scroll-y: 0;
+
+    callback set-lang(bool);
+    callback retry();
+    callback drag();
+    callback minimize();
+    callback maximize();
+    callback close-window();
+
+    property <length> page-x: 48px;
+    property <length> page-width: root.width - 256px - 2 * root.page-x;
+
+    // fondo: la imagen difuminada y una luz lima arriba a la izquierda (.app-bg)
+    Image { width: root.width; height: root.height; source: @image-url("img/backdrop.jpg"); image-fit: cover; }
+    Rectangle { background: @linear-gradient(180deg, #00000080 0%, #000000db 100%); }
+    Rectangle {
+        x: -780px; y: -1000px; width: 1800px; height: 1800px;
+        background: @radial-gradient(circle, #d4ff3d0f 0%, #d4ff3d00 60%);
+    }
+
+    HorizontalLayout {
+        x: 0; y: 0; width: root.width; height: root.height;
+        // ------------------------------------------------ barra lateral (.glass-dark w-64)
+        Rectangle {
+            width: 256px;
+            background: @linear-gradient(180deg, #0c0c0ced 0%, #000000e6 100%);
+            Rectangle { x: parent.width - 1px; width: 1px; background: #ffffff0f; }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
+                // logo (arrastra la ventana)
+                Rectangle {
+                    height: 76px;
+                    TouchArea {
+                        pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-top: 16px; padding-bottom: 28px; spacing: 12px;
+                        Mark { width: 32px; height: 32px; }
+                        Text {
+                            text: "ZDGE"; font-family: "Archivo Expanded"; font-size: 22px; font-weight: 900;
+                            color: Theme.paper; vertical-alignment: center; letter-spacing: -0.5px;
+                        }
+                    }
+                }
+                NavItem { icon: @image-url("icons/home.svg"); text: L.t("Overview", "Inicio"); current: root.route == "home"; clicked => { Api.go("home"); } }
+                NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Sessions", "Sesiones"); current: root.route == "stats"; clicked => { Api.go("stats"); } }
+                NavItem { icon: @image-url("icons/gamepad.svg"); text: "Game Mode"; current: root.route == "game-mode"; clicked => { Api.go("game-mode"); } }
+                NavItem { icon: @image-url("icons/activity.svg"); text: "Monitor"; current: root.route == "resources"; clicked => { Api.go("resources"); } }
+                NavItem { icon: @image-url("icons/brush.svg"); text: L.t("Cleanup", "Limpieza"); current: root.route == "clean"; clicked => { Api.go("clean"); } }
+                NavItem { icon: @image-url("icons/package-x.svg"); text: "Apps"; current: root.route == "apps"; clicked => { Api.go("apps"); } }
+                NavItem { icon: @image-url("icons/scroll.svg"); text: L.t("History", "Historial"); current: root.route == "history"; clicked => { Api.go("history"); } }
+                NavItem { icon: @image-url("icons/help.svg"); text: L.t("Help", "Ayuda"); current: root.route == "help"; clicked => { Api.go("help"); } }
+                Rectangle { vertical-stretch: 1; }
+                // tarjeta de Game Mode (EngineCard)
+                CutPanel {
+                    cut: 10px;
+                    height: 68px;
+                    HorizontalLayout {
+                        padding: 12px; spacing: 12px;
+                        Rotor {
+                            width: 44px; height: 44px; mode: HomeData.rotor-mode;
+                            Rectangle {
+                                width: 6px; height: 6px; border-radius: 3px;
+                                background: root.card-tone == "volt" ? Theme.volt : root.card-tone == "heat" ? Theme.heat : Theme.graphite;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center; spacing: 4px;
+                            Text { text: "GAME MODE"; color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1.1px; }
+                            Text {
+                                text: root.card-label; font-size: 14px; font-weight: 700; overflow: elide;
+                                color: root.card-tone == "volt" ? Theme.volt : root.card-tone == "heat" ? #ffa08a : Theme.paper;
+                            }
+                        }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { Api.go("home"); } }
+                }
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px; padding-top: 16px;
+                    Text { text: root.version + " · GPL-3.0"; color: Theme.graphite; font-size: 12px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    gh := Text {
+                        text: "GitHub"; color: gh-ta.has-hover ? Theme.paper : Theme.ash; font-size: 12px;
+                        gh-ta := TouchArea { mouse-cursor: pointer; clicked => { Api.open-url("https://github.com/zykmm/zdge"); } }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------ cabecera + página
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 56px;
+                background: #00000073;
+                TouchArea {
+                    pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } }
+                    double-clicked => { root.maximize(); }
+                }
+                HorizontalLayout {
+                    padding-left: 48px; padding-right: 12px; spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        if root.connected: VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.volt; } }
+                        if !root.connected && (root.lost || root.error != ""): VerticalLayout { alignment: center; Icon { source: @image-url("icons/warn.svg"); tint: Theme.amber; } }
+                        if !root.connected && !root.lost && root.error == "": VerticalLayout { alignment: center; Spinner { width: 14px; height: 14px; } }
+                        Text {
+                            text: root.connected ? L.t("Local engine connected", "Motor local conectado")
+                                : root.error != "" ? root.error
+                                : root.lost ? L.t("Engine connection lost", "Sin conexión con el motor") : L.t("Connecting…", "Conectando…");
+                            color: root.connected ? Theme.ash : root.lost || root.error != "" ? Theme.amber : Theme.ash; font-size: 14px; vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    // idioma (.lang-toggle)
+                    VerticalLayout { alignment: center; Rectangle {
+                        width: 82px; height: 30px; border-radius: 15px;
+                        background: #ffffff0f; border-width: 1px; border-color: #ffffff0f;
+                        Rectangle {
+                            x: L.en ? 41px : 3px; y: 3px; width: 38px; height: 24px; border-radius: 12px;
+                            background: Theme.paper;
+                            animate x { duration: 250ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                        }
+                        HorizontalLayout {
+                            padding: 3px;
+                            Text {
+                                text: "ES"; width: 38px; horizontal-alignment: center; vertical-alignment: center;
+                                font-size: 11px; font-weight: 900; letter-spacing: 1px; color: L.en ? Theme.ash : #000;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.set-lang(false); } }
+                            }
+                            Text {
+                                text: "EN"; width: 38px; horizontal-alignment: center; vertical-alignment: center;
+                                font-size: 11px; font-weight: 900; letter-spacing: 1px; color: L.en ? #000 : Theme.ash;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.set-lang(true); } }
+                            }
+                        }
+                    }
+                    } // idioma
+                    HorizontalLayout {
+                        spacing: 4px; padding-top: 12px; padding-bottom: 12px;
+                        WinButton { kind: "min"; clicked => { root.minimize(); } }
+                        WinButton { kind: "max"; clicked => { root.maximize(); } }
+                        WinButton { kind: "close"; clicked => { root.close-window(); } }
+                    }
+                }
+            }
+
+            if root.lost: Rectangle {
+                height: banner.preferred-height + 24px;
+                banner := Rectangle {
+                    x: 40px; y: 24px; width: parent.width - 80px; height: self.preferred-height;
+                    border-radius: 16px; border-width: 1px; border-color: #fcd34d4d; background: #fcd34d0f;
+                    HorizontalLayout {
+                        padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 16px;
+                        Small {
+                            horizontal-stretch: 1; vertical-alignment: center;
+                            text: L.t("ZDGE could not reach the local engine. Your games and settings are unchanged.",
+                                      "ZDGE no pudo conectar con el motor local. Tus juegos y ajustes no han cambiado.");
+                        }
+                        VerticalLayout { alignment: center; SmallGhost { text: L.t("Try again", "Reintentar"); clicked => { root.retry(); } } }
+                    }
+                }
+            }
+            flick := Flickable {
+                vertical-stretch: 1;
+                // sin esto, el tope de ancho de un texto de la página subía hasta la ventana y la estrechaba
+                max-width: 100000px; max-height: 100000px;
+                content-y <=> root.scroll-y;
+                content-height: page.preferred-height;
+                content-width: self.width;
+                page := VerticalLayout {
+                    width: flick.width;
+                    padding-left: root.page-x; padding-right: root.page-x;
+                    padding-top: 44px; padding-bottom: 64px;
+                    if root.route == "home": HomePage { page-width: root.page-width; }
+                    if root.route == "stats": StatsPage { page-width: root.page-width; }
+                    if root.route == "game-mode": GameModePage { }
+                    if root.route == "resources": MonitorPage { page-width: root.page-width; }
+                    if root.route == "clean": CleanupPage { }
+                    if root.route == "apps": AppsPage { }
+                    if root.route == "history": HistoryPage { }
+                    if root.route == "help": HelpPage { }
+                }
+            }
+        }
+    }
+}

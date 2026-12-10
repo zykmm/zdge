@@ -7,11 +7,8 @@ python -m venv .venv
 Check-Exit
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Check-Exit
-npm.cmd ci --prefix ui
+# ZDGE.exe: ventana nativa en Rust (Slint), sin WebView2 ni Node
+cargo build --release --locked --manifest-path native/Cargo.toml
 Check-Exit
-npm.cmd run build --prefix ui
-Check-Exit
-cargo build --release --locked --manifest-path app/Cargo.toml
-Check-Exit
-Copy-Item -LiteralPath app/target/release/zdge.exe -Destination ZDGE.exe
+Copy-Item -LiteralPath native/target/release/zdge-native.exe -Destination ZDGE.exe
 Write-Host 'Ready / Listo: .\ZDGE.exe'

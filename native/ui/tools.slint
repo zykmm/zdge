@@ -1,0 +1,313 @@
+// Limpieza y Apps (extras.jsx CleanupPage, apps.jsx). Nada se borra sin que lo elijas y lo confirmes. GPL-3.0-only.
+import { Theme, L, Icon, CutPanel, Soft, Tag, SectionTitle, Small, Lead, PageTitle, AppIcon, BoostButton, GhostButton, SmallGhost,
+         DangerButton, Check, Gauge, Progress, Spinner, Loading, Warn, SearchField, Segmented } from "theme.slint";
+
+export struct CleanItem { title: string, path: string, size: string, files: string, picked: bool, recycle: bool, admin: bool, permanent: bool }
+export struct AppRow { name: string, sub: string, icon: image, has-icon: bool, size: string, measuring: bool, bar: float,
+    critical: bool, shared: bool, broken: bool, confirm: bool }
+export struct Leftover { path: string, folder: bool, size: string, picked: bool }
+
+export global CleanData {
+    in property <float> min-age: 24;
+    in property <string> error;
+    in property <string> done;          // «Liberados …» (vacío: nada que decir)
+    in property <bool> busy;
+    in property <string> job-label;
+    in property <float> job-pct;
+    in property <string> job-pct-text;
+    in property <string> job-bytes;
+    in property <bool> scanning;
+    in property <bool> has-data;
+    in property <[CleanItem]> items;
+    in property <bool> confirm;
+    in property <string> confirm-text;
+    in property <string> clean-button;
+    in property <bool> can-clean;
+    callback toggle(int);
+    callback ask();
+    callback cancel();
+    callback run();
+    callback rescan();
+}
+
+export global AppsData {
+    in property <string> error;
+    in property <bool> loaded;
+    in property <string> count;
+    in property <string> total;
+    in property <bool> sizing;
+    in property <[AppRow]> apps;
+    in property <int> sort;
+    in-out property <string> query;
+    in property <bool> job-running;
+    // desinstalación en curso / terminada
+    in property <bool> job;
+    in property <string> job-state;   // running | failed | done
+    in property <bool> job-removed;
+    in property <string> job-title;
+    in property <string> job-lead;
+    in property <[Leftover]> leftovers;
+    in property <string> remove-button;
+    in property <bool> removing;
+    in property <bool> can-remove;
+    in property <string> result;
+    callback query-edited(string);
+    callback set-sort(int);
+    callback ask(int);
+    callback cancel();
+    callback uninstall(int);
+    callback toggle-left(int);
+    callback remove-left();
+    callback close-job();
+}
+
+export component CleanupPage inherits VerticalLayout {
+    spacing: 0;
+    PageTitle { text: L.t("Cleanup", "Limpieza"); }
+    Rectangle { height: 16px; }
+    Lead {
+        text: L.t("Temporary files, crash dumps, browser and app caches, Windows Update leftovers and more: things Windows and your apps rebuild on their own. Only files older than " + CleanData.min-age + " hours. Shader caches and Prefetch stay on purpose: deleting them causes stutter in your next sessions.",
+                  "Temporales, volcados de error, cachés de navegadores y apps, restos de Windows Update y más: cosas que Windows y tus apps reconstruyen solos. Solo archivos de más de " + CleanData.min-age + " horas. Las cachés de shaders y Prefetch se quedan a propósito: borrarlas provoca tirones en tus próximas partidas.");
+    }
+    if CleanData.error != "": VerticalLayout { padding-top: 24px; Warn { text: CleanData.error; } }
+    if CleanData.done != "": VerticalLayout {
+        padding-top: 24px; alignment: start;
+        CutPanel {
+            cut: 10px;
+            HorizontalLayout {
+                padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 12px;
+                VerticalLayout { alignment: center; Icon { source: @image-url("icons/circle-check.svg"); tint: Theme.volt; width: 20px; height: 20px; } }
+                Text { text: CleanData.done; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+            }
+        }
+    }
+    if CleanData.busy: HorizontalLayout {
+        padding-top: 24px; alignment: start;
+        CutPanel {
+            cut: 10px; max-width: 672px; horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; Spinner { tint: Theme.volt; } }
+                    Text { text: CleanData.job-label; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: CleanData.job-pct-text; color: Theme.paper; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                }
+                Progress { value: CleanData.job-pct; tone: Theme.volt; }
+                Text { text: CleanData.job-bytes; color: Theme.ash; font-size: 12px; }
+            }
+        }
+    }
+    if !CleanData.has-data && CleanData.error == "": VerticalLayout {
+        padding-top: 40px;
+        Loading { text: L.t("Scanning caches, this can take up to a minute…", "Revisando cachés, puede tardar hasta un minuto…"); }
+    }
+    if CleanData.has-data && CleanData.items.length == 0: VerticalLayout {
+        padding-top: 40px; alignment: start;
+        CutPanel {
+            max-width: 672px;
+            VerticalLayout {
+                padding: 32px; spacing: 8px;
+                Icon { source: @image-url("icons/circle-check.svg"); tint: Theme.volt; width: 32px; height: 32px; }
+                SectionTitle { text: L.t("Already clean", "Ya está limpio"); }
+                Small { text: L.t("Nothing old enough to remove right now.", "Ahora mismo no hay nada con antigüedad suficiente para borrar."); }
+                HorizontalLayout {
+                    alignment: start; padding-top: 16px;
+                    SmallGhost { text: L.t("Scan again", "Revisar otra vez"); enabled: !CleanData.busy && !CleanData.scanning; clicked => { CleanData.rescan(); } }
+                }
+            }
+        }
+    }
+    if CleanData.items.length > 0: VerticalLayout {
+        padding-top: 40px; spacing: 32px;
+        CutPanel {
+            VerticalLayout {
+                for it[i] in CleanData.items: Rectangle {
+                    background: cta.has-hover ? #ffffff08 : transparent;
+                    if i > 0: Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+                    HorizontalLayout {
+                        padding-left: 24px; padding-right: 24px; padding-top: 16px; padding-bottom: 16px; spacing: 16px;
+                        VerticalLayout { alignment: center; Check { checked: it.picked; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 4px; min-width: 0px;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: it.title; color: Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                                if it.recycle: Tag { text: L.t("TO RECYCLE BIN", "A LA PAPELERA"); }
+                                if it.admin: Tag { text: L.t("ASKS WINDOWS FOR PERMISSION", "PIDE PERMISO A WINDOWS"); }
+                                if it.permanent: Tag { text: L.t("PERMANENT", "DEFINITIVO"); kind: "heat"; }
+                            }
+                            Text { text: it.path; color: Theme.ash; font-size: 12px; overflow: elide; }
+                        }
+                        Text { width: 112px; text: it.size; color: Theme.paper; font-size: 14px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 112px; text: it.files; color: Theme.ash; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                    cta := TouchArea { mouse-cursor: pointer; clicked => { CleanData.toggle(i); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 16px; alignment: start;
+            if !CleanData.confirm: BoostButton {
+                text: CleanData.clean-button; busy: CleanData.busy || !CleanData.can-clean;
+                clicked => { CleanData.ask(); }
+            }
+            if CleanData.confirm: CutPanel {
+                cut: 10px;
+                HorizontalLayout {
+                    padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                    Text { text: CleanData.confirm-text; color: Theme.paper; font-size: 14px; vertical-alignment: center; max-width: 560px; wrap: word-wrap; }
+                    VerticalLayout { alignment: center; DangerButton { text: L.t("Delete", "Borrar"); clicked => { CleanData.run(); } } }
+                    VerticalLayout { alignment: center; SmallGhost { text: L.t("Cancel", "Cancelar"); clicked => { CleanData.cancel(); } } }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                SmallGhost { text: L.t("Scan again", "Revisar otra vez"); enabled: !CleanData.busy && !CleanData.scanning; clicked => { CleanData.rescan(); } }
+            }
+        }
+    }
+}
+
+export component AppsPage inherits VerticalLayout {
+    spacing: 0;
+    PageTitle { text: "Apps"; }
+    Rectangle { height: 16px; }
+    Lead {
+        text: L.t("Everything installed, heaviest first. Each app is removed with its own uninstaller; then ZDGE looks for what it left behind. Folders go to the Recycle Bin and registry keys are backed up first.",
+                  "Todo lo instalado, de más a menos pesado. Cada app se quita con su propio desinstalador y después ZDGE busca lo que dejó atrás. Las carpetas van a la papelera y las claves del registro se copian antes.");
+    }
+    if AppsData.error != "": VerticalLayout { padding-top: 24px; Warn { text: AppsData.error; } }
+    if AppsData.job: VerticalLayout {
+        padding-top: 32px;
+        CutPanel {
+            live: AppsData.job-state == "running";
+            VerticalLayout {
+                padding: 32px; spacing: 0;
+                HorizontalLayout {
+                    spacing: 24px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 12px; alignment: start;
+                            if AppsData.job-state == "running": VerticalLayout { alignment: center; Spinner { width: 20px; height: 20px; tint: Theme.volt; } }
+                            if AppsData.job-state == "done" && AppsData.job-removed: VerticalLayout { alignment: center; Icon { width: 20px; height: 20px; tint: Theme.volt; source: @image-url("icons/circle-check.svg"); } }
+                            if AppsData.job-state == "failed" || (AppsData.job-state == "done" && !AppsData.job-removed): VerticalLayout {
+                                alignment: center; Icon { width: 20px; height: 20px; tint: Theme.amber; source: @image-url("icons/warn.svg"); }
+                            }
+                            SectionTitle { text: AppsData.job-title; font-family: "Archivo"; font-size: 22px; overflow: elide; wrap: no-wrap; }
+                        }
+                        if AppsData.job-lead != "": Lead { text: AppsData.job-lead; }
+                    }
+                    if AppsData.job-state != "running": VerticalLayout {
+                        alignment: start;
+                        SmallGhost { has-icon: true; icon: @image-url("icons/x.svg"); clicked => { AppsData.close-job(); } }
+                    }
+                }
+                if AppsData.leftovers.length > 0: VerticalLayout {
+                    padding-top: 24px; spacing: 24px;
+                    Rectangle {
+                        border-radius: 12px; background: #00000033;
+                        VerticalLayout {
+                            for l[i] in AppsData.leftovers: Rectangle {
+                                background: lta.has-hover ? #ffffff08 : transparent;
+                                if i > 0: Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+                                HorizontalLayout {
+                                    padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                                    VerticalLayout { alignment: center; Check { checked: l.picked; } }
+                                    VerticalLayout { alignment: center; Icon { source: l.folder ? @image-url("icons/folder.svg") : @image-url("icons/package-x.svg"); } }
+                                    Text { text: l.path; color: Theme.paper; font-family: "Consolas"; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { width: 80px; text: l.folder ? l.size : L.t("key", "clave"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                                lta := TouchArea { mouse-cursor: pointer; clicked => { AppsData.toggle-left(i); } }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 16px; alignment: start;
+                        BoostButton { text: AppsData.remove-button; busy: AppsData.removing || !AppsData.can-remove; clicked => { AppsData.remove-left(); } }
+                        Text { text: L.t("Folders → Recycle Bin · keys → .reg backup", "Carpetas → papelera · claves → copia .reg"); color: Theme.ash; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+                if AppsData.result != "": VerticalLayout { padding-top: 16px; Small { text: AppsData.result; } }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 40px; spacing: 16px;
+        SearchField {
+            width: 320px;
+            text <=> AppsData.query;
+            placeholder: L.t("Search apps", "Buscar apps");
+            edited(t) => { AppsData.query-edited(t); }
+        }
+        VerticalLayout {
+            alignment: center;
+            Segmented {
+                options: [L.t("Size", "Peso"), L.t("Name", "Nombre"), L.t("Date", "Fecha")];
+                current: AppsData.sort;
+                picked(i) => { AppsData.set-sort(i); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if !AppsData.loaded: Loading { text: L.t("Reading installed apps…", "Leyendo apps instaladas…"); }
+        if AppsData.loaded: HorizontalLayout {
+            spacing: 4px; alignment: end;
+            Text { text: AppsData.count; color: Theme.paper; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+            Text { text: L.t("apps ·", "apps ·"); color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+            Text { text: AppsData.total; color: Theme.paper; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+            if AppsData.sizing: HorizontalLayout {
+                padding-left: 12px; spacing: 6px;
+                VerticalLayout { alignment: center; Spinner { width: 14px; height: 14px; } }
+                Text { text: L.t("measuring", "midiendo"); color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+            }
+        }
+    }
+    if AppsData.apps.length > 0: VerticalLayout {
+        padding-top: 16px;
+        CutPanel {
+            VerticalLayout {
+                for a[i] in AppsData.apps: Rectangle {
+                    background: rta.has-hover ? #ffffff06 : transparent;
+                    rta := TouchArea { }
+                    if i > 0: Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+                    HorizontalLayout {
+                        padding-left: 24px; padding-right: 24px; padding-top: 14px; padding-bottom: 14px; spacing: 16px;
+                        VerticalLayout { alignment: center; AppIcon { width: 36px; height: 36px; source: a.icon; has: a.has-icon; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 4px; min-width: 0px;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: a.name; color: Theme.paper; font-size: 15px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                                if a.critical: Tag { text: L.t("ZDGE NEEDS IT", "ZDGE LO NECESITA"); kind: "heat"; }
+                                if a.shared: Tag { text: L.t("SHARED", "COMPARTIDO"); }
+                                if a.broken: Tag { text: L.t("UNINSTALLER MISSING", "SIN DESINSTALADOR"); }
+                            }
+                            Text { text: a.sub; color: Theme.ash; font-size: 12px; overflow: elide; }
+                        }
+                        VerticalLayout { width: 160px; alignment: center; Gauge { value: a.bar; } }
+                        HorizontalLayout {
+                            width: 96px; alignment: end;
+                            if a.measuring: VerticalLayout { alignment: center; Spinner { } }
+                            if !a.measuring: Text { text: a.size; color: Theme.paper; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            width: 224px; alignment: end; spacing: 8px;
+                            if a.confirm: VerticalLayout { alignment: center; DangerButton { text: L.t("Uninstall", "Desinstalar"); clicked => { AppsData.uninstall(i); } } }
+                            if a.confirm: VerticalLayout { alignment: center; SmallGhost { has-icon: true; icon: @image-url("icons/x.svg"); clicked => { AppsData.cancel(); } } }
+                            if !a.confirm: VerticalLayout {
+                                alignment: center;
+                                SmallGhost {
+                                    text: L.t("Uninstall", "Desinstalar"); has-icon: true; icon: @image-url("icons/trash.svg");
+                                    enabled: !AppsData.job-running && !a.broken;
+                                    clicked => { AppsData.ask(i); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if AppsData.loaded && AppsData.apps.length == 0: VerticalLayout { padding-top: 32px; Lead { text: L.t("No apps match.", "Ninguna app coincide."); } }
+}

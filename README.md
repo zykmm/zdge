@@ -154,7 +154,7 @@ the highest one your PC holds for 99 % of frames, below your monitor's VRR ceili
 | `audit.py` | Snapshots of services, drivers, Run keys and scheduled tasks, and the diff since the last snapshot |
 | `cleanup.py` | Regenerable files only, older than 24 hours; never shader caches, Prefetch, Program Files or ZDGE's data |
 | `apps.py` | Installed apps by size, the app's own uninstaller, and leftovers to the Recycle Bin or a `.reg` backup |
-| `ui_server.py`, `ui/`, `app/` | Local API on 127.0.0.1 with a random token, React interface, Tauri 2 window |
+| `ui_server.py`, `native/`, `ui/` | Local API on 127.0.0.1 with a random token; `ZDGE.exe`, a native Rust window (Slint, no WebView2); the React interface for the browser |
 
 </details>
 

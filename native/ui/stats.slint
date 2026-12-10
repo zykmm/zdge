@@ -1,0 +1,345 @@
+// Sesiones (stats.jsx): cómo van tus juegos, explicado sin jerga. GPL-3.0-only.
+import { Theme, L, Api, Icon, Surface, Soft, SectionTitle, Small, Lead, PageTitle, AppIcon, FluidezBadge, SolidButton, Spinner,
+         Spark, Loading } from "theme.slint";
+import { LineChart, BarChart, Legend, LineChartData, BarChartData, LegendItem } from "charts.slint";
+
+export struct Trend { text: string, sub: string, good: bool, arrow: string, plain: bool }
+export struct GameCardData { name: string, icon: image, has-icon: bool, flu: int, flu-label: string, flu-amber: bool, avg: string,
+    p1: string, line: string, area: string, foot: string, trend: Trend, show-trend: bool, selected: bool }
+export struct KpiData { label: string, value: string, unit: string, hint: string, trend: Trend }
+export struct Reason { title: string, text: string }
+export struct NoteLine { bold: string, rest: string }
+export struct Culprit { name: string, count: string }
+export struct SessionRow { game: string, icon: image, has-icon: bool, sub: string, avg: string, stutter: string, warn: bool,
+    flu: int, flu-label: string, flu-amber: bool, selected: bool }
+
+export global StatsData {
+    in property <string> state: "loading"; // loading | error | empty | ok
+    in property <string> error;
+    in property <[GameCardData]> games;
+    in property <[string]> tabs;
+    in property <int> tab;
+    in property <string> sel-title;
+    in property <[KpiData]> kpis;
+    in property <bool> why-show;
+    in property <string> why-lead;
+    in property <[Reason]> why;
+    in property <string> tl-lead;
+    in property <string> tl-state: "none"; // none | loading | few | ok
+    in property <LineChartData> tl-chart;
+    in property <[NoteLine]> tl-notes;
+    in property <bool> one;
+    in property <LineChartData> fps-chart;
+    in property <BarChartData> flu-chart;
+    in property <BarChartData> stutter-chart;
+    in property <[Culprit]> culprits;
+    in property <string> cpu-bold;
+    in property <[SessionRow]> sessions;
+    callback pick-tab(int);
+    callback pick-session(int);
+}
+
+component TrendText inherits HorizontalLayout {
+    in property <Trend> t;
+    spacing: 4px; alignment: start;
+    if root.t.plain: Text { text: root.t.text; color: Theme.ash; font-size: 12px; }
+    if !root.t.plain && root.t.text != "": VerticalLayout {
+        alignment: center;
+        Icon {
+            width: 12px; height: 12px; tint: root.t.good ? Theme.paper : Theme.amber;
+            source: root.t.arrow == "up" ? @image-url("icons/arrow-up.svg") : @image-url("icons/arrow-down.svg");
+        }
+    }
+    if !root.t.plain && root.t.text != "": Text { text: root.t.text; color: root.t.good ? Theme.paper : Theme.amber; font-size: 12px; font-weight: 600; }
+    if !root.t.plain && root.t.text != "": Text { text: "(" + root.t.sub + ")"; color: Theme.ash; font-size: 12px; }
+}
+
+/// Tarjeta (.surface rounded-2xl p-7): título, entradilla, leyenda a la derecha y el contenido debajo.
+component Card inherits Surface {
+    in property <string> title;
+    in property <string> lead;
+    in property <bool> amber: false;
+    in property <[LegendItem]> legend;
+    background: root.amber ? #fcd34d0f : @linear-gradient(180deg, #1c1c1c8c 0%, #0c0c0c80 55%, #05050599 100%);
+    VerticalLayout {
+        padding: 28px; spacing: 24px;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 4px; alignment: start;
+                SectionTitle { text: root.title; }
+                if root.lead != "": Small { text: root.lead; max-width: 672px; }
+            }
+            if root.legend.length > 0: Legend { items: root.legend; }
+        }
+        @children
+    }
+}
+
+component GameCard inherits Surface {
+    in property <GameCardData> g;
+    callback clicked();
+    selected: root.g.selected;
+    background: ta.has-hover ? @linear-gradient(180deg, #2424248c 0%, #12121280 55%, #05050599 100%) : @linear-gradient(180deg, #1c1c1c8c 0%, #0c0c0c80 55%, #05050599 100%);
+    VerticalLayout {
+        padding: 24px; spacing: 0;
+        HorizontalLayout {
+            spacing: 12px;
+            AppIcon { source: root.g.icon; has: root.g.has-icon; }
+            Text { text: root.g.name; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 17px; font-weight: 900; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; FluidezBadge { value: root.g.flu; label: root.g.flu-label; amber: root.g.flu-amber; } }
+        }
+        HorizontalLayout {
+            padding-top: 16px; spacing: 8px; alignment: start;
+            Text { text: root.g.avg; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 36px; font-weight: 900; vertical-alignment: bottom; }
+            VerticalLayout { padding-bottom: 6px; Text { text: L.t("Average FPS", "FPS de media"); color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
+        }
+        Text { text: root.g.p1; color: Theme.ash; font-size: 14px; }
+        Rectangle { height: 16px; }
+        Spark { height: 44px; vh: 44; line: root.g.line; area: root.g.area; }
+        HorizontalLayout {
+            padding-top: 12px; spacing: 12px;
+            Text { text: root.g.foot; color: Theme.ash; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.g.show-trend: TrendText { t: root.g.trend; }
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Kpi inherits Surface {
+    in property <KpiData> k;
+    VerticalLayout {
+        padding: 24px; spacing: 0; alignment: start;
+        Text { text: root.k.label; color: Theme.ash; font-size: 14px; wrap: word-wrap; }
+        HorizontalLayout {
+            padding-top: 12px; spacing: 8px; alignment: start;
+            Text { text: root.k.value; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 36px; font-weight: 900; vertical-alignment: bottom; }
+            if root.k.unit != "": VerticalLayout { padding-bottom: 6px; Text { text: root.k.unit; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
+        }
+        Rectangle { height: 8px; }
+        TrendText { t: root.k.trend; min-height: 20px; }
+        if root.k.hint != "": Text { text: root.k.hint; color: Theme.ash; font-size: 12px; wrap: word-wrap; }
+    }
+}
+
+export component StatsPage inherits VerticalLayout {
+    in property <length> page-width;
+    spacing: 0;
+    PageTitle { text: L.t("Sessions", "Sesiones"); }
+
+    if StatsData.state == "error": Text {
+        text: L.t("Could not read your sessions: ", "No se pudieron leer las partidas: ") + StatsData.error;
+        color: #fca5a5; font-size: 15px; wrap: word-wrap;
+    }
+    if StatsData.state == "loading": VerticalLayout { padding-top: 96px; alignment: center; HorizontalLayout { alignment: center; Spinner { width: 24px; height: 24px; } } }
+    if StatsData.state == "empty": VerticalLayout {
+        padding-top: 40px; alignment: start;
+        Surface {
+            max-width: 672px;
+            VerticalLayout {
+                padding: 32px; spacing: 8px; alignment: start;
+                Icon { source: @image-url("icons/chart.svg"); width: 32px; height: 32px; }
+                SectionTitle { text: L.t("No measured sessions yet", "Aún no hay partidas medidas"); }
+                Small { text: L.t("Turn on Game Mode and play for at least 5 minutes. When you close the game you will see how it went here.",
+                                  "Activa Game Mode y juega al menos 5 minutos. Al cerrar el juego verás aquí cómo te fue."); }
+                HorizontalLayout {
+                    alignment: start; padding-top: 16px;
+                    SolidButton { text: L.t("Go to Game Mode", "Ir a Game Mode"); has-icon: true; icon: @image-url("icons/gamepad.svg"); clicked => { Api.go("game-mode"); } }
+                }
+            }
+        }
+    }
+    if StatsData.state == "ok": VerticalLayout {
+        spacing: 0;
+        Lead {
+            text: L.t("How your games run, session by session. The smoothness (0 to 100) sums up how it feels: not just how many FPS, but whether there are drops and stutters.",
+                      "Cómo van tus juegos, partida a partida. La fluidez (0 a 100) resume lo suave que se siente: no solo cuántos FPS, sino si hay bajones y tirones.");
+            max-width: 720px;
+        }
+        Rectangle { height: 32px; }
+        GridLayout {
+            spacing: 16px;
+            for g[i] in StatsData.games: GameCard {
+                col: mod(i, 3); row: floor(i / 3);
+                g: g;
+                clicked => { StatsData.pick-tab(i); }
+            }
+            // relleno para que una sola tarjeta no ocupe todo el ancho
+            if StatsData.games.length < 3: Rectangle { col: 2; row: 0; }
+            if StatsData.games.length < 2: Rectangle { col: 1; row: 0; }
+        }
+        HorizontalLayout {
+            padding-top: 40px; spacing: 16px;
+            Text { text: StatsData.sel-title; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 24px; font-weight: 900; vertical-alignment: center; horizontal-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px; alignment: end;
+                for name[i] in StatsData.tabs: Rectangle {
+                    border-radius: self.height / 2;
+                    background: i == StatsData.tab ? Theme.paper : tta.has-hover ? #ffffff1a : #ffffff0d;
+                    width: tt.preferred-width + 32px; height: 36px;
+                    tt := Text { text: name; font-size: 14px; font-weight: 600; color: i == StatsData.tab ? #000 : tta.has-hover ? Theme.paper : Theme.ash; }
+                    tta := TouchArea { mouse-cursor: pointer; clicked => { StatsData.pick-tab(i); } }
+                }
+            }
+        }
+        Rectangle { height: 24px; }
+        HorizontalLayout {
+            spacing: 16px;
+            for k in StatsData.kpis: Kpi { k: k; horizontal-stretch: 1; preferred-width: 0px; }
+        }
+        if StatsData.why-show: VerticalLayout {
+            padding-top: 24px;
+            Card {
+                amber: true;
+                title: L.t("Why your last session was worse", "Por qué tu última partida fue peor");
+                lead: StatsData.why-lead;
+                VerticalLayout {
+                    spacing: 12px;
+                    for r in StatsData.why: Soft {
+                        VerticalLayout {
+                            padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 4px;
+                            Text { text: r.title; color: Theme.paper; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+                            Small { text: r.text; }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 24px; }
+        // ---- tu partida, segundo a segundo
+        Card {
+            title: L.t("Your session, second by second", "Tu partida, segundo a segundo");
+            lead: StatsData.tl-lead;
+            legend: [
+                { name: L.t("FPS in match", "FPS en partida"), tone: #f5f5f2, dashed: false },
+                { name: L.t("Slowest second", "Segundo más lento"), tone: #9b9b96, dashed: true },
+                { name: L.t("Outside the match", "Fuera de partida"), tone: #6e6e69, dashed: false }];
+            VerticalLayout {
+                if StatsData.tl-state == "none": Small { text: L.t("This session has no frame-by-frame measurement.", "Esta partida no tiene medición fotograma a fotograma."); }
+                if StatsData.tl-state == "loading": HorizontalLayout {
+                    height: 300px; alignment: center;
+                    Loading { text: L.t("Analyzing the session frame by frame…", "Analizando la partida fotograma a fotograma…"); }
+                }
+                if StatsData.tl-state == "few": Small { text: L.t("Not enough data from this session.", "No hay datos suficientes de esta partida."); }
+                if StatsData.tl-state == "ok": VerticalLayout {
+                    spacing: 16px;
+                    LineChart { height: 300px; data: StatsData.tl-chart; }
+                    VerticalLayout {
+                        spacing: 4px;
+                        for n in StatsData.tl-notes: HorizontalLayout {
+                            spacing: 0; alignment: start;
+                            if n.bold != "": Text { text: n.bold; color: Theme.paper; font-size: 14px; font-weight: 600; }
+                            Small { text: n.rest; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 24px; }
+        if StatsData.one: Card {
+            title: L.t("FPS in each session", "FPS en cada partida");
+            lead: L.t("On top, your average FPS. Below, the worst moments. When the two lines are close together, the game runs smooth.",
+                      "Arriba, tus FPS de media. Abajo, los peores momentos. Si las dos líneas están cerca, el juego va suave.");
+            legend: [{ name: L.t("Average", "Media"), tone: #f5f5f2, dashed: false }, { name: L.t("Worst moments", "Peores momentos"), tone: #9b9b96, dashed: true }];
+            LineChart { data: StatsData.fps-chart; }
+        }
+        if !StatsData.one: Card {
+            title: L.t("Smoothness in each session", "Fluidez en cada partida");
+            lead: L.t("Useful for comparing different games: 100 is perfectly smooth.", "Sirve para comparar juegos distintos: 100 es perfectamente suave.");
+            BarChart { data: StatsData.flu-chart; }
+        }
+        Rectangle { height: 24px; }
+        HorizontalLayout {
+            spacing: 24px;
+            Surface {
+                horizontal-stretch: 1; preferred-width: 0px;
+                VerticalLayout {
+                    padding: 28px; spacing: 24px; alignment: start;
+                    VerticalLayout {
+                        spacing: 4px;
+                        SectionTitle { text: L.t("Stutters per minute", "Tirones por minuto"); }
+                        Small { text: L.t("In amber, sessions with more than 15 per minute: that is where you feel them.", "En ámbar, las partidas con más de 15 por minuto: ahí ya se notan."); }
+                    }
+                    BarChart { data: StatsData.stutter-chart; }
+                }
+            }
+            Surface {
+                horizontal-stretch: 1; preferred-width: 0px;
+                VerticalLayout {
+                    padding: 28px; spacing: 24px; alignment: start;
+                    VerticalLayout {
+                        spacing: 4px;
+                        SectionTitle { text: L.t("What causes stutters", "Qué causa los tirones"); }
+                        Small { text: L.t("What ZDGE caught using the CPU right when the game hitched.", "Lo que ZDGE pilló usando la CPU justo cuando el juego se trabó."); }
+                    }
+                    if StatsData.culprits.length > 0: VerticalLayout {
+                        spacing: 12px;
+                        for c in StatsData.culprits: Soft {
+                            HorizontalLayout {
+                                padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                                Text { text: c.name; color: Theme.paper; font-size: 14px; font-weight: 600; horizontal-stretch: 1; }
+                                Text { text: c.count; color: Theme.ash; font-size: 14px; }
+                            }
+                        }
+                    }
+                    if StatsData.culprits.length == 0: HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout { padding-top: 2px; alignment: start; Icon { source: @image-url("icons/info.svg"); } }
+                        Small {
+                            horizontal-stretch: 1;
+                            text: L.t("Nothing yet. ZDGE started looking for them in this version: after your next session you will see here whether an app or driver is slowing your game.",
+                                      "Aún nada. ZDGE empezó a buscarlos en esta versión: tras tu próxima partida verás aquí si alguna app o driver frena tu juego.");
+                        }
+                    }
+                    if StatsData.cpu-bold != "": HorizontalLayout {
+                        spacing: 4px; alignment: start;
+                        Small { text: L.t("Your game was limited by the", "Tu juego estuvo limitado por la"); }
+                        Text { text: StatsData.cpu-bold; color: Theme.paper; font-size: 14px; font-weight: 600; }
+                        Small { text: L.t("most of the time.", "la mayor parte del tiempo."); }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 24px; }
+        Card {
+            title: L.t("Sessions", "Partidas");
+            lead: L.t("Most recent first.", "Las más recientes primero.");
+            VerticalLayout {
+                for s[i] in StatsData.sessions: Rectangle {
+                    border-radius: 16px;
+                    background: s.selected ? #ffffff12 : sta.has-hover ? #ffffff0d : transparent;
+                    height: 60px;
+                    if i > 0: Rectangle { x: 12px; y: 0; width: parent.width - 24px; height: 1px; background: #ffffff0d; }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px; spacing: 12px;
+                        VerticalLayout { alignment: center; AppIcon { width: 32px; height: 32px; source: s.icon; has: s.has-icon; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 2px;
+                            Text { text: s.game; color: Theme.paper; font-size: 14px; font-weight: 600; overflow: elide; }
+                            HorizontalLayout {
+                                spacing: 4px; alignment: start;
+                                VerticalLayout { alignment: center; Icon { source: @image-url("icons/timer.svg"); width: 12px; height: 12px; } }
+                                Text { text: s.sub; color: Theme.ash; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                        HorizontalLayout {
+                            width: 112px; alignment: end; spacing: 4px;
+                            Text { text: s.avg; color: Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "FPS"; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            width: 144px; alignment: end; spacing: 4px;
+                            Text { text: s.stutter; color: s.warn ? Theme.amber : Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: L.t("stutters/min", "tirones/min"); color: s.warn ? Theme.amber : Theme.ash; font-size: 14px; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            width: 176px; alignment: end;
+                            VerticalLayout { alignment: center; FluidezBadge { value: s.flu; label: s.flu-label; amber: s.flu-amber; } }
+                        }
+                    }
+                    sta := TouchArea { mouse-cursor: pointer; clicked => { StatsData.pick-session(i); } }
+                }
+            }
+        }
+    }
+}

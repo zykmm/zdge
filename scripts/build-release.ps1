@@ -6,7 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
-$version = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).version
+# La versión sale de la ventana nativa (native/Cargo.toml): ZDGE.exe ya no usa Tauri ni WebView2.
+$version = ((Get-Content native/Cargo.toml) -match '^version = ' | Select-Object -First 1) -replace '^version = "(.*)"$', '$1'
 $cache = Join-Path $root 'build/downloads'
 $stage = Join-Path $root ('build/package-' + [guid]::NewGuid().ToString('N'))
 $runtime = Join-Path $stage 'runtime'
@@ -27,11 +28,9 @@ function Download-Verified([string]$Url, [string]$Destination, [string]$Sha256) 
 }
 
 if (!$SkipCompile) {
-    Run-Native 'npm.cmd' @('ci','--prefix','ui')
-    Run-Native 'npm.cmd' @('run','build','--prefix','ui')
-    Run-Native 'cargo.exe' @('build','--release','--locked','--manifest-path','app/Cargo.toml')
+    Run-Native 'cargo.exe' @('build','--release','--locked','--manifest-path','native/Cargo.toml')
 }
-foreach ($required in @('ui/dist/index.html','app/target/release/zdge.exe','LICENSE')) {
+foreach ($required in @('native/target/release/zdge-native.exe','LICENSE')) {
     if (!(Test-Path -LiteralPath $required)) { throw "Missing build input: $required" }
 }
 
@@ -45,10 +44,8 @@ Run-Native $Python @('-m','pip','install','--disable-pip-version-check','--ignor
 
 $modules = @('appinfo','apps','audit','autostart','bench','cleanup','culprit','doctor','fixes','frames','gamemode','games','irq','matchlog','native','noise','pacing','paths','ui_server','zdge')
 foreach ($module in $modules) { Copy-Item -LiteralPath "$module.py" -Destination $stage }
-Copy-Item -LiteralPath 'app/target/release/zdge.exe' -Destination (Join-Path $stage 'ZDGE.exe')
+Copy-Item -LiteralPath 'native/target/release/zdge-native.exe' -Destination (Join-Path $stage 'ZDGE.exe')
 foreach ($file in @('config.default.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.es.md')) { Copy-Item -LiteralPath $file -Destination $stage }
-New-Item -ItemType Directory -Path (Join-Path $stage 'ui') | Out-Null
-Copy-Item -LiteralPath 'ui/dist' -Destination (Join-Path $stage 'ui') -Recurse
 Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, gamemode, zdge; print(1)')
 
 # Instalador propio (setup/): el paquete va dentro del .exe; ZDGE_PAYLOAD_BYTES alimenta la barra de progreso.

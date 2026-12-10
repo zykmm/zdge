@@ -1,0 +1,679 @@
+// ZDGE: ventana nativa (Slint), sin WebView. Copia el diseño de la interfaz web (ui/src: boost.css, ghost.css):
+// monocromo + un acento lima, cortes en ángulo, bordes de luz y el rotor del instalador. GPL-3.0-only.
+import "../fonts/Archivo-400.ttf";
+import "../fonts/Archivo-500.ttf";
+import "../fonts/Archivo-600.ttf";
+import "../fonts/Archivo-700.ttf";
+import "../fonts/Archivo-900.ttf";
+import "../fonts/ArchivoExpanded-900.ttf";
+import "../fonts/ArchivoDisplay-900.ttf";
+
+export global Theme {
+    out property <color> volt: #d4ff3d;
+    out property <color> heat: #ff4d2e;
+    out property <color> ash: #a3a3a3;
+    out property <color> graphite: #5c5c5c;
+    out property <color> paper: #ffffff;
+    out property <color> amber: #fcd34d;
+}
+
+export global L {
+    in-out property <bool> en: false;
+    public pure function t(en-text: string, es-text: string) -> string {
+        return L.en ? en-text : es-text;
+    }
+}
+
+export struct Tile {
+    icon: string,
+    label: string,
+    value: string,
+    unit: string,
+    hint: string,
+    line: string,
+    area: string,
+    amber: bool,
+}
+
+// ---------------------------------------------------------------- piezas
+
+/// Panel con dos esquinas cortadas (arriba a la derecha y abajo a la izquierda) y borde de luz, como .panel.cut.
+export component CutPanel inherits Rectangle {
+    in property <length> cut: 18px;
+    in property <bool> live: false;
+    in property <brush> fill: @linear-gradient(160deg, #161616dc 0%, #060606eb 100%);
+    property <float> w: self.width / 1px;
+    property <float> h: self.height / 1px;
+    property <float> c: self.cut / 1px;
+    Path {
+        x: 0; y: 0; width: root.width; height: root.height;
+        viewbox-width: root.w; viewbox-height: root.h;
+        fill: root.fill;
+        MoveTo { x: 0; y: 0; }
+        LineTo { x: root.w - root.c; y: 0; }
+        LineTo { x: root.w; y: root.c; }
+        LineTo { x: root.w; y: root.h; }
+        LineTo { x: root.c; y: root.h; }
+        LineTo { x: 0; y: root.h - root.c; }
+        Close { }
+    }
+    // la luz lima de la esquina de arriba a la izquierda (radial-gradient 520×320 en 0 0)
+    Rectangle {
+        x: 0; y: 0; width: min(root.width, 520px); height: min(root.height, 320px);
+        clip: true;
+        Rectangle {
+            x: -260px; y: -260px; width: 520px; height: 520px;
+            background: @radial-gradient(circle, #d4ff3d0d 0%, #d4ff3d00 60%);
+        }
+    }
+    Path {
+        x: 0; y: 0; width: root.width; height: root.height;
+        viewbox-width: root.w; viewbox-height: root.h;
+        stroke: root.live
+            ? @linear-gradient(135deg, #d4ff3de6 0%, #d4ff3d40 35%, #ffffff0f 70%, #d4ff3d73 100%)
+            : @linear-gradient(135deg, #d4ff3d80 0%, #ffffff1f 28%, #ffffff0d 62%, #ffffff24 100%);
+        stroke-width: 1px;
+        MoveTo { x: 0.5; y: 0.5; }
+        LineTo { x: root.w - root.c - 0.2; y: 0.5; }
+        LineTo { x: root.w - 0.5; y: root.c + 0.2; }
+        LineTo { x: root.w - 0.5; y: root.h - 0.5; }
+        LineTo { x: root.c + 0.2; y: root.h - 0.5; }
+        LineTo { x: 0.5; y: root.h - root.c - 0.2; }
+        Close { }
+    }
+    @children
+}
+
+/// Etiqueta en paralelogramo (.tag): volt, dim o heat.
+export component Tag inherits Rectangle {
+    in property <string> text;
+    in property <string> kind: "dim";
+    in property <bool> dot: false;
+    in property <bool> pulse: false;
+    property <color> bg: kind == "volt" ? Theme.volt : kind == "heat" ? #ff4d2e29 : #ffffff14;
+    property <color> fg: kind == "volt" ? #000 : kind == "heat" ? #ffa08a : Theme.ash;
+    height: 21px;
+    width: lay.preferred-width;
+    property <float> w: self.width / 1px;
+    property <float> h: self.height / 1px;
+    Path {
+        x: 0; y: 0; width: root.width; height: root.height;
+        viewbox-width: root.w; viewbox-height: root.h;
+        fill: root.bg;
+        MoveTo { x: 6; y: 0; }
+        LineTo { x: root.w; y: 0; }
+        LineTo { x: root.w - 6; y: root.h; }
+        LineTo { x: 0; y: root.h; }
+        Close { }
+    }
+    lay := HorizontalLayout {
+        padding-left: 14px; padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+        if root.dot: Rectangle {
+            y: (parent.height - 6px) / 2;
+            width: 6px; height: 6px; border-radius: 3px;
+            background: root.kind == "volt" ? #000 : root.fg;
+            opacity: root.pulse ? 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
+        }
+        Text {
+            text: root.text;
+            color: root.fg;
+            font-size: 11px; font-weight: 900; letter-spacing: 1.1px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Icon inherits Image {
+    in property <color> tint: Theme.ash;
+    width: 16px; height: 16px;
+    colorize: self.tint;
+}
+
+/// Botón fantasma (.btn-ghost): píldora de cristal.
+export component GhostButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <bool> icon-after: false;
+    in property <length> pad-x: 20px;
+    in property <length> pad-y: 12px;
+    callback clicked();
+    border-radius: self.height / 2;
+    background: ta.pressed ? @linear-gradient(180deg, #ffffff10 0%, #ffffff05 100%) : @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
+    border-width: 1px;
+    border-color: ta.has-hover ? #ffffff4d : #ffffff1f;
+    width: lay.preferred-width;
+    height: lay.preferred-height;
+    animate border-color { duration: 200ms; }
+    lay := HorizontalLayout {
+        padding-left: root.pad-x; padding-right: root.pad-x;
+        padding-top: root.pad-y; padding-bottom: root.pad-y;
+        spacing: 8px;
+        if root.has-icon && !root.icon-after: Icon { source: root.icon; tint: Theme.paper; y: (parent.height - 16px) / 2; }
+        Text { text: root.text; color: Theme.paper; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+        if root.has-icon && root.icon-after: Icon { source: root.icon; tint: Theme.paper; y: (parent.height - 16px) / 2; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// Botón principal lima, inclinado (.btn-boost).
+export component BoostButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> busy: false;
+    callback clicked();
+    height: 52px;
+    width: lay.preferred-width;
+    property <float> w: self.width / 1px;
+    property <float> h: self.height / 1px;
+    Path {
+        x: 0; y: 0; width: root.width; height: root.height;
+        viewbox-width: root.w; viewbox-height: root.h;
+        fill: @linear-gradient(180deg, #e6ff7a 0%, #d4ff3d 45%, #b5ea12 100%);
+        MoveTo { x: 10; y: 0; }
+        LineTo { x: root.w; y: 0; }
+        LineTo { x: root.w - 10; y: root.h; }
+        LineTo { x: 0; y: root.h; }
+        Close { }
+    }
+    lay := HorizontalLayout {
+        padding-left: 30px; padding-right: 30px;
+        spacing: 10px;
+        Text { text: root.text; color: #000; font-size: 16px; font-weight: 900; vertical-alignment: center; }
+        Image {
+            source: @image-url("icons/arrow-right.svg");
+            colorize: #000; width: 20px; height: 20px; y: (parent.height - 20px) / 2;
+        }
+    }
+    opacity: root.busy ? 0.6 : (ta.pressed ? 0.85 : 1);
+    ta := TouchArea { mouse-cursor: pointer; clicked => { if !root.busy { root.clicked(); } } }
+}
+
+/// La marca de ZDGE: tres carriles; el del juego (lima) cruza en diagonal (logo.jsx).
+export component Mark inherits Rectangle {
+    in property <color> ink: Theme.paper;
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; commands: "M8 8H44L36 20H8Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; opacity: 0.55; commands: "M48 8H56V20H40Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: Theme.volt; commands: "M16 26H56L48 38H8Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; opacity: 0.55; commands: "M8 44H24L16 56H8Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; commands: "M28 44H56V56H20Z"; }
+}
+
+/// El rotor del instalador. mode: active (rápido), ready (lento), off (quieto), warn (rojo, lento).
+/// Solo pide fotogramas mientras gira; quieto («off») no redibuja nada.
+export component Rotor inherits Rectangle {
+    in property <string> mode: "ready";
+    property <duration> spin: root.mode == "active" ? 1.8s : root.mode == "warn" ? 20s : 9s;
+    property <float> turns: root.mode == "off" ? 0 : animation-tick() / root.spin;
+    property <string> tone: root.mode == "warn" ? "heat" : "volt";
+    width: 160px; height: 160px;
+    Image {
+        width: root.width; height: root.height; source: @image-url("img/rotor-outer.svg");
+        transform-rotation: -root.turns / 1.8 * 360deg;
+    }
+    Image { width: root.width; height: root.height; source: @image-url("img/rotor-track.svg"); }
+    Image {
+        width: root.width; height: root.height;
+        source: root.tone == "heat" ? @image-url("img/rotor-arc-heat.svg") : @image-url("img/rotor-arc-volt.svg");
+        colorize: root.mode == "off" ? #ffffff2e : transparent;
+        transform-rotation: root.turns * 360deg;
+    }
+    Image {
+        width: root.width; height: root.height; source: @image-url("img/rotor-fast.svg");
+        transform-rotation: root.turns * 3 * 360deg;
+    }
+    Image {
+        width: root.width; height: root.height;
+        source: root.tone == "heat" ? @image-url("img/rotor-inner-heat.svg") : @image-url("img/rotor-inner-volt.svg");
+        colorize: root.mode == "off" ? #ffffff2e : transparent;
+        transform-rotation: -root.turns / 1.8 * 360deg;
+    }
+    // núcleo: círculo oscuro con luz arriba
+    Rectangle {
+        width: root.width * 0.46; height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, #262626 0%, #050505 70%);
+        border-width: 1px; border-color: #ffffff12;
+        drop-shadow-color: #000; drop-shadow-blur: 24px; drop-shadow-offset-y: 16px;
+        @children
+    }
+}
+
+/// Minigráfico: línea + degradado debajo (charts.jsx Sparkline). line/area vienen hechos de Rust (viewbox 200 × h).
+export component Spark inherits Rectangle {
+    in property <string> line;
+    in property <string> area;
+    in property <float> vh: 36;
+    in property <color> tone: #f5f5f2;
+    if root.line != "": Path {
+        width: root.width; height: root.height;
+        viewbox-width: 200; viewbox-height: root.vh; fit: fill;
+        commands: root.area;
+        fill: @linear-gradient(180deg, root.tone.with-alpha(0.28) 0%, root.tone.with-alpha(0) 100%);
+    }
+    if root.line != "": Path {
+        width: root.width; height: root.height;
+        viewbox-width: 200; viewbox-height: root.vh; fit: fill;
+        commands: root.line;
+        stroke: root.tone; stroke-width: 2px;
+    }
+}
+
+export component Readout inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <bool> warn: false;
+    in property <bool> first: false;
+    height: 50px;
+    if !root.first: Rectangle { y: 0; height: 1px; background: #ffffff12; }
+    HorizontalLayout {
+        alignment: space-between;
+        Text { text: root.label; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: root.value; color: root.warn ? Theme.amber : Theme.paper; font-size: 24px; font-weight: 700; vertical-alignment: center; horizontal-alignment: right; }
+            Text { text: root.unit; color: Theme.ash; font-size: 12px; width: 32px; vertical-alignment: center; }
+        }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> current;
+    callback clicked();
+    height: 40px;
+    border-radius: 12px;
+    background: root.current ? @linear-gradient(180deg, #ffffff1f 0%, #ffffff0a 100%) : (ta.has-hover ? #ffffff0a : transparent);
+    border-width: root.current ? 1px : 0;
+    border-color: #ffffff1a;
+    animate background { duration: 250ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 12px;
+        Icon { source: root.icon; tint: root.current ? Theme.paper : Theme.ash; y: 12px; }
+        Text { text: root.text; color: root.current ? Theme.paper : Theme.ash; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component WinButton inherits Rectangle {
+    in property <string> kind; // min, max, close
+    callback clicked();
+    width: 32px; height: 32px; border-radius: 8px;
+    background: ta.has-hover ? (root.kind == "close" ? Theme.heat : #ffffff1a) : transparent;
+    property <color> ink: ta.has-hover ? Theme.paper : Theme.ash;
+    if root.kind == "min": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: root.ink; stroke-width: 1.4px; commands: "M1 5h8"; }
+    if root.kind == "max": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: root.ink; stroke-width: 1.3px; commands: "M1.2 1.2h7.6v7.6h-7.6z"; }
+    if root.kind == "close": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: root.ink; stroke-width: 1.4px; commands: "M1.5 1.5l7 7M8.5 1.5l-7 7"; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+/// El texto del hero (home.jsx): etiqueta, titular inclinado, explicación, chips, botones y avisos.
+export component HeroCopy inherits VerticalLayout {
+    in property <string> badge-text;
+    in property <string> badge-kind;
+    in property <bool> live;
+    in property <string> title;
+    in property <length> title-size: 44px;
+    in property <string> lead;
+    in property <[string]> chips;
+    in property <string> mode;
+    in property <bool> busy;
+    in property <string> note;
+    in property <bool> show-outdated;
+    callback run(string);
+    callback go(string);
+    alignment: start;
+    spacing: 0;
+    HorizontalLayout { alignment: start; Tag { text: root.badge-text; kind: root.badge-kind; dot: true; pulse: root.live; } }
+    Rectangle { height: 20px; }
+    Text { text: root.title; font-family: "Archivo Display"; font-size: root.title-size; color: Theme.paper; wrap: word-wrap; letter-spacing: -1px; }
+    if root.lead != "": Rectangle { height: 16px; }
+    if root.lead != "": Text { text: root.lead; color: Theme.ash; font-size: 15px; wrap: word-wrap; max-width: 560px; }
+    if root.chips.length > 0: Rectangle { height: 24px; }
+    if root.chips.length > 0: HorizontalLayout {
+        spacing: 8px; alignment: start;
+        for c in root.chips: Tag { text: c; kind: "dim"; }
+    }
+    Rectangle { height: 32px; }
+    HorizontalLayout {
+        spacing: 12px; alignment: start;
+        if root.mode == "setup" || root.mode == "stopped": BoostButton {
+            text: root.mode == "stopped" ? L.t("Start Game Mode", "Arrancar Game Mode") : L.t("Activate Game Mode", "Activar Game Mode");
+            busy: root.busy;
+            clicked => { root.run("gm_install"); }
+        }
+        if root.mode == "off": GhostButton {
+            text: L.t("Open Task Manager", "Abrir Administrador de tareas"); icon: @image-url("icons/power.svg");
+            pad-x: 24px;
+            clicked => { root.run("gm_open_taskmgr"); }
+        }
+        GhostButton {
+            text: L.t("Game Mode settings", "Ajustes de Game Mode"); icon: @image-url("icons/sliders.svg");
+            clicked => { root.go("game-mode"); }
+        }
+    }
+    if root.show-outdated: Rectangle { height: 20px; }
+    if root.show-outdated: Text {
+        text: L.t("ZDGE was updated. The new version takes effect as soon as you finish this match.", "ZDGE se actualizó. Lo nuevo empezará a funcionar en cuanto termines esta partida.");
+        color: Theme.ash; font-size: 14px; wrap: word-wrap; max-width: 576px;
+    }
+    if root.note != "": Rectangle { height: 20px; }
+    if root.note != "": HorizontalLayout {
+        spacing: 8px; alignment: start;
+        Icon { source: @image-url("icons/warn.svg"); y: 2px; }
+        Text { text: root.note; color: Theme.ash; font-size: 14px; wrap: word-wrap; max-width: 560px; }
+    }
+}
+
+
+// ---------------------------------------------------------------- más piezas comunes (ghost.css / boost.css)
+
+/// Las acciones de la ventana: cualquier pantalla puede navegar o pedir algo al motor.
+export global Api {
+    callback go(string);
+    callback open-url(string);
+}
+
+/// .surface: cristal oscuro con borde interior y brillo arriba.
+export component Surface inherits Rectangle {
+    in property <bool> selected: false;
+    border-radius: 16px;
+    background: @linear-gradient(180deg, #1c1c1c8c 0%, #0c0c0c80 55%, #05050599 100%);
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? #ffffff99 : #ffffff14;
+    Rectangle {
+        x: root.border-radius / 2; y: 0; width: parent.width - root.border-radius; height: 1px;
+        background: #ffffff24;
+    }
+    @children
+}
+
+/// Caja tenue (bg-white/5, rounded-2xl).
+export component Soft inherits Rectangle {
+    in property <bool> hover: false;
+    border-radius: 16px;
+    background: root.hover ? #ffffff1a : #ffffff0d;
+    @children
+}
+
+/// Spinner (LoaderCircle girando).
+export component Spinner inherits Rectangle {
+    in property <color> tint: Theme.ash;
+    width: 16px; height: 16px;
+    Image {
+        width: parent.width; height: parent.height;
+        source: @image-url("icons/loader.svg");
+        colorize: root.tint;
+        transform-rotation: (animation-tick() / 1s) * 360deg;
+    }
+}
+
+/// Botón blanco sólido (.btn-solid).
+export component SolidButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> busy: false;
+    in property <bool> enabled: true;
+    in property <length> pad-x: 24px;
+    in property <length> pad-y: 13px;
+    callback clicked();
+    border-radius: self.height / 2;
+    background: @linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%);
+    width: lay.preferred-width;
+    height: lay.preferred-height;
+    opacity: !root.enabled ? 0.5 : ta.pressed ? 0.85 : 1;
+    lay := HorizontalLayout {
+        padding-left: root.pad-x; padding-right: root.pad-x; padding-top: root.pad-y; padding-bottom: root.pad-y;
+        spacing: 8px;
+        if root.busy: VerticalLayout { alignment: center; Spinner { tint: #000; } }
+        if !root.busy && root.has-icon: VerticalLayout { alignment: center; Icon { source: root.icon; tint: #000; } }
+        Text { text: root.text; color: #000; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea { enabled: root.enabled && !root.busy; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// Píldora fantasma pequeña (btn btn-ghost px-4 py-2 text-sm), con icono opcional y estado desactivado.
+export component SmallGhost inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> busy: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    border-radius: self.height / 2;
+    background: @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
+    border-width: 1px;
+    border-color: ta.has-hover && root.enabled ? #ffffff4d : #ffffff1f;
+    width: lay.preferred-width;
+    height: lay.preferred-height;
+    opacity: root.enabled ? 1 : 0.5;
+    lay := HorizontalLayout {
+        padding-left: root.text == "" ? 10px : 16px; padding-right: root.text == "" ? 10px : 16px;
+        padding-top: 8px; padding-bottom: 8px; spacing: 8px;
+        if root.busy: VerticalLayout { alignment: center; Spinner { tint: Theme.paper; } }
+        if !root.busy && root.has-icon: VerticalLayout { alignment: center; Icon { source: root.icon; tint: Theme.paper; } }
+        if root.text != "": Text { text: root.text; color: Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea { enabled: root.enabled && !root.busy; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// Botón rojo de acción destructiva confirmada (.btn-danger).
+export component DangerButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    border-radius: 10px;
+    background: ta.has-hover ? #ff6a50 : Theme.heat;
+    width: lay.preferred-width; height: lay.preferred-height;
+    lay := HorizontalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 8px;
+        Text { text: root.text; color: #fff; font-size: 14px; font-weight: 700; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// Interruptor (.switch): píldora oscura; encendida, lima con el botón a la derecha.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    callback toggled(bool);
+    width: 48px; height: 26px; border-radius: 13px;
+    background: root.on ? Theme.volt : #0000008c;
+    border-width: 1px; border-color: root.on ? Theme.volt : #ffffff1f;
+    animate background { duration: 200ms; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 4px : 4px;
+        y: (parent.height - self.height) / 2;
+        width: 18px; height: 18px; border-radius: 9px;
+        background: root.on ? @linear-gradient(180deg, #1a1a1a 0%, #000000 100%) : @linear-gradient(180deg, #d4d4d4 0%, #8f8f8f 100%);
+        animate x { duration: 250ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+}
+
+/// Casilla (.check).
+export component Check inherits Rectangle {
+    in property <bool> checked;
+    width: 18px; height: 18px; border-radius: 5px;
+    background: root.checked ? Theme.volt : #0000008c;
+    border-width: 1px; border-color: root.checked ? Theme.volt : #ffffff40;
+    if root.checked: Path {
+        width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12;
+        stroke: #000; stroke-width: 2px; commands: "M2.5 6.2l2.4 2.4 4.6-5";
+    }
+}
+
+/// Barra fina inclinada (.gauge). value 0..1; pulse: late cuando aún no hay valor.
+export component Gauge inherits Rectangle {
+    in property <float> value;
+    in property <bool> pulse: false;
+    in property <bool> hot: false;
+    height: 6px;
+    property <float> w: self.width / 1px;
+    Path {
+        width: root.width; height: root.height; viewbox-width: root.w; viewbox-height: 6;
+        fill: #ffffff0f;
+        MoveTo { x: 3; y: 0; } LineTo { x: root.w; y: 0; } LineTo { x: root.w - 3; y: 6; } LineTo { x: 0; y: 6; } Close { }
+    }
+    Rectangle {
+        x: 0; height: parent.height; clip: true;
+        width: parent.width * clamp(root.pulse && root.value <= 0 ? 1 : root.value, 0, 1);
+        opacity: root.pulse ? 0.45 + 0.55 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
+        animate width { duration: 600ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        Rectangle {
+            x: 0; width: root.width;
+            background: root.hot ? @linear-gradient(90deg, #ff8a3d 0%, #ff4d2e 100%) : @linear-gradient(90deg, #9fd400 0%, #d4ff3d 100%);
+        }
+    }
+}
+
+/// Barra de progreso redondeada (h-2 rounded-full bg-white/10).
+export component Progress inherits Rectangle {
+    in property <float> value;
+    in property <color> tone: Theme.paper;
+    height: 8px; border-radius: 4px; background: #ffffff1a; clip: true;
+    Rectangle {
+        x: 0; height: parent.height; border-radius: 4px; background: root.tone;
+        width: parent.width * clamp(root.value, 0, 1);
+        animate width { duration: 300ms; easing: ease-out; }
+    }
+}
+
+/// Título grande de página (display-x text-5xl, inclinado).
+export component PageTitle inherits Text {
+    font-family: "Archivo Display"; font-size: 48px; color: Theme.paper; wrap: word-wrap;
+    letter-spacing: -1.2px;
+}
+
+/// Entradilla (.lead).
+export component Lead inherits Text {
+    color: Theme.ash; font-size: 15px; wrap: word-wrap;
+}
+
+/// Título de bloque (.section-title / wide text-xl).
+export component SectionTitle inherits Text {
+    font-family: "Archivo Expanded"; font-weight: 900; font-size: 20px; color: Theme.paper; wrap: word-wrap;
+}
+
+/// Texto pequeño en ceniza.
+export component Small inherits Text {
+    color: Theme.ash; font-size: 14px; wrap: word-wrap;
+}
+
+/// Icono de una app: el suyo o un recuadro con una ventana.
+export component AppIcon inherits Rectangle {
+    in property <image> source;
+    in property <bool> has: false;
+    width: 40px; height: 40px;
+    if root.has: Image { width: parent.width; height: parent.height; source: root.source; image-fit: contain; }
+    if !root.has: Rectangle {
+        border-radius: 12px;
+        background: @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
+        border-width: 1px; border-color: #ffffff1a;
+        Icon { source: @image-url("icons/app-window.svg"); width: parent.width / 2; height: parent.height / 2; }
+    }
+}
+
+/// Recuadro de icono de una función (size-12 rounded-2xl): blanco si está activa.
+export component FeatureIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> on;
+    width: 48px; height: 48px; border-radius: 16px;
+    background: root.on ? @linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%) : @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
+    border-width: root.on ? 0 : 1px; border-color: #ffffff1a;
+    Icon { source: root.icon; width: 24px; height: 24px; tint: root.on ? #000 : Theme.ash; }
+}
+
+/// Etiqueta redonda gris (rounded-full bg-white/10 px-2 text-xs).
+export component Badge inherits Rectangle {
+    in property <string> text;
+    border-radius: self.height / 2; background: #ffffff1a;
+    width: t.preferred-width + 16px; height: t.preferred-height + 4px;
+    t := Text { text: root.text; color: Theme.ash; font-size: 12px; }
+}
+
+/// Fluidez: «80 Muy fluido» en blanco (o ámbar si va mal).
+export component FluidezBadge inherits Rectangle {
+    in property <int> value;
+    in property <string> label;
+    in property <bool> amber;
+    in property <bool> big: false;
+    border-radius: self.height / 2;
+    background: root.amber ? Theme.amber : Theme.paper;
+    width: lay.preferred-width; height: lay.preferred-height;
+    lay := HorizontalLayout {
+        padding-left: root.big ? 12px : 8px; padding-right: root.big ? 12px : 8px;
+        padding-top: root.big ? 6px : 4px; padding-bottom: root.big ? 6px : 4px; spacing: 6px;
+        Text { text: root.value; color: #000; font-weight: 700; font-size: root.big ? 14px : 12px; }
+        Text { text: root.label; color: #000; font-size: root.big ? 14px : 12px; }
+    }
+}
+
+/// Selector segmentado (.lang-toggle) de hasta 3 opciones.
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback picked(int);
+    property <length> seg: 64px;
+    height: 32px; width: root.options.length * root.seg + 6px; border-radius: 16px;
+    background: #ffffff0f; border-width: 1px; border-color: #ffffff0f;
+    Rectangle {
+        x: 3px + root.current * root.seg; y: 3px; width: root.seg; height: parent.height - 6px; border-radius: self.height / 2;
+        background: Theme.paper;
+        animate x { duration: 250ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    }
+    for o[i] in root.options: Text {
+        x: 3px + i * root.seg; width: root.seg; height: parent.height;
+        text: o; horizontal-alignment: center; vertical-alignment: center;
+        font-size: 12px; font-weight: 700; color: i == root.current ? #000 : Theme.ash;
+        TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
+    }
+}
+
+/// Caja de texto con icono de lupa (.field-search).
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited(string);
+    callback accepted(string);
+    height: 40px; border-radius: 12px;
+    background: inp.has-focus ? #ffffff12 : #ffffff0d;
+    border-width: 1px; border-color: inp.has-focus ? #d4ff3d80 : #ffffff14;
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 10px;
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/search.svg"); } }
+        Rectangle {
+            horizontal-stretch: 1;
+            if root.text == "": Text {
+                width: parent.width; height: parent.height;
+                text: root.placeholder; color: Theme.graphite; font-size: 14px; vertical-alignment: center; overflow: elide;
+            }
+            inp := TextInput {
+                width: parent.width; height: parent.height;
+                text <=> root.text; color: Theme.paper; font-size: 14px; vertical-alignment: center; single-line: true;
+                selection-background-color: Theme.paper; selection-foreground-color: #000;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+    }
+}
+
+/// Aviso en ámbar con icono.
+export component Warn inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> tone: Theme.amber;
+    spacing: 8px; alignment: start;
+    VerticalLayout { padding-top: 2px; alignment: start; Icon { source: @image-url("icons/warn.svg"); tint: root.tone; } }
+    Text { text: root.text; color: root.tone; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; }
+}
+
+/// «Cargando…» con spinner.
+export component Loading inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 8px; alignment: start;
+    VerticalLayout { alignment: center; Spinner { } }
+    Text { text: root.text; color: Theme.ash; font-size: 15px; vertical-alignment: center; }
+}
