@@ -30,6 +30,12 @@ export component AppWindow inherits Window {
     in property <string> card-label;
     in property <string> card-tone: "paper";
     in property <string> version: "v1.1";
+    // versión nueva en GitHub (pages::render_update)
+    in property <bool> update-show;
+    in property <string> update-text;
+    in property <bool> update-busy;
+    in property <float> update-pct;
+    callback update-now();
     in-out property <length> scroll-y: 0;
 
     callback set-lang(bool);
@@ -85,6 +91,23 @@ export component AppWindow inherits Window {
                 NavItem { icon: @image-url("icons/scroll.svg"); text: L.t("History", "Historial"); current: root.route == "history"; clicked => { Api.go("history"); } }
                 NavItem { icon: @image-url("icons/help.svg"); text: L.t("Help", "Ayuda"); current: root.route == "help"; clicked => { Api.go("help"); } }
                 Rectangle { vertical-stretch: 1; }
+                // versión nueva: se descarga, se verifica y el instalador actualiza en su sitio
+                if root.update-show: CutPanel {
+                    cut: 10px;
+                    height: 60px;
+                    Rectangle {
+                        x: 0; y: parent.height - 2px; height: 2px;
+                        width: parent.width * (root.update-busy ? root.update-pct : 1);
+                        background: Theme.volt;
+                        animate width { duration: 300ms; }
+                    }
+                    VerticalLayout {
+                        padding: 12px; spacing: 4px; alignment: center;
+                        Text { text: L.t("UPDATE", "ACTUALIZACIÓN"); color: Theme.volt; font-size: 11px; font-weight: 700; letter-spacing: 1.1px; }
+                        Text { text: root.update-text; color: Theme.paper; font-size: 13px; font-weight: 600; overflow: elide; }
+                    }
+                    TouchArea { mouse-cursor: root.update-busy ? default : pointer; clicked => { if !root.update-busy { root.update-now(); } } }
+                }
                 // tarjeta de Game Mode (EngineCard)
                 CutPanel {
                     cut: 10px;

@@ -70,7 +70,7 @@ def unregister() -> None:
 
 def code_mtime(root: Path) -> float:
     """Última vez que cambió el código del motor (la interfaz, ui_server.py y appinfo.py, no cuenta)."""
-    skip = {"test_zdge.py", "ui_server.py", "appinfo.py"}
+    skip = {"test_zdge.py", "ui_server.py", "appinfo.py", "updater.py"}
     return max((p.stat().st_mtime for p in root.glob("*.py") if p.name not in skip), default=0.0)
 
 

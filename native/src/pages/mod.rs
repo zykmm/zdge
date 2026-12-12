@@ -7,6 +7,7 @@ pub mod net;
 pub mod stats;
 pub mod tools;
 
+use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::{App, State};
@@ -15,6 +16,27 @@ use crate::{AppWindow, Motion, L};
 
 pub fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
+}
+
+/// La tarjeta de actualización de la barra lateral: solo cuando GitHub tiene una versión más nueva.
+fn render_update(ui: &AppWindow, st: &State) {
+    let en = st.en;
+    let u = st.update.as_ref();
+    let get = |k: &str| u.map(|v| crate::fmt::s(v, k).to_string()).unwrap_or_default();
+    let available = u.is_some_and(|v| crate::fmt::b(v, "available"));
+    let (state, latest) = (get("state"), get("latest"));
+    let pct = u.and_then(|v| v.get("pct")).and_then(Value::as_f64).unwrap_or(0.0);
+    let text = match state.as_str() {
+        "downloading" => if en { format!("Downloading {pct:.0} %") } else { format!("Descargando {pct:.0} %") },
+        "starting" => t(en, "Opening the installer…", "Abriendo el instalador…"),
+        "error" if get("error") == "cancelled" => t(en, "Cancelled · click to retry", "Cancelado · pulsa para reintentar"),
+        "error" => t(en, "Could not update · click to retry", "No se pudo · pulsa para reintentar"),
+        _ => if en { format!("v{latest} available · click to update") } else { format!("v{latest} disponible · pulsa para actualizar") },
+    };
+    ui.set_update_show(available);
+    ui.set_update_text(text.into());
+    ui.set_update_busy(matches!(state.as_str(), "downloading" | "starting"));
+    ui.set_update_pct((pct / 100.0) as f32);
 }
 
 pub fn render(ui: &AppWindow, st: &State) {
@@ -54,6 +76,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         "active" if !game.is_empty() => (t(en, &format!("Game Mode optimizing {game}"), &format!("Game Mode optimizando {game}")), false),
         _ => (t(en, "Game Mode on: waiting for a game", "Game Mode activo: esperando un juego"), false),
     };
+    render_update(ui, st);
     ui.set_status_text(top.into());
     ui.set_status_warn(warn);
     ui.set_card_label(card.into());

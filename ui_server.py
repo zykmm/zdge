@@ -33,7 +33,6 @@ import paths  # noqa: E402
 DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
 UI_SETTINGS = DATA / "ui_settings.json"
-VERSION = "1.1.7"
 TOKEN = os.environ.get("ZDGE_UI_TOKEN") or secrets.token_urlsafe(24)  # ZDGE.exe pasa el suyo por esta variable
 EVENTS: list[queue.Queue] = []
 LAST_PING = [time.time()]
@@ -45,6 +44,9 @@ import bench  # noqa: E402
 import frames  # noqa: E402
 import matchlog  # noqa: E402
 import native  # noqa: E402
+import updater  # noqa: E402
+
+VERSION = updater.current_version(ROOT)  # un solo sitio: version.txt del instalador (o native/Cargo.toml)
 
 
 def emit(event: str, payload) -> None:
@@ -1506,7 +1508,48 @@ def open_url(a):
         os.startfile(url)
 
 
+# ---------------------------------------------------------------- actualizaciones (updater.py)
+
+UPDATE = {"state": "", "pct": 0, "error": ""}  # "" | downloading | starting | error
+_UPDATE_LOCK = threading.Lock()
+
+
+def update_check(a=None):
+    info = updater.check(ROOT, DATA, force=bool((a or {}).get("force")))
+    return {**info, **UPDATE}
+
+
+def update_install(_a=None):
+    """Descarga y verifica en segundo plano (puede tardar más que una petición); avisa por update://progress."""
+    if not _UPDATE_LOCK.acquire(blocking=False):
+        return dict(UPDATE)
+    info = updater.check(ROOT, DATA)
+    if not info.get("available"):
+        _UPDATE_LOCK.release()
+        raise RuntimeError("No update available / No hay ninguna actualización.")
+
+    def work():
+        def set_(**kw):
+            UPDATE.update(kw)
+            emit("update://progress", dict(UPDATE))
+        try:
+            set_(state="downloading", pct=0, error="")
+            exe = updater.download(info, DATA / "update",
+                                   lambda got, total: set_(pct=round(100 * got / total) if total else 0))
+            set_(state="starting", pct=100)
+            if not updater.run_setup(exe):
+                set_(state="error", error="cancelled")
+        except Exception as e:
+            set_(state="error", error=str(e))
+        finally:
+            _UPDATE_LOCK.release()
+    threading.Thread(target=work, daemon=True).start()
+    return {"state": "downloading", "pct": 0, "error": ""}
+
+
 COMMANDS = {
+    "update_check": update_check,
+    "update_install": update_install,
     "system_stats": system_stats,
     "app_version": lambda a: VERSION,
     "open_url": open_url,

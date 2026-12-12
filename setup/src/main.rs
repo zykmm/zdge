@@ -32,22 +32,84 @@ fn elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-/// La entrada de «Aplicaciones instaladas»: de todo el PC (administrador) o solo de este usuario.
-fn uninstall_key() -> &'static str {
-    if elevated() {
-        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZDGE"
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(hkey: isize, sub: *const u16, value: *const u16, flags: u32, ty: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+}
+
+const HKCU: isize = 0x8000_0001u32 as i32 as isize;
+const HKLM: isize = 0x8000_0002u32 as i32 as isize;
+const UNINSTALL_SUB: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZDGE";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Un valor de texto del registro (vista de 64 bits), o None.
+fn reg_str(hive: isize, sub: &str, name: &str) -> Option<String> {
+    let (sub, name) = (wide(sub), wide(name));
+    let mut buf = vec![0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: búfer propio con su tamaño en bytes; RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY.
+    let rc = unsafe {
+        RegGetValueW(hive, sub.as_ptr(), name.as_ptr(), 0x2 | 0x1_0000, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
+    };
+    if rc != 0 {
+        return None;
+    }
+    let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+}
+
+/// Una instalación de ZDGE que ya está en el PC: dónde, si es solo de este usuario y qué versión.
+struct Existing {
+    dir: PathBuf,
+    per_user: bool,
+    version: String,
+}
+
+/// Las instalaciones que hay (la de todo el PC primero). Solo cuentan las que siguen teniendo ZDGE.exe.
+fn existing() -> Vec<Existing> {
+    [(HKLM, false), (HKCU, true)]
+        .into_iter()
+        .filter_map(|(hive, per_user)| {
+            let dir = PathBuf::from(reg_str(hive, UNINSTALL_SUB, "InstallLocation")?);
+            dir.join("ZDGE.exe").is_file().then(|| Existing {
+                dir,
+                per_user,
+                version: reg_str(hive, UNINSTALL_SUB, "DisplayVersion").unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// ¿Esta carpeta es una instalación solo para el usuario (dentro de %LOCALAPPDATA%)? De eso, y no de con qué permisos
+/// corre el instalador, depende dónde van la entrada de «Aplicaciones instaladas» y el acceso del menú Inicio: así un
+/// administrador que desinstala una copia de usuario no deja restos.
+fn per_user(dir: &Path) -> bool {
+    env::var("LOCALAPPDATA")
+        .map(|l| dir.to_string_lossy().to_lowercase().starts_with(&l.to_lowercase()))
+        .unwrap_or(false)
+}
+
+/// La entrada de «Aplicaciones instaladas»: de todo el PC o solo de este usuario.
+fn uninstall_key(dir: &Path) -> String {
+    format!("{}\\{UNINSTALL_SUB}", if per_user(dir) { "HKCU" } else { "HKLM" })
+}
+
+/// El menú Inicio de todos o el de este usuario.
+fn start_menu_ps(dir: &Path) -> &'static str {
+    if per_user(dir) {
+        "(Join-Path ([Environment]::GetFolderPath('Programs')) 'ZDGE.lnk')"
     } else {
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZDGE"
+        "(Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\ZDGE.lnk')"
     }
 }
 
-/// El menú Inicio de todos (administrador) o el de este usuario.
-fn start_menu_ps() -> &'static str {
-    if elevated() {
-        "(Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\ZDGE.lnk')"
-    } else {
-        "(Join-Path ([Environment]::GetFolderPath('Programs')) 'ZDGE.lnk')"
-    }
+/// ZDGE está instalado para todo el PC y este instalador corre sin administrador: actualizar a otra carpeta dejaría
+/// dos copias (y la tarea del motor seguiría arrancando la vieja). Hace falta el permiso de administrador.
+fn needs_admin() -> bool {
+    mode() == "install" && arg_value("--dir").is_none() && !elevated() && existing().iter().any(|e| !e.per_user)
 }
 
 fn arg(name: &str) -> bool {
@@ -81,11 +143,21 @@ fn mode() -> &'static str {
 
 /// Con administrador, Program Files: solo un administrador puede cambiar lo que el motor (que corre elevado) ejecuta.
 /// Sin él, %LOCALAPPDATA%\Programs\ZDGE, como cualquier app por usuario: el motor corre con sus mismos permisos.
+/// Si ZDGE ya está instalado, se actualiza donde está (la copia de todo el PC tiene prioridad).
 fn install_dir() -> PathBuf {
     if let Some(d) = arg_value("--dir") {
         return PathBuf::from(d);
     }
+    let ex = existing();
+    if let Some(m) = ex.iter().find(|e| !e.per_user) {
+        if elevated() || is_uninstall() {
+            return m.dir.clone();
+        }
+    }
     if !elevated() {
+        if let Some(u) = ex.iter().find(|e| e.per_user) {
+            return u.dir.clone();
+        }
         if let Ok(d) = env::var("LOCALAPPDATA") {
             return PathBuf::from(d).join("Programs").join("ZDGE");
         }
@@ -384,11 +456,18 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
 
 fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
     leave_dir();
+    if needs_admin() {
+        return Err("admin".into());
+    }
     let dir = install_dir();
-    log(&format!("=== ZDGE {VERSION}: instalar en {}", dir.display()));
+    log(&format!("=== ZDGE {VERSION}: instalar en {} (administrador: {})", dir.display(), elevated()));
     r.step("prepare", 2.0);
     // con un juego abierto también: `zdge stop`/`uninstall` devuelven apps y servicios antes de tocar nada
     stop_previous(&dir);
+    // un administrador instala en Program Files: la copia solo de este usuario se retira, no quedan dos ZDGE
+    for old in existing().into_iter().filter(|e| e.per_user && e.dir != dir) {
+        retire(&old.dir);
+    }
     r.step("prepare", 8.0);
 
     // 1. archivos
@@ -452,7 +531,7 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
         ("EstimatedSize", "REG_DWORD", kb),
     ] {
         // la entrada de «Aplicaciones instaladas» no impide usar ZDGE: si falla se anota y se sigue (queda uninstall.exe)
-        let _ = retry("registro", 3, || match run_hidden(sys32("reg.exe"), &["add", uninstall_key(), "/v", name, "/t", kind, "/d", &value, "/f"], None) {
+        let _ = retry("registro", 3, || match run_hidden(sys32("reg.exe"), &["add", &uninstall_key(&dir), "/v", name, "/t", kind, "/d", &value, "/f"], None) {
             Ok(0) => Ok(()),
             Ok(c) => Err(format!("reg {name}: {c}")),
             Err(e) => Err(e),
@@ -465,7 +544,7 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
         "$w = New-Object -ComObject WScript.Shell; \
          $l = $w.CreateShortcut({menu}); \
          $l.TargetPath = {exe}; $l.WorkingDirectory = {dir}; $l.IconLocation = {exe}; $l.Save();",
-        menu = start_menu_ps(),
+        menu = start_menu_ps(&dir),
         exe = q(&exe.display().to_string()),
         dir = q(&dir.display().to_string()),
     );
@@ -491,8 +570,47 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
         0 => Ok(()),
         c => Err(format!("engine:{c}")),
     })?;
+    // la app vuelve a la bandeja ya (la instalación la cerró); al actualizar desde la app, la interfaz la reabre
+    if !arg("--update") {
+        start_tray(&exe);
+    }
     r.step("done", 100.0);
     Ok(dir.display().to_string())
+}
+
+/// Quita una instalación anterior en otra carpeta: restaura, borra sus archivos, su entrada y su acceso directo.
+fn retire(dir: &Path) {
+    log(&format!("retirando la instalación anterior en {}", dir.display()));
+    let py = dir.join("runtime").join("python.exe");
+    if py.is_file() {
+        let _ = run_hidden_for(&py, &["-B", "zdge.py", "uninstall"], Some(dir), Duration::from_secs(90));
+    }
+    kill_from_dir(dir);
+    if remove_dir_retry(dir).is_err() && clear_dir(dir).is_err() {
+        delete_tree_on_reboot(dir);
+    }
+    let _ = run_hidden(sys32("reg.exe"), &["delete", &uninstall_key(dir), "/f"], None);
+    let _ = ps(&format!("Remove-Item -LiteralPath {} -ErrorAction SilentlyContinue", start_menu_ps(dir)));
+}
+
+/// ZDGE en la bandeja, sin ventana, con los permisos del usuario (nunca los del instalador): con administrador se
+/// pide al Explorador que abra un acceso directo con `--start`.
+fn start_tray(exe: &Path) {
+    if !elevated() {
+        let _ = Command::new(exe).arg("--start").creation_flags(NO_WINDOW).spawn();
+        return;
+    }
+    let lnk = env::temp_dir().join("ZDGE-start.lnk");
+    let _ = ps(&format!(
+        "$l = (New-Object -ComObject WScript.Shell).CreateShortcut({}); $l.TargetPath = {}; $l.Arguments = '--start'; \
+         $l.WorkingDirectory = {}; $l.Save()",
+        q(&lnk.display().to_string()),
+        q(&exe.display().to_string()),
+        q(&exe.parent().map(|p| p.display().to_string()).unwrap_or_default()),
+    ));
+    if lnk.is_file() {
+        let _ = Command::new(sys32(r"..\explorer.exe")).arg(&lnk).creation_flags(NO_WINDOW).spawn();
+    }
 }
 
 fn do_uninstall(r: &Reporter, keep_data: bool) -> Result<String, String> {
@@ -532,10 +650,10 @@ fn uninstall_steps(r: &Reporter, keep_data: bool) -> Result<String, String> {
     let _ = ps(&format!(
         "Remove-Item -LiteralPath {} -ErrorAction SilentlyContinue; \
          Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ZDGE.lnk') -ErrorAction SilentlyContinue",
-        start_menu_ps()
+        start_menu_ps(&dir)
     ));
     r.step("registry", 80.0);
-    let _ = run_hidden(sys32("reg.exe"), &["delete", uninstall_key(), "/f"], None);
+    let _ = run_hidden(sys32("reg.exe"), &["delete", &uninstall_key(&dir), "/f"], None);
     if !keep_data {
         if let Some(d) = data_dir() {
             let _ = remove_dir_retry(&d);
@@ -580,6 +698,13 @@ fn info() -> Value {
         "version": VERSION,
         "dir": dir.display().to_string(),
         "upgrade": dir.join("ZDGE.exe").is_file(),
+        // la versión que se reemplaza, para «Actualizar 1.2.3 → 1.2.4»
+        "from": existing().into_iter().find(|e| e.dir == dir).map(|e| e.version).unwrap_or_default(),
+        // lanzado por la propia app para actualizarse: instala solo y vuelve a abrir ZDGE
+        "auto": arg("--update"),
+        "desktop_exists": Path::new(&env::var("USERPROFILE").unwrap_or_default()).join("Desktop").join("ZDGE.lnk").is_file()
+            || env::var("OneDrive").is_ok_and(|o| Path::new(&o).join("Desktop").join("ZDGE.lnk").is_file()),
+        "needs_admin": needs_admin(),
         "size_mb": PAYLOAD_BYTES.parse::<u64>().unwrap_or(0) / 1_048_576,
         // solo para capturas del modo demostración: abre directamente una pantalla y un idioma
         "view": if mode() == "demo" { arg_value("--view") } else { None },
@@ -651,8 +776,26 @@ fn schedule_self_delete() {
     }
 }
 
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+}
+
+/// ZDGE está instalado para todo el PC: este instalador se vuelve a abrir con el aviso de administrador para
+/// actualizarlo en su sitio. Si se cancela (sin la contraseña), sigue abierto y explica qué falta.
+fn relaunch_elevated() -> bool {
+    if !needs_admin() || arg("--no-elevate") {
+        return false;
+    }
+    let Ok(me) = env::current_exe() else { return false };
+    let params: Vec<String> = env::args().skip(1).chain(["--no-elevate".to_string()]).map(|a| format!("\"{a}\"")).collect();
+    let (op, file, params) = (wide("runas"), wide(&me.display().to_string()), wide(&params.join(" ")));
+    // SAFETY: cadenas terminadas en 0 que viven durante la llamada.
+    unsafe { ShellExecuteW(0, op.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 1) > 32 }
+}
+
 fn main() {
-    if relaunch_from_temp() {
+    if relaunch_from_temp() || relaunch_elevated() {
         return;
     }
     tauri::Builder::default()

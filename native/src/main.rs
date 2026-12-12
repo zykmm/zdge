@@ -15,7 +15,7 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use slint::ComponentHandle;
 
 use app::{App, HISTORY};
@@ -193,6 +193,19 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         start_engine(&app, &child);
     }
+    let a = app.clone();
+    ui.on_update_now(move || {
+        let busy = a.st.lock().unwrap().update.as_ref().is_some_and(|u| {
+            matches!(u.get("state").and_then(Value::as_str), Some("downloading" | "starting"))
+        });
+        if !busy {
+            a.update(|st| merge_update(st, json!({ "state": "downloading", "pct": 0, "error": "" })));
+            a.call("update_install", json!({}), |st, r| match r {
+                Ok(v) => merge_update(st, v),
+                Err(e) => merge_update(st, json!({ "state": "error", "error": e })),
+            });
+        }
+    });
     let (a, c) = (app.clone(), child.clone());
     ui.on_retry(move || {
         if let Some(mut old) = c.lock().unwrap().take() {
@@ -251,6 +264,8 @@ fn listen_events(app: App, e: engine::Engine) {
         let _ = e.listen(|ev, payload| {
             if ev == "cleanup://progress" {
                 app.update(|st| pages::tools::on_progress(st, payload));
+            } else if ev == "update://progress" {
+                app.update(|st| merge_update(st, payload));
             }
         });
         std::thread::sleep(Duration::from_secs(2));
@@ -262,8 +277,18 @@ fn listen_events(app: App, e: engine::Engine) {
 
 /// Los mismos ritmos que la página: Game Mode cada 3 s (la barra lateral lo enseña siempre); el PC en directo cada
 /// 2 s y la actividad cada 1-5 s, solo mientras se ven. Si el motor deja de contestar, se avisa y se para.
+/// Junta el avance de la actualización con lo último que se supo de GitHub.
+fn merge_update(st: &mut app::State, v: Value) {
+    match (st.update.as_mut(), v) {
+        (Some(Value::Object(cur)), Value::Object(new)) => cur.extend(new),
+        (_, v) => st.update = Some(v),
+    }
+}
+
 fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
     let long_ago = Instant::now() - Duration::from_secs(3600);
+    // ¿versión nueva en GitHub? a los pocos segundos de abrir y luego cada 30 min (el motor guarda 6 h de caché)
+    let mut last_update = Instant::now() - Duration::from_secs(30 * 60 - 4);
     let (mut last_status, mut last_live, mut last_act) = (long_ago, long_ago, long_ago);
     let mut act_every = Duration::from_secs(5);
     let mut fails = 0;
@@ -316,6 +341,16 @@ fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
                     }
                 }
             }
+        }
+        if last_update.elapsed() >= Duration::from_secs(30 * 60) {
+            last_update = Instant::now();
+            let e2 = e.clone();
+            let a2 = app.clone();
+            std::thread::spawn(move || {
+                if let Ok(v) = e2.invoke("update_check", json!({})) {
+                    a2.update(|st| merge_update(st, v));
+                }
+            });
         }
         if (route == "home" || route == "resources") && last_live.elapsed() >= Duration::from_secs(2) {
             last_live = Instant::now();

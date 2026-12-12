@@ -239,3 +239,78 @@ class Icons(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Updater(unittest.TestCase):
+    """Actualizaciones desde GitHub (updater.py), sin red: las respuestas de GitHub se simulan."""
+
+    REL = {"tag_name": "v9.9.9", "body": "notas", "html_url": "https://github.com/zykmm/zdge/releases/tag/v9.9.9",
+           "assets": [{"name": "ZDGE-9.9.9-setup.exe", "size": 3,
+                       "browser_download_url": "https://github.com/zykmm/zdge/releases/download/v9.9.9/ZDGE-9.9.9-setup.exe"},
+                      {"name": "SHA256SUMS.txt",
+                       "browser_download_url": "https://github.com/zykmm/zdge/releases/download/v9.9.9/SHA256SUMS.txt"}]}
+
+    def test_versions_compare_as_numbers(self):
+        import updater
+        self.assertTrue(updater.newer("1.2.10", "1.2.9"))
+        self.assertTrue(updater.newer("v2.0.0", "1.9.9"))
+        self.assertFalse(updater.newer("1.2.4", "1.2.4"))
+        self.assertFalse(updater.newer("1.2.3", "1.2.4"))  # nunca «actualiza» a una versión vieja
+
+    def test_interface_version_is_the_program_version(self):
+        import re
+        import updater
+        cargo = re.search(r'^version = "(.+)"', Path('native/Cargo.toml').read_text(encoding='utf-8'), re.M).group(1)
+        self.assertEqual(ui_server.VERSION, cargo)
+        self.assertEqual(updater.current_version(Path('.')), cargo)
+        self.assertIn("version.txt", Path('scripts/build-release.ps1').read_text(encoding='utf-8'))
+
+    def test_new_release_is_offered_and_cached(self):
+        import updater
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(updater, '_get', return_value=json.dumps(self.REL).encode()) as get:
+            info = updater.check(Path('.'), Path(d))
+            self.assertTrue(info["available"])
+            self.assertEqual(info["latest"], "9.9.9")
+            updater.check(Path('.'), Path(d))  # dentro de las 6 h: sin volver a preguntar a GitHub
+            self.assertEqual(get.call_count, 1)
+
+    def test_offline_is_not_an_error(self):
+        import updater
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(updater, '_get', side_effect=OSError("sin red")):
+            info = updater.check(Path('.'), Path(d), force=True)
+            self.assertFalse(info["available"])
+            self.assertIn("sin red", info["error"])
+
+    def test_draft_or_prerelease_is_ignored(self):
+        import updater
+        rel = dict(self.REL, prerelease=True)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(updater, '_get', return_value=json.dumps(rel).encode()):
+            self.assertFalse(updater.check(Path('.'), Path(d), force=True)["available"])
+
+    def test_tampered_installer_is_never_run(self):
+        import hashlib
+        import io
+        import updater
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Length": "3"}
+            def __enter__(self): return self
+            def __exit__(self, *a): self.close()
+
+        info = updater._release(self.REL, "1.0.0")
+        good = hashlib.sha256(b"abc").hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(updater, '_get', return_value=f"{good}  ZDGE-9.9.9-setup.exe\n".encode()), \
+                    mock.patch.object(updater.urllib.request, 'urlopen', return_value=Resp(b"xyz")):
+                with self.assertRaisesRegex(ValueError, "SHA256"):
+                    updater.download(info, Path(d))
+                self.assertEqual(list(Path(d).glob("*")), [])
+            with mock.patch.object(updater, '_get', return_value=f"{good}  ZDGE-9.9.9-setup.exe\n".encode()), \
+                    mock.patch.object(updater.urllib.request, 'urlopen', return_value=Resp(b"abc")):
+                self.assertEqual(updater.download(info, Path(d)).name, "ZDGE-9.9.9-setup.exe")
+
+    def test_download_only_from_github(self):
+        import updater
+        info = dict(updater._release(self.REL, "1.0.0"), setup="https://example.com/x.exe")
+        with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(ValueError, "GitHub"):
+            updater.download(info, Path(d))

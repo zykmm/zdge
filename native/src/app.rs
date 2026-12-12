@@ -26,6 +26,8 @@ pub struct State {
     pub connected: bool,
     pub lost: bool,
     pub error: String,
+    // versión nueva en GitHub (update_check del motor, más el avance de update://progress)
+    pub update: Option<Value>,
     // Game Mode (lo usan la barra lateral e Inicio)
     pub status: Option<Value>,
     pub requested_at: Option<Instant>,

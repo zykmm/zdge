@@ -347,6 +347,10 @@ const T = {
     e_extract: "No se pudieron copiar los archivos de ZDGE (a veces el antivirus los está revisando). Pulsa Reintentar.",
     e_other: "Algo no salió bien. Pulsa Reintentar; nada de tu PC ha quedado a medias.",
     e_log: "Detalles para soporte:",
+    e_admin: "ZDGE está instalado para todo el PC. Para actualizarlo hace falta el permiso de administrador: vuelve a abrir el instalador y acepta el aviso, o pídeselo a quien administre este equipo.",
+    up_kicker: "Actualización · v{v}", up_go: "Actualizar", up_work: "Actualizando ZDGE", up_doneK: "Actualización completa",
+    up_lead: "Ya tienes ZDGE{from}. Se actualiza a la v{v} en su sitio: tus ajustes, estadísticas y juegos se conservan.",
+    up_doneLead: "ZDGE está al día y Game Mode sigue activo. Tus ajustes y estadísticas siguen ahí.",
     e_game: "Hay una partida en curso. Cierra el juego para que ZDGE restaure sus cambios y vuelve a intentarlo.",
     e_runtime: "Al paquete le falta el runtime de Python. Descarga el instalador otra vez desde GitHub.",
     e_engine: "No se pudo registrar el motor ({c}). Los archivos están instalados: abre ZDGE y pulsa «Activa Game Mode».",
@@ -368,6 +372,10 @@ const T = {
     e_locked: "A program is still using ZDGE files and Windows won't let them change. Press Try again; if it happens again, restart the PC and run the installer again.",
     e_space: "The package could not be prepared in the temp folder. Check there is free space on drive C: and press Try again.",
     e_extract: "ZDGE's files could not be copied (sometimes the antivirus is scanning them). Press Try again.",
+    e_admin: "ZDGE is installed for the whole PC. Updating it needs administrator permission: open the installer again and accept the prompt, or ask whoever manages this PC.",
+    up_kicker: "Update · v{v}", up_go: "Update", up_work: "Updating ZDGE", up_doneK: "Update complete",
+    up_lead: "You already have ZDGE{from}. It updates to v{v} in place: your settings, stats and games are kept.",
+    up_doneLead: "ZDGE is up to date and Game Mode is still on. Your settings and stats are still there.",
     e_other: "Something went wrong. Press Try again; nothing on your PC was left half-done.",
     e_log: "Details for support:",
     e_game: "A session is running. Close the game so ZDGE restores its changes, then try again.",
@@ -411,7 +419,7 @@ const bridge = TAURI
       };
       return {
         invoke: async (cmd) => {
-          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.2.4", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
+          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.2.5", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
           if (cmd === "install") return sim(INSTALL_STEPS);
           if (cmd === "uninstall") return sim(UNINSTALL_STEPS);
         },
@@ -422,12 +430,14 @@ const bridge = TAURI
 
 let lang = (navigator.language || "es").startsWith("es") ? "es" : "en";
 if (params.get("lang")) lang = params.get("lang");
-let info = { version: "1.2.4", dir: "" };
+let info = { version: "1.2.5", dir: "" };
 let uninstall = false;
 let current = "welcome";
 const $ = (id) => document.getElementById(id);
+const UP = { kicker: "up_kicker", go: "up_go", workKicker: "up_work", doneKicker: "up_doneK", lead: "up_lead", doneLead: "up_doneLead" };
 const tr = (k) => {
   const d = T[lang];
+  if (!uninstall && info.upgrade && UP[k] && d[UP[k]] !== undefined) return d[UP[k]].replace("{from}", info.from ? " " + info.from : "");
   const key = uninstall && d["u_" + k] !== undefined ? "u_" + k : k;
   return d[key];
 };
@@ -510,6 +520,8 @@ async function run() {
     setTimeout(() => {
       show("done");
       const b = $("burst"); b.classList.remove("go-burst"); void b.offsetWidth; b.classList.add("go-burst");
+      // actualización lanzada desde la app: ZDGE vuelve a abrirse solo
+      if (info.auto && !uninstall) setTimeout(async () => { await bridge.invoke("launch"); bridge.win.close(); }, 1600);
     }, 450);
   } catch (e) {
     showError(String(e));
@@ -519,11 +531,11 @@ async function run() {
 function showError(s) {
   const L = T[lang];
   const code = s.startsWith("engine:") ? s.slice(7) : "";
-  const msg = s === "game" ? L.e_game : s === "runtime" ? L.e_runtime : code ? L.e_engine.replace("{c}", code)
+  const msg = s === "admin" ? L.e_admin : s === "game" ? L.e_game : s === "runtime" ? L.e_runtime : code ? L.e_engine.replace("{c}", code)
     : s === "locked" ? L.e_locked : s.startsWith("space:") ? L.e_space : s.startsWith("extract:") ? L.e_extract : L.e_other;
   const err = $("err");
   err.textContent = msg;
-  const tech = code || s === "runtime" || s === "game" || s === "locked" ? "" : s;
+  const tech = code || s === "runtime" || s === "game" || s === "locked" || s === "admin" ? "" : s;
   if (info.log || tech) {
     const sm = document.createElement("small");
     sm.textContent = `${L.e_log} ${[tech, info.log].filter(Boolean).join(" · ")}`;
@@ -571,6 +583,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && current 
   // dos fotogramas más para que Windows ya muestre la ventana compuesta antes de animar
   requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("ready")));
   $("go").focus({ preventScroll: true });
+  if (info.auto && !uninstall && !info.needs_admin) { $("desktop").checked = !!info.desktop_exists; run(); }
 })();
 </script>
 </body>

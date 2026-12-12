@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-12
+
+### Added
+
+- Automatic updates: ZDGE checks GitHub for a newer release (at most every 6 hours, nothing about your PC is sent)
+  and shows an "Update" card in the sidebar. One click downloads the installer, checks its SHA256 against the
+  release's SHA256SUMS.txt (a mismatch is deleted and never run) and updates in place, then reopens ZDGE.
+- `scripts/publish-release.ps1`: one command to build and publish a release that installed copies pick up.
+
+### Changed
+
+- Installing over an existing ZDGE is an update: the installer says "Update 1.2.4 → 1.2.5", installs in the same
+  folder and keeps settings, stats and games. After installing or updating, ZDGE is back in the tray right away.
+- A ZDGE installed for the whole PC is updated in place: the installer asks for administrator permission instead
+  of creating a second copy for the user. An administrator installing over a per-user copy replaces it.
+
+### Fixed
+
+- The uninstaller removes the right "Installed apps" entry and Start menu shortcut whether or not it runs as
+  administrator.
+- The interface reported version 1.1.7; the version now comes from a single place.
+
 ## [1.2.4] - 2026-12-12
 
 ### Added
