@@ -70,7 +70,8 @@ fn request(app: &App, cmd: &'static str) {
             }
         };
         let t0 = Instant::now();
-        while t0.elapsed() < Duration::from_secs(120) {
+        // aplicar espera hasta 30 s a que vuelva Internet y PowerShell puede ir lento: margen de sobra
+        while t0.elapsed() < Duration::from_secs(240) {
             std::thread::sleep(Duration::from_millis(1500));
             if let Ok(v) = a.invoke("net_status", json!({})) {
                 let last = v.get("last").cloned().unwrap_or(Value::Null);
@@ -227,6 +228,8 @@ fn result_text(en: bool, r: &Value) -> (String, bool) {
         "undo" => (t(en, "Some settings could not be restored yet; press the button again.", "Algún ajuste no se pudo devolver aún; pulsa el botón otra vez."), false),
         _ if b(r, "reverted") => (t(en, "The Internet didn't come back after the change, so ZDGE undid everything by itself. Your network is as before.",
                                     "Internet no volvió tras el cambio, así que ZDGE lo deshizo todo solo. Tu red está como antes."), false),
+        _ if arr(r, "done").is_empty() && errs == 0 => (t(en, "Everything was already applied: nothing needed changing.",
+                                                            "Ya estaba todo aplicado: no hacía falta cambiar nada."), true),
         _ => {
             let n = arr(r, "done").len();
             (t(en, &format!("Applied {n} settings. If anything feels off, press «Restore network as it was».{errs_txt}"),

@@ -7,7 +7,8 @@ export struct Delta { text: string, tone: color, arrow: string }
 export struct GainRow { game: string, icon: image, has-icon: bool, sessions: string, first: string, now: string, d-avg: Delta, pct: string, d-p1: Delta, d-stutter: Delta }
 export struct Step { icon: string, title: string, value: string, sub: string, bar: float, pulse: bool }
 export struct FeedItem { text: string, time: string, tone: string }
-export struct ScanStep { title: string, text: string, tone: string, clean: bool }
+// state: wait (aún no) | run (comprobándose) | done (con su resultado en tone/text)
+export struct ScanStep { title: string, text: string, tone: string, clean: bool, state: string }
 
 export global HomeData {
     in property <string> mode: "loading";
@@ -96,8 +97,7 @@ component Gains inherits CutPanel {
                 horizontal-stretch: 1; spacing: 8px; alignment: end;
                 SectionTitle { text: L.t("Your progress", "Tu evolución"); font-family: "Archivo"; font-size: 22px; }
                 Small {
-                    text: L.t("Each game against its first measured session. Real frames from PresentMon; drivers, patches and settings count too.",
-                              "Cada juego frente a su primera partida medida. Fotogramas reales de PresentMon; drivers, parches y ajustes también cuentan.");
+                    text: L.t("Each game against its first measured match.", "Cada juego frente a su primera partida medida.");
                     max-width: 620px;
                 }
             }
@@ -232,22 +232,69 @@ component Activity inherits CutPanel {
     }
 }
 
+// Una comprobación: siempre la misma altura y una sola línea, así nada salta mientras se van marcando.
+component ScanRow inherits Rectangle {
+    in property <ScanStep> st;
+    property <bool> done: st.state == "done";
+    height: 60px;
+    border-radius: 14px;
+    background: done ? #ffffff0f : #ffffff08;
+    border-width: 1px;
+    border-color: st.state == "run" ? #d4ff3d59 : #ffffff1f;
+    animate background, border-color { duration: 300ms; }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px; spacing: 14px;
+        Rectangle {
+            width: 22px;
+            if st.state == "wait": Rectangle {
+                width: 14px; height: 14px; border-radius: 7px; border-width: 1.5px; border-color: #ffffff40;
+            }
+            if st.state == "run": Spinner { width: 20px; height: 20px; }
+            if root.done: Icon {
+                width: 20px; height: 20px;
+                tint: st.tone == "warn" ? Theme.amber : st.tone == "ok" ? Theme.volt : Theme.paper;
+                source: st.tone == "warn" ? @image-url("icons/circle-alert.svg") : st.tone == "ok" ? @image-url("icons/circle-check.svg") : @image-url("icons/info.svg");
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 3px;
+            Text { text: st.title; color: root.done ? #b5b5b5 : #8a8a8a; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; overflow: elide; }
+            Text {
+                text: root.done ? st.text : st.state == "run" ? L.t("Checking…", "Comprobando…") : "";
+                color: root.done ? Theme.paper : #9a9a9a; font-size: 14px; font-weight: 600; overflow: elide;
+                opacity: root.done ? 1 : 0.8;
+                animate opacity { duration: 350ms; }
+            }
+        }
+        if st.clean && root.done: VerticalLayout {
+            alignment: center;
+            Text {
+                text: L.t("Clean →", "Limpiar →"); color: Theme.volt; font-size: 13px; font-weight: 700;
+                TouchArea { mouse-cursor: pointer; clicked => { Api.go("clean"); } }
+            }
+        }
+    }
+}
+
 component Scan inherits CutPanel {
+    in property <bool> wide;
     VerticalLayout {
         padding: 32px; spacing: 0;
         HorizontalLayout {
             spacing: 16px;
             VerticalLayout {
-                horizontal-stretch: 1; alignment: center; spacing: 4px;
+                horizontal-stretch: 1; alignment: center; spacing: 6px;
                 HorizontalLayout {
                     spacing: 12px; alignment: start;
-                    VerticalLayout { alignment: center; Icon { source: @image-url("icons/scan-search.svg"); tint: Theme.paper; width: 20px; height: 20px; } }
-                    SectionTitle { text: HomeData.scan-title; font-size: 20px; }
+                    VerticalLayout { alignment: center; Icon { source: @image-url("icons/scan-search.svg"); tint: Theme.volt; width: 20px; height: 20px; } }
+                    SectionTitle { text: HomeData.scan-title; font-size: 20px; overflow: elide; }
                 }
-                Small { text: HomeData.scan-sub; }
+                Small { text: HomeData.scan-sub; overflow: elide; wrap: no-wrap; }
             }
             VerticalLayout {
                 alignment: center;
+                // ancho fijo: «37 %» y «Revisar otra vez» no mueven la cabecera
+                width: 200px;
                 SolidButton {
                     text: HomeData.scan-button; busy: HomeData.scan-running; has-icon: true; icon: @image-url("icons/scan-search.svg");
                     enabled: !HomeData.scan-running;
@@ -258,43 +305,17 @@ component Scan inherits CutPanel {
         if HomeData.scan-started: VerticalLayout {
             padding-top: 20px; spacing: 20px;
             Progress { value: HomeData.scan-pct; }
-            GridLayout {
+            // dos columnas de filas iguales: el ancho lo decide la tarjeta, nunca el texto
+            if root.wide: GridLayout {
                 spacing: 12px;
-                for st[i] in HomeData.scan-steps: Soft {
-                    col: mod(i, 2); row: floor(i / 2);
-                    HorizontalLayout {
-                        padding: 16px; spacing: 12px;
-                        VerticalLayout {
-                            alignment: start; padding-top: 2px;
-                            Icon {
-                                width: 20px; height: 20px;
-                                tint: st.tone == "warn" ? Theme.amber : st.tone == "ok" ? Theme.paper : Theme.ash;
-                                source: st.tone == "warn" ? @image-url("icons/circle-alert.svg") : st.tone == "ok" ? @image-url("icons/circle-check.svg") : @image-url("icons/info.svg");
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1; spacing: 4px; alignment: start;
-                            Text { text: st.title; color: Theme.paper; font-size: 15px; font-weight: 600; wrap: word-wrap; }
-                            Small { text: st.text; }
-                            if st.clean: HorizontalLayout {
-                                alignment: start; padding-top: 4px;
-                                Text {
-                                    text: L.t("Open Cleanup", "Abrir Limpieza") + " →"; color: Theme.paper; font-size: 14px; font-weight: 600;
-                                    TouchArea { mouse-cursor: pointer; clicked => { Api.go("clean"); } }
-                                }
-                            }
-                        }
-                    }
+                for st[i] in HomeData.scan-steps: ScanRow {
+                    st: st; col: mod(i, 2); row: floor(i / 2);
+                    preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
                 }
-                if HomeData.scan-running: Rectangle {
-                    col: mod(HomeData.scan-steps.length, 2); row: floor(HomeData.scan-steps.length / 2);
-                    border-radius: 16px; border-width: 1px; border-color: #ffffff1a;
-                    HorizontalLayout {
-                        padding: 16px; spacing: 12px; alignment: start;
-                        VerticalLayout { alignment: center; Spinner { width: 20px; height: 20px; } }
-                        Small { text: HomeData.scan-current; vertical-alignment: center; }
-                    }
-                }
+            }
+            if !root.wide: VerticalLayout {
+                spacing: 12px;
+                for st in HomeData.scan-steps: ScanRow { st: st; }
             }
         }
     }
@@ -411,7 +432,7 @@ export component HomePage inherits VerticalLayout {
 
     if HomeData.gains-show: Gains { }
     if HomeData.act-show: Activity { }
-    if HomeData.scan-show: Scan { }
+    if HomeData.scan-show: Scan { wide: root.page-width >= 900px; }
 
     // ------------------------------------------ tu PC ahora
     HorizontalLayout {

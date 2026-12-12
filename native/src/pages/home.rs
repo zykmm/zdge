@@ -172,8 +172,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         "loading" => (t(en, "Connecting…", "Conectando…"), String::new()),
         "setup" => (
             t(en, "Activate Game Mode", "Activa Game Mode"),
-            t(en, "One Windows prompt and ZDGE stays on: every game you open gets the fast cores, background work steps aside, and everything is restored when you close it.",
-                "Un aviso de Windows y ZDGE queda activo: cada juego que abras tendrá los núcleos rápidos, el trabajo de fondo se aparta y todo se restaura al cerrarlo."),
+            t(en, "One click and every game you open gets more FPS, on its own.", "Un clic y cada juego que abras irá con más FPS, solo."),
         ),
         "off" => (
             t(en, "Game Mode is off", "Game Mode apagado"),
@@ -183,18 +182,15 @@ pub fn render(ui: &AppWindow, st: &State) {
         "starting" => (t(en, "Starting engine", "Arrancando motor"), t(en, "A few seconds and it is ready.", "Unos segundos y estará listo.")),
         "stopped" => (
             t(en, "Engine stopped", "Motor parado"),
-            t(en, "Game Mode is registered but its engine is not running right now. Start it again: one Windows prompt and it stays on.",
-                "Game Mode está registrado pero su motor no está en marcha ahora mismo. Vuelve a arrancarlo: un aviso de Windows y queda activo."),
+            t(en, "Start it again with one click.", "Vuelve a arrancarlo con un clic."),
         ),
         "ready" => (
             t(en, "Armed. Open a game.", "Listo. Abre un juego."),
-            t(en, "ZDGE kicks in the moment a game starts and shows you every move here. Close the game and Windows is back to how it was.",
-                "ZDGE entra en acción en cuanto arranca un juego y aquí verás cada paso. Cierra el juego y Windows vuelve a como estaba."),
+            t(en, "Open any game: ZDGE kicks in on its own and you'll see every move here.", "Abre cualquier juego: ZDGE se activa solo y aquí verás cada paso."),
         ),
         _ => (
             if game_name.is_empty() { t(en, "Boosting", "Optimizando") } else { format!("{} {game_name}", t(en, "Boosting", "Optimizando")) },
-            t(en, "Your game owns the fast cores. Everything else waits its turn until you close it.",
-                "Tu juego tiene los núcleos rápidos. Todo lo demás espera su turno hasta que lo cierres."),
+            t(en, "Your game gets the fast cores. Everything else waits.", "Tu juego tiene los núcleos rápidos. Todo lo demás espera."),
         ),
     };
     let (badge_kind, badge) = match mode {
@@ -407,31 +403,30 @@ pub fn render(ui: &AppWindow, st: &State) {
     h.set_scan_started(sc.is_some());
     let running = sc.is_some_and(|x| b(x, "running"));
     h.set_scan_running(running);
-    let label = |k: &str| match k {
-        "pc" => t(en, "Looking at your PC", "Mirando tu PC"),
-        "apps" => t(en, "Counting background apps", "Contando apps en segundo plano"),
-        "cores" => t(en, "Looking at CPU cores", "Mirando los núcleos del procesador"),
-        "services" => t(en, "Checking Windows services", "Revisando servicios de Windows"),
-        "ram" => t(en, "Checking memory", "Comprobando la memoria"),
-        "clean" => t(en, "Checking temporary files", "Revisando temporales"),
-        "games" => t(en, "Reading your games", "Leyendo tus partidas"),
-        "service" => t(en, "Checking Game Mode", "Comprobando Game Mode"),
-        _ => t(en, "Preparing", "Preparando"),
+    // las 8 comprobaciones están desde el principio y se marcan en su sitio: nada cambia de tamaño
+    const KEYS: [&str; 8] = ["pc", "apps", "cores", "services", "ram", "clean", "games", "service"];
+    let title = |k: &str| match k {
+        "pc" => t(en, "YOUR PC", "TU PC"),
+        "apps" => t(en, "BACKGROUND APPS", "APPS DE FONDO"),
+        "cores" => t(en, "PROCESSOR", "PROCESADOR"),
+        "services" => t(en, "WINDOWS SERVICES", "SERVICIOS DE WINDOWS"),
+        "ram" => t(en, "MEMORY", "MEMORIA"),
+        "clean" => t(en, "CLEANUP", "LIMPIEZA"),
+        "games" => t(en, "YOUR FPS", "TUS FPS"),
+        _ => "GAME MODE".to_string(),
     };
     match sc {
         None => {
             h.set_scan_title(t(en, "Check my PC", "Revisar mi PC").into());
-            h.set_scan_sub(t(en, "Check in seconds what is slowing your games.", "Comprueba en unos segundos qué está frenando a tus juegos.").into());
+            h.set_scan_sub(t(en, "8 checks in a few seconds: what slows your games.", "8 comprobaciones en segundos: qué frena a tus juegos.").into());
             h.set_scan_button(t(en, "Check now", "Revisar ahora").into());
             h.set_scan_pct(0.0);
-            h.set_scan_steps(model(Vec::new()));
+            set_scan_rows(&h, Vec::new());
         }
         Some(x) => {
             let steps = arr(x, "steps");
             let warns = steps.iter().filter(|y| s(y, "tone") == "warn").count();
-            let total = numz(x, "total").max(1.0);
-            let pct = (((steps.len() as f64 + if running { 0.5 } else { 0.0 }) / total) * 100.0).round();
-            let current = format!("{}…", label(s(x, "current")));
+            let pct = ((steps.len() as f64 + if running { 0.5 } else { 0.0 }) / KEYS.len() as f64 * 100.0).round().min(100.0);
             h.set_scan_title(if running {
                 t(en, "Checking your PC…", "Revisando tu PC…")
             } else if warns > 0 {
@@ -440,20 +435,34 @@ pub fn render(ui: &AppWindow, st: &State) {
             } else {
                 t(en, "Your PC is ready to play", "Tu PC está listo para jugar")
             }.into());
-            h.set_scan_sub(if running { current.clone() } else { t(en, "Check finished. You can run it again any time.", "Revisión terminada. Puedes repetirla cuando quieras.") }.into());
-            h.set_scan_button(if running { t(en, &format!("{pct}%"), &format!("{pct} %")) } else { t(en, "Check again", "Revisar otra vez") }.into());
+            h.set_scan_sub(if running {
+                t(en, &format!("{} of 8 checks", steps.len()), &format!("{} de 8 comprobaciones", steps.len()))
+            } else {
+                t(en, "Done. Run it again whenever you want.", "Hecho. Repítela cuando quieras.")
+            }.into());
+            h.set_scan_button(if running { format!("{pct} %") } else { t(en, "Check again", "Revisar otra vez") }.into());
             h.set_scan_pct((pct / 100.0) as f32);
-            h.set_scan_current(current.into());
-            let rows: Vec<ScanStep> = steps
+            let rows: Vec<ScanStep> = KEYS
                 .iter()
-                .map(|y| ScanStep {
-                    title: lt(y.get("title"), en).into(),
-                    text: lt(y.get("text"), en).into(),
-                    tone: s(y, "tone").into(),
-                    clean: s(y, "action") == "clean",
+                .enumerate()
+                .map(|(i, k)| match steps.iter().find(|y| s(y, "key") == *k) {
+                    Some(y) => ScanStep {
+                        title: title(k).into(),
+                        text: lt(y.get("text"), en).into(),
+                        tone: s(y, "tone").into(),
+                        clean: s(y, "action") == "clean",
+                        state: "done".into(),
+                    },
+                    None => ScanStep {
+                        title: title(k).into(),
+                        text: Default::default(),
+                        tone: Default::default(),
+                        clean: false,
+                        state: if running && i == steps.len() { "run" } else { "wait" }.into(),
+                    },
                 })
                 .collect();
-            h.set_scan_steps(model(rows));
+            set_scan_rows(&h, rows);
         }
     }
 
@@ -495,4 +504,26 @@ pub fn live_tiles(st: &State) -> Vec<Tile> {
            if hot { t(en, "Hot", "Caliente") } else { t(en, "Normal", "Normal") },
            series(&|v| numz(v, "gpu_temp")), Some(100.0), hot),
     ]
+}
+
+thread_local! {
+    static SCAN_ROWS: std::rc::Rc<slint::VecModel<ScanStep>> = std::rc::Rc::new(slint::VecModel::default());
+}
+
+/// Cambia solo las filas que cambian (el mismo modelo siempre): sin recrear la lista, las animaciones no se reinician
+/// y nada parpadea en cada consulta.
+fn set_scan_rows(h: &HomeData, rows: Vec<ScanStep>) {
+    use slint::Model;
+    SCAN_ROWS.with(|m| {
+        if m.row_count() != rows.len() {
+            m.set_vec(rows);
+        } else {
+            for (i, r) in rows.into_iter().enumerate() {
+                if m.row_data(i).as_ref() != Some(&r) {
+                    m.set_row_data(i, r);
+                }
+            }
+        }
+        h.set_scan_steps(slint::ModelRc::from(m.clone()));
+    });
 }

@@ -12,8 +12,8 @@ import "../fonts/ArchivoDisplay-900.ttf";
 export global Theme {
     out property <color> volt: #d4ff3d;
     out property <color> heat: #ff4d2e;
-    out property <color> ash: #a3a3a3;
-    out property <color> graphite: #5c5c5c;
+    out property <color> ash: #bdbdbd;      // texto secundario: legible sobre negro (antes #a3a3a3)
+    out property <color> graphite: #7d7d7d; // texto apagado (antes #5c5c5c, se perdía)
     out property <color> paper: #ffffff;
     out property <color> amber: #fcd34d;
 }
@@ -80,7 +80,7 @@ export component CutPanel inherits Rectangle {
         viewbox-width: root.w; viewbox-height: root.h;
         stroke: root.live
             ? @linear-gradient(135deg, #d4ff3de6 0%, #d4ff3d40 35%, #ffffff0f 70%, #d4ff3d73 100%)
-            : @linear-gradient(135deg, #d4ff3d80 0%, #ffffff1f 28%, #ffffff0d 62%, #ffffff24 100%);
+            : @linear-gradient(135deg, #d4ff3da6 0%, #ffffff3d 28%, #ffffff2b 62%, #ffffff42 100%); // contorno visible en todo el borde
         stroke-width: 1px;
         MoveTo { x: 0.5; y: 0.5; }
         LineTo { x: root.w - root.c - 0.2; y: 0.5; }
@@ -404,7 +404,9 @@ export component Surface inherits Rectangle {
 export component Soft inherits Rectangle {
     in property <bool> hover: false;
     border-radius: 16px;
-    background: root.hover ? #ffffff1a : #ffffff0d;
+    background: root.hover ? #ffffff1f : #ffffff0f;
+    border-width: 1px;
+    border-color: root.hover ? #ffffff38 : #ffffff1f; // sin contorno las filas se perdían en el fondo
     @children
 }
 

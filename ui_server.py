@@ -271,12 +271,21 @@ def _resume_removed(old: list[str], new: list[str]) -> int:
     return n
 
 
-def _runas(args: list[str]) -> bool:
-    """Lanza `pythonw zdge.py ...` elevado (aviso de UAC, sin ninguna ventana). True si el usuario aceptó."""
+def _elevate_target(args: list[str]) -> tuple[str, str]:
+    """Qué se eleva: ZDGE.exe --zdge ... (el aviso de UAC dice «ZDGE», con su icono) o, desde el código fuente sin
+    ZDGE.exe, pythonw zdge.py ..."""
+    app = ROOT / "ZDGE.exe"
+    if app.is_file():
+        return str(app), " ".join(f'"{a}"' for a in ["--zdge", *args])
     exe = Path(sys.executable).with_name("pythonw.exe")
     exe = exe if exe.exists() else Path(sys.executable)
-    params = " ".join(f'"{a}"' for a in [str(ROOT / "zdge.py"), *args])
-    r = ctypes.windll.shell32.ShellExecuteW(None, "runas", str(exe), params, str(ROOT), 0)
+    return str(exe), " ".join(f'"{a}"' for a in [str(ROOT / "zdge.py"), *args])
+
+
+def _runas(args: list[str]) -> bool:
+    """Lanza `zdge.py ...` elevado (aviso de UAC, sin ninguna ventana). True si el usuario aceptó."""
+    exe, params = _elevate_target(args)
+    r = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, str(ROOT), 0)
     return r > 32
 
 
@@ -428,6 +437,9 @@ def net_status(_a=None):
         applied = json.loads(backup.read_text(encoding="utf-8")) if backup.exists() else []
     except ValueError:
         applied = []
+    # lo que ZDGE ya cambió no vuelve a salir como pendiente (sin administrador Windows no siempre deja leerlo)
+    done_ids = {i.get("id") for i in applied}
+    items = [i for i in items if i["id"] not in done_ids]
     return {"adapters": d["adapters"], "gateway": d.get("gateway") or None,
             "items": [_net_item(i) for i in items], "applied": [_net_item(i) for i in applied],
             "last": _read_json(DATA / "net_result.json"), "in_game": net_in_game()}
@@ -886,6 +898,7 @@ SCAN_STEPS = ["pc", "apps", "cores", "services", "ram", "clean", "games", "servi
 
 
 def _scan_step(key: str) -> dict:
+    """Una comprobación de «Revisar mi PC». Textos de una línea, con el número delante: se leen de un vistazo."""
     cfg = _cfg()
     if key == "apps":
         windir = os.environ.get("SystemRoot", r"C:\Windows").lower()
@@ -903,60 +916,26 @@ def _scan_step(key: str) -> dict:
             if (r := t1.get(q.pid)) is not None and abs(r.ctime - q.ctime) < 0.01:
                 cpu += 100 * max(0.0, r.cpu - q.cpu)  # % de un núcleo en 1 s, como cpu_percent()
         cpu /= psutil.cpu_count()
-        names = len({(p.info["name"] or "").lower() for p in procs})
-        return {"title": _b("Apps en segundo plano", "Background apps"), "tone": "info",
-                "text": _b(f"{names} apps abiertas usan ahora un {cpu:.0f} % de la CPU. Al jugar, ZDGE las aparta para "
-                           "que no le quiten potencia al juego.",
-                           f"{names} open apps are using {cpu:.0f}% of the CPU right now. While you play, ZDGE moves "
-                           "them aside so they do not take power from the game.")}
+        names = len({(q.name or "").lower() for q in procs})
+        return {"tone": "ok", "text": _b(f"{names} apps abiertas · {cpu:.0f} % de CPU · se apartan al jugar",
+                                         f"{names} open apps · {cpu:.0f}% CPU · set aside while you play")}
     if key == "pc":
-        import gamemode
         hw = native.hardware()
-        why = gamemode.light_reasons(cfg, hw)
-        title = _b("Tu PC", "Your PC")
-        disk = {True: ("disco duro", "a hard drive"), False: ("SSD", "an SSD"), None: ("disco", "a disk")}[hw.get("hdd")]
-        es = f"{hw['ram_gb']:.1f} GB de RAM, {hw['cores']} núcleos, Windows en {disk[0]}.".replace(".", ",", 1)
-        en = f"{hw['ram_gb']:.1f} GB RAM, {hw['cores']} cores, Windows on {disk[1]}."
+        disk = {True: ("disco duro", "hard drive"), False: ("SSD", "SSD"), None: ("disco", "disk")}[hw.get("hdd")]
+        ram = f"{hw['ram_gb']:.1f}"
+        base = _b(f"{ram.replace('.', ',')} GB de RAM · {hw['cores']} núcleos · {disk[0]}",
+                  f"{ram} GB RAM · {hw['cores']} cores · {disk[1]}")
         win = native.windows_gaming_checks()
-        warn_es, warn_en = [], []
         if win["background_recording"]:
-            warn_es.append("La Xbox Game Bar graba en segundo plano: quítalo en Configuración › Juegos › Capturas "
-                           "(cuesta FPS en PCs justos).")
-            warn_en.append("Xbox Game Bar records in the background: turn it off in Settings › Gaming › Captures "
-                           "(it costs FPS on tight PCs).")
+            return {"tone": "warn", "text": _b("Xbox Game Bar graba en segundo plano: quítalo en Configuración › Juegos",
+                                               "Xbox Game Bar records in the background: turn it off in Settings › Gaming")}
         if not win["windows_game_mode"]:
-            warn_es.append("El Modo de juego de Windows está apagado: actívalo en Configuración › Juegos.")
-            warn_en.append("Windows Game Mode is off: turn it on in Settings › Gaming.")
+            return {"tone": "warn", "text": _b("Modo de juego de Windows apagado: actívalo en Configuración › Juegos",
+                                               "Windows Game Mode is off: turn it on in Settings › Gaming")}
         if win["pagefile_mb"] == 0 and hw["ram_gb"] <= 16:
-            warn_es.append("No hay archivo de paginación: con poca RAM los juegos se cierran sin avisar. Déjalo en "
-                           "\"Tamaño administrado por el sistema\".")
-            warn_en.append("There is no page file: with little RAM games close without warning. Set it to "
-                           "\"System managed size\".")
-        if warn_es:
-            return {"title": title, "tone": "warn", "text": _b(es + " " + " ".join(warn_es), en + " " + " ".join(warn_en))}
-        full_es = ("al jugar, Game Mode pausa los servicios de terceros, los de diagnóstico y telemetría de Windows y "
-                   "los actualizadores; pasa al juego la RAM de las apps de fondo y pone el modo de energía al máximo. "
-                   "No cierra nada: todo vuelve a como estaba al cerrar el juego.")
-        full_en = ("while you play, Game Mode pauses third-party services, Windows' diagnostics and telemetry services "
-                   "and updaters; it hands background apps' RAM to the game and sets the power mode to best "
-                   "performance. Nothing is closed: everything goes back when you close the game.")
-        if why == ["all"]:
-            return {"title": title, "tone": "ok",
-                    "text": _b(es + " Tiene potencia de sobra y aun así, " + full_es,
-                               en + " It has power to spare, and still, " + full_en)}
-        if why:
-            return {"title": title, "tone": "ok",
-                    "text": _b(es + " Es un PC modesto: al jugar, Game Mode pausa también los servicios de terceros, "
-                               "los de diagnóstico y telemetría de Windows y los actualizadores; pasa al juego la RAM de "
-                               "las apps de fondo y pone el modo de energía al máximo. No cierra nada: todo vuelve a "
-                               "como estaba al cerrar el juego.",
-                               en + " This is a modest PC: while you play, Game Mode also pauses third-party services, "
-                               "Windows' diagnostics and telemetry services and updaters; it hands background apps' RAM "
-                               "to the game and sets the power mode to best performance. Nothing is closed: everything "
-                               "goes back when you close the game.")}
-        return {"title": title, "tone": "info",
-                "text": _b(es + " El modo ligero está apagado (light_mode en config.json): Game Mode aparta lo justo.",
-                           en + " Light mode is off (light_mode in config.json): Game Mode moves aside just enough.")}
+            return {"tone": "warn", "text": _b("Sin archivo de paginación: los juegos pueden cerrarse sin avisar",
+                                               "No page file: games can close without warning")}
+        return {"tone": "ok", "text": base}
     if key == "cores":
         try:
             topo = native.cpu_topology()
@@ -965,15 +944,11 @@ def _scan_step(key: str) -> dict:
             slow = len({c for e, c in topo.values() if e != top})
         except (OSError, ValueError):
             fast, slow = psutil.cpu_count(False), 0
-        title = _b("Núcleos del procesador", "CPU cores")
         if slow:
-            return {"title": title, "tone": "ok",
-                    "text": _b(f"Tu CPU tiene {fast} núcleos rápidos y {slow} de ahorro. ZDGE deja los rápidos solo "
-                               "para el juego.", f"Your CPU has {fast} performance cores and {slow} efficiency cores. "
-                               "ZDGE keeps the fast ones for the game.")}
-        return {"title": title, "tone": "info",
-                "text": _b("Tu CPU no tiene núcleos de ahorro: ZDGE baja la prioridad del resto de apps en su lugar.",
-                           "Your CPU has no efficiency cores: ZDGE lowers the priority of other apps instead.")}
+            return {"tone": "ok", "text": _b(f"{fast} núcleos rápidos para el juego · {slow} de ahorro para el resto",
+                                             f"{fast} fast cores for the game · {slow} efficiency cores for the rest")}
+        return {"tone": "ok", "text": _b(f"{fast} núcleos · el resto de apps irá con prioridad baja",
+                                         f"{fast} cores · other apps run at low priority")}
     if key == "services":
         names = list(cfg.get("hibernate_services") or [])
         if cfg.get("aggressive_services") or cfg.get("light_mode", "on") == "on":
@@ -983,66 +958,44 @@ def _scan_step(key: str) -> dict:
             with contextlib.suppress(psutil.Error, OSError):
                 if psutil.win_service_get(n).status() == "running":
                     running.append(n)
-        title = _b("Servicios de Windows", "Windows services")
         if not names:
-            return {"title": title, "tone": "warn",
-                    "text": _b("La pausa de servicios está apagada. Actívala en Game Mode para quitar carga mientras juegas.",
-                               "Service pausing is off. Turn it on in Game Mode to cut background load while you play.")}
+            return {"tone": "warn", "text": _b("La pausa de servicios está apagada (actívala en Game Mode)",
+                                               "Service pausing is off (turn it on in Game Mode)")}
         if not running:
-            return {"title": title, "tone": "info",
-                    "text": _b("Ninguno de los servicios que molestan está activo ahora.",
-                               "None of the services that get in the way is running right now.")}
-        more = "…" if len(running) > 3 else ""
-        return {"title": title, "tone": "ok",
-                "text": _b(f"{len(running)} servicios activos ({', '.join(_svc(n) for n in running[:3])}{more}) se "
-                           "pausarán mientras juegas.",
-                           f"{len(running)} running services ({', '.join(_svc(n, 'en') for n in running[:3])}{more}) "
-                           "will be paused while you play.")}
+            return {"tone": "ok", "text": _b("Ninguno molesta ahora mismo", "None is in the way right now")}
+        return {"tone": "ok", "text": _b(f"{len(running)} se pausarán mientras juegas (Windows Update y otros)",
+                                         f"{len(running)} will pause while you play (Windows Update and more)")}
     if key == "ram":
         vm = psutil.virtual_memory()
         free, total = vm.available / 2**30, vm.total / 2**30
         low = free < 4
-        es = f"{free:.1f} GB libres de {total:.1f} GB.".replace(".", ",", 2).replace("GB,", "GB.")
-        return {"title": _b("Memoria RAM", "Memory"), "tone": "warn" if low else "ok",
-                "text": _b(es + (" Va justa: cierra lo que no uses antes de jugar." if low else ""),
-                           f"{free:.1f} GB free of {total:.1f} GB." + (" Tight: close what you do not need before playing."
-                                                                       if low else ""))}
+        es = f"{free:.1f} GB libres de {total:.1f} GB".replace(".", ",")
+        return {"tone": "warn" if low else "ok",
+                "text": _b(es + (" · va justa: cierra lo que no uses" if low else ""),
+                           f"{free:.1f} GB free of {total:.1f} GB" + (" · tight: close what you don't need" if low else ""))}
     if key == "clean":
         import cleanup
         items = cleanup.find()
-        title = _b("Limpieza", "Cleanup")
         if not items:
-            return {"title": title, "tone": "ok", "text": _b("No hay temporales ni volcados que limpiar ahora.",
-                                                             "No temporary files or dumps to clean right now.")}
+            return {"tone": "ok", "text": _b("Nada que limpiar ahora", "Nothing to clean right now")}
         total = cleanup.fmt_size(sum(i["bytes"] for i in items))
-        return {"title": title, "tone": "info", "action": "clean",
-                "text": _b(f"{total} de temporales y volcados que Windows regenera. Revísalos en Limpieza.",
-                           f"{total} of temporary files and dumps Windows recreates. Review them in Cleanup.")}
+        return {"tone": "info", "action": "clean", "text": _b(f"{total} de temporales que se pueden borrar",
+                                                              f"{total} of temporary files you can delete")}
     if key == "games":
         s = [x for x in zdge_stats() if x["minutes"] >= 5]
-        title = _b("Tus partidas", "Your sessions")
         if not s:
-            return {"title": title, "tone": "info", "text": _b("Aún no hay partidas medidas. Juega con Game Mode activado.",
-                                                               "No measured sessions yet. Play with Game Mode on.")}
+            return {"tone": "info", "text": _b("Juega una partida y aquí verás tus FPS reales",
+                                               "Play a match and your real FPS show up here")}
         last = s[-1]
-        return {"title": title, "tone": "ok",
-                "text": _b(f"{len(s)} partidas medidas. La última, {last['game']}: {last['avg']} FPS de media y "
-                           f"{last['p1']} en los peores momentos.",
-                           f"{len(s)} measured sessions. The last one, {last['game']}: {last['avg']} FPS on average "
-                           f"and {last['p1']} in the worst moments.")}
+        return {"tone": "ok", "text": _b(f"{last['game']}: {last['avg']} FPS de media · {len(s)} partidas medidas",
+                                         f"{last['game']}: {last['avg']} FPS average · {len(s)} sessions measured")}
     if key == "service":
-        title = _b("Game Mode", "Game Mode")
         if _service_running():
-            return {"title": title, "tone": "ok", "text": _b("Está activo y vigilando tus juegos.",
-                                                             "It is running and watching for your games.")}
+            return {"tone": "ok", "text": _b("Activo y vigilando tus juegos", "On and watching for your games")}
         if autostart.registered() is None:
-            return {"title": title, "tone": "warn", "action": "install",
-                    "text": _b("Aún no está activado en este PC. Actívalo en Inicio (un aviso de Windows).",
-                               "Not activated on this PC yet. Activate it from Overview (one Windows prompt).")}
-        return {"title": title, "tone": "warn",
-                "text": _b("Está apagado en el Administrador de tareas › Aplicaciones de arranque.",
-                           "It is turned off in Task Manager › Startup apps.")}
-    return {"title": _b(key, key), "tone": "info", "text": _b("", "")}
+            return {"tone": "warn", "action": "install", "text": _b("Sin activar: actívalo en Inicio", "Not active: turn it on in Overview")}
+        return {"tone": "warn", "text": _b("Apagado en Administrador de tareas › Inicio", "Off in Task Manager › Startup apps")}
+    return {"tone": "info", "text": _b("", "")}
 
 
 def _scan_run() -> None:
@@ -1052,8 +1005,8 @@ def _scan_run() -> None:
         try:
             res = _scan_step(key)
         except Exception as e:  # una comprobación rota no tumba el resto
-            res = {"title": _b(key, key), "tone": "info",
-                   "text": _b(f"No se pudo comprobar ({e}).", f"Could not check ({e}).")}
+            print(f"[revisar] {key}: {e!r}", file=sys.stderr)  # el detalle va al registro, no a la pantalla
+            res = {"tone": "info", "text": _b("No se pudo comprobar esta vez", "Could not check this time")}
         time.sleep(max(0.0, 0.5 - (time.time() - t0)))  # que cada paso se vea, sin alargar los que ya tardan
         SCAN["steps"].append({"key": key, **res})
     SCAN.update(running=False, done=True, current=None)
@@ -1323,12 +1276,10 @@ class _SHELLEXECUTEINFOW(ctypes.Structure):
 
 def _runas_process(args: list[str]):
     """Como _runas, pero devuelve el proceso elevado (handle) para seguirlo; None si no se aceptó el aviso."""
-    exe = Path(sys.executable).with_name("pythonw.exe")
-    exe = exe if exe.exists() else Path(sys.executable)
-    params = " ".join(f'"{a}"' for a in [str(ROOT / "zdge.py"), *args])
+    exe, params = _elevate_target(args)
     SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOASYNC = 0x40, 0x100
     info = _SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(_SHELLEXECUTEINFOW), fMask=SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-                              lpVerb="runas", lpFile=str(exe), lpParameters=params, lpDirectory=str(ROOT), nShow=0)
+                              lpVerb="runas", lpFile=exe, lpParameters=params, lpDirectory=str(ROOT), nShow=0)
     if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
         return None
     return info.hProcess

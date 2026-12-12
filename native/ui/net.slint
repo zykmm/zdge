@@ -59,8 +59,7 @@ export component NetPage inherits VerticalLayout {
     PageTitle { text: L.t("Network", "Red"); }
     Rectangle { height: 16px; }
     Lead {
-        text: L.t("First find out where the problem is: your home network (Wi-Fi, cable, router) or your provider. Then apply only the settings that really change something on this PC, with a backup: one button puts everything back.",
-                  "Primero mira dónde está el problema: tu red de casa (Wi-Fi, cable, router) o tu proveedor. Después aplica solo los ajustes que de verdad cambian algo en este PC, con copia de seguridad: un botón lo deja todo como estaba.");
+        text: L.t("Test your connection and apply only what helps. One button undoes it all.", "Prueba tu conexión y aplica solo lo que ayuda. Un botón lo deshace todo.");
     }
     if NetData.state == "loading": VerticalLayout { padding-top: 32px; Loading { text: L.t("Reading your network…", "Leyendo tu red…"); } }
     if NetData.state == "error": VerticalLayout { padding-top: 24px; Warn { text: NetData.error; } }

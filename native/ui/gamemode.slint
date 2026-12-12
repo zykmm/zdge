@@ -216,8 +216,7 @@ export component GameModePage inherits VerticalLayout {
     PageTitle { text: "Game Mode"; }
     Rectangle { height: 16px; }
     Lead {
-        text: L.t("What ZDGE does while you play. Everything is reversible: when you close the game, Windows goes back to how it was.",
-                  "Lo que ZDGE hace mientras juegas. Todo es reversible: al cerrar el juego, Windows vuelve a como estaba.");
+        text: L.t("What ZDGE does while you play. Close the game and everything goes back.", "Lo que hace ZDGE mientras juegas. Cierras el juego y todo vuelve.");
     }
     if GmData.note != "": VerticalLayout { padding-top: 16px; Warn { text: GmData.note; } }
     if GmData.busy: VerticalLayout { padding-top: 16px; Loading { text: L.t("Saving…", "Guardando…"); } }
@@ -226,8 +225,7 @@ export component GameModePage inherits VerticalLayout {
         spacing: 0;
         Block {
             title: L.t("What ZDGE does while you play", "Qué hace ZDGE cuando juegas");
-            lead: L.t("Toggle each one with a click. When you close the game, everything goes back to how it was.",
-                      "Activa o apaga cada cosa con un toque. Al cerrar el juego, todo vuelve a como estaba.");
+            lead: L.t("One click each. Everything goes back when you close the game.", "Un clic cada uno. Todo vuelve al cerrar el juego.");
             GridLayout {
                 padding-top: 20px; spacing: 16px;
                 if GmData.hybrid: Feature {
@@ -235,15 +233,13 @@ export component GameModePage inherits VerticalLayout {
                         icon: @image-url("icons/cpu.svg"); key: "p_cores"; on: GmData.p-cores;
                         title: L.t("Fast cores for the game", "Núcleos rápidos para el juego");
                         badge: L.t("Helps the most", "Lo que más ayuda");
-                        text: L.t("Other apps move to the efficiency cores so they do not take power from the game.",
-                                  "Las demás apps se van a los núcleos de ahorro, así no le quitan potencia al juego.");
+                        text: L.t("Other apps move to the slow cores.", "Las demás apps pasan a los núcleos lentos.");
                     }
                     Feature {
                         col: GmData.hybrid ? 1 : 0; row: 0;
                         icon: @image-url("icons/zap.svg"); key: "services_basic"; on: GmData.services-basic;
                         title: L.t("Pause Windows services", "Pausar servicios de Windows");
-                        text: L.t("Search, Windows Update, telemetry and background downloads wait until you finish.",
-                                  "Búsqueda, Windows Update, telemetría y descargas en segundo plano esperan a que acabes.");
+                        text: L.t("Windows Update and downloads wait until you finish.", "Windows Update y las descargas esperan a que acabes.");
                         if GmData.services-basic: Soft {
                             HorizontalLayout {
                                 padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
@@ -251,8 +247,7 @@ export component GameModePage inherits VerticalLayout {
                                     horizontal-stretch: 1;
                                     Text { text: L.t("More thorough", "Más a fondo"); color: Theme.paper; font-size: 14px; font-weight: 600; }
                                     Small {
-                                        text: L.t("Also third-party and diagnostics services and updaters; background apps' RAM goes to the game and power goes to maximum. Nothing is closed. You will not be able to print while you play.",
-                                                  "También servicios de terceros y de diagnóstico y los actualizadores; la RAM de las apps de fondo pasa al juego y la energía al máximo. No se cierra nada. No podrás imprimir mientras juegas.");
+                                        text: L.t("Pauses more services and gives the game more RAM. Nothing is closed.", "Pausa más servicios y da más RAM al juego. No se cierra nada.");
                                     }
                                 }
                                 VerticalLayout { alignment: center; Switch { on: GmData.services-aggressive; toggled(v) => { GmData.set("services_aggressive", v); } } }
@@ -263,23 +258,20 @@ export component GameModePage inherits VerticalLayout {
                         col: GmData.hybrid ? 0 : 1; row: GmData.hybrid ? 1 : 0;
                         icon: @image-url("icons/memory.svg"); key: "ram"; on: GmData.ram;
                         title: L.t("Free up RAM", "Liberar memoria RAM");
-                        text: L.t("If you are low on free RAM, ZDGE clears what Windows keeps \"just in case\" so there are no stutters.",
-                                  "Si te queda poca RAM libre, ZDGE vacía la que Windows guarda «por si acaso» para que no haya tirones.");
+                        text: L.t("Frees RAM when it runs low, against stutters.", "Libera RAM cuando falta, contra los tirones.");
                     }
                     Feature {
                         col: 1; row: 1;
                         icon: @image-url("icons/rocket.svg"); key: "priority"; on: GmData.priority;
                         title: L.t("High priority for the game", "Prioridad alta al juego");
-                        text: L.t("Windows serves your game first. Games with anti-cheat are never touched.",
-                                  "Windows atiende antes a tu juego. Los juegos con anticheat no se tocan nunca.");
+                        text: L.t("Windows serves your game first.", "Windows atiende antes a tu juego.");
                     }
             }
         }
 
         Block {
             title: L.t("Apps paused while you play", "Apps en pausa mientras juegas");
-            lead: L.t("They stay still without closing and hand their memory to the game. They come back on their own when you close the game, or right away if you remove them here.",
-                      "Se quedan quietas sin cerrarse y le dejan su memoria al juego. Vuelven solas al cerrar el juego, o al momento si las quitas de aquí.");
+            lead: L.t("Frozen while you play, back when you finish.", "Congeladas mientras juegas, vuelven al acabar.");
             has-switch: true; switch-on: GmData.freeze; switch-key: "freeze";
             if !GmData.freeze: VerticalLayout { padding-top: 16px; Small { text: L.t("Off: no apps are paused.", "Apagado: ninguna app se pausa."); } }
             if GmData.freeze: VerticalLayout {
@@ -305,8 +297,7 @@ export component GameModePage inherits VerticalLayout {
                     VerticalLayout { padding-top: 2px; alignment: start; Icon { source: @image-url("icons/shield-alert.svg"); } }
                     Small {
                         horizontal-stretch: 1;
-                        text: L.t("Do not add the game launcher, the anti-cheat, Discord if you use voice chat, or mouse and keyboard software.",
-                                  "No añadas el launcher del juego, el anticheat, Discord si hablas por voz ni los programas del ratón o el teclado.");
+                        text: L.t("Don't add the launcher, anti-cheat or Discord if you use voice.", "No añadas el launcher, el antitrampas ni Discord si usas voz.");
                     }
                 }
             }
@@ -320,8 +311,7 @@ export component GameModePage inherits VerticalLayout {
                     horizontal-stretch: 1; preferred-width: 0px;
                     icon: @image-url("icons/monitor.svg"); on: !GmData.library;
                     title: L.t("Automatic", "Automático"); badge: L.t("Recommended", "Recomendado");
-                    text: L.t("With all your games and anything else in fullscreen. You do not have to do anything.",
-                              "Con todos tus juegos y con cualquier otro a pantalla completa. No tienes que hacer nada.");
+                    text: L.t("With all your games. Nothing to do.", "Con todos tus juegos. No tienes que hacer nada.");
                     clicked => { GmData.set("library", false); }
                 }
                 Choice {
@@ -335,8 +325,7 @@ export component GameModePage inherits VerticalLayout {
             if !GmData.library: VerticalLayout {
                 padding-top: 24px; spacing: 16px;
                 Small {
-                    text: L.t("Games ZDGE recognizes on your PC. Any other game you open in fullscreen counts too: it notices 3D graphics use and remembers it from then on.",
-                              "Juegos que ZDGE reconoce en tu PC. También cualquier otro que abras a pantalla completa: lo nota porque usa la tarjeta gráfica en 3D, y desde ese momento lo recuerda.");
+                    text: L.t("Games ZDGE found on your PC. Any fullscreen game counts too.", "Juegos que ZDGE encontró en tu PC. Cualquier juego a pantalla completa cuenta también.");
                 }
                 VerticalLayout {
                     spacing: 12px;

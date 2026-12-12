@@ -314,3 +314,16 @@ class Updater(unittest.TestCase):
         info = dict(updater._release(self.REL, "1.0.0"), setup="https://example.com/x.exe")
         with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(ValueError, "GitHub"):
             updater.download(info, Path(d))
+
+
+class PcScan(unittest.TestCase):
+    def test_every_check_gives_a_short_line_and_never_a_python_error(self):
+        """«Revisar mi PC»: cada comprobación da una línea corta; nunca un error interno en pantalla."""
+        for key in ui_server.SCAN_STEPS:
+            r = ui_server._scan_step(key)
+            for lang in ("es", "en"):
+                text = r["text"][lang]
+                self.assertTrue(text, key)
+                self.assertLess(len(text), 95, f"{key}: demasiado largo para una línea: {text}")
+                self.assertNotIn("object has no attribute", text)
+                self.assertNotIn("Traceback", text)

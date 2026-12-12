@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Simpler interface: one short line under each page title, shorter Game Mode switches, no folder paths in Cleanup,
+  a shorter Help without the command line, and Monitor out of the sidebar (Overview's "Your PC right now" opens it).
+- More contrast: card outlines, row borders and secondary text are easier to see.
+- "Check my PC" is a fixed list of 8 checks that tick off in place, one line each with the numbers first; nothing
+  jumps or reflows while it runs.
+
+### Fixed
+
+- The Windows permission prompt said "Python": ZDGE now asks for permission as ZDGE.exe.
+- Network page: applying again said "Applied 0 settings"; it now says everything was already applied, waits longer
+  for Windows, and no longer lists settings ZDGE already applied.
+- "Check my PC" showed an internal error on the background apps check.
+- The sidebar showed the version as "v1.2" instead of the full number.
+
 ## [1.2.5] - 2026-12-12
 
 ### Added

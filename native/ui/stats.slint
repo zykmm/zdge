@@ -152,8 +152,7 @@ export component StatsPage inherits VerticalLayout {
     if StatsData.state == "ok": VerticalLayout {
         spacing: 0;
         Lead {
-            text: L.t("How your games run, session by session. The smoothness (0 to 100) sums up how it feels: not just how many FPS, but whether there are drops and stutters.",
-                      "Cómo van tus juegos, partida a partida. La fluidez (0 a 100) resume lo suave que se siente: no solo cuántos FPS, sino si hay bajones y tirones.");
+            text: L.t("Your FPS, match by match. Smoothness (0-100) sums up how it feels.", "Tus FPS, partida a partida. La fluidez (0-100) resume cómo se siente.");
             max-width: 720px;
         }
         Rectangle { height: 32px; }

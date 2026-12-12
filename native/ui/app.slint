@@ -84,7 +84,6 @@ export component AppWindow inherits Window {
                 NavItem { icon: @image-url("icons/home.svg"); text: L.t("Overview", "Inicio"); current: root.route == "home"; clicked => { Api.go("home"); } }
                 NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Sessions", "Sesiones"); current: root.route == "stats"; clicked => { Api.go("stats"); } }
                 NavItem { icon: @image-url("icons/gamepad.svg"); text: "Game Mode"; current: root.route == "game-mode"; clicked => { Api.go("game-mode"); } }
-                NavItem { icon: @image-url("icons/activity.svg"); text: "Monitor"; current: root.route == "resources"; clicked => { Api.go("resources"); } }
                 NavItem { icon: @image-url("icons/wifi.svg"); text: L.t("Network", "Red"); current: root.route == "net"; clicked => { Api.go("net"); } }
                 NavItem { icon: @image-url("icons/brush.svg"); text: L.t("Cleanup", "Limpieza"); current: root.route == "clean"; clicked => { Api.go("clean"); } }
                 NavItem { icon: @image-url("icons/package-x.svg"); text: "Apps"; current: root.route == "apps"; clicked => { Api.go("apps"); } }

@@ -45,6 +45,21 @@ pub fn run_engine(python: Option<String>) -> i32 {
     }
 }
 
+/// `ZDGE.exe --zdge <args>`: ejecuta `zdge.py <args>` con el Python que trae ZDGE, sin ventanas, y devuelve su código.
+/// La interfaz eleva este ejecutable (y no pythonw.exe) para que el aviso de UAC muestre ZDGE con su icono.
+pub fn run_zdge(args: &[String]) -> i32 {
+    let Some(root) = crate::engine::zdge_root() else { return 2 };
+    let bundled = root.join("runtime").join("pythonw.exe");
+    let candidates: Vec<std::path::PathBuf> =
+        if bundled.is_file() { vec![bundled] } else { vec!["pythonw".into(), "python".into()] };
+    for exe in candidates {
+        if let Ok(mut c) = quiet(Command::new(&exe).arg(root.join("zdge.py")).args(args).current_dir(&root)).spawn() {
+            return c.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+        }
+    }
+    3
+}
+
 // ---------------------------------------------------------------- una sola ventana
 
 type Handle = *mut core::ffi::c_void;

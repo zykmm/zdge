@@ -66,8 +66,7 @@ export component CleanupPage inherits VerticalLayout {
     PageTitle { text: L.t("Cleanup", "Limpieza"); }
     Rectangle { height: 16px; }
     Lead {
-        text: L.t("Temporary files, crash dumps, browser and app caches, Windows Update leftovers and more: things Windows and your apps rebuild on their own. Only files older than " + CleanData.min-age + " hours. Shader caches and Prefetch stay on purpose: deleting them causes stutter in your next sessions.",
-                  "Temporales, volcados de error, cachés de navegadores y apps, restos de Windows Update y más: cosas que Windows y tus apps reconstruyen solos. Solo archivos de más de " + CleanData.min-age + " horas. Las cachés de shaders y Prefetch se quedan a propósito: borrarlas provoca tirones en tus próximas partidas.");
+        text: L.t("Junk Windows and your apps rebuild on their own. Game shader caches are never touched.", "Basura que Windows y tus apps vuelven a crear solos. Las cachés de shaders de tus juegos no se tocan.");
     }
     if CleanData.error != "": VerticalLayout { padding-top: 24px; Warn { text: CleanData.error; } }
     if CleanData.done != "": VerticalLayout {
@@ -137,7 +136,6 @@ export component CleanupPage inherits VerticalLayout {
                                 if it.admin: Tag { text: L.t("ASKS WINDOWS FOR PERMISSION", "PIDE PERMISO A WINDOWS"); }
                                 if it.permanent: Tag { text: L.t("PERMANENT", "DEFINITIVO"); kind: "heat"; }
                             }
-                            Text { text: it.path; color: Theme.ash; font-size: 12px; overflow: elide; }
                         }
                         Text { width: 112px; text: it.size; color: Theme.paper; font-size: 14px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
                         Text { width: 112px; text: it.files; color: Theme.ash; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
@@ -174,8 +172,7 @@ export component AppsPage inherits VerticalLayout {
     PageTitle { text: "Apps"; }
     Rectangle { height: 16px; }
     Lead {
-        text: L.t("Everything installed, heaviest first. Each app is removed with its own uninstaller; then ZDGE looks for what it left behind. Folders go to the Recycle Bin and registry keys are backed up first.",
-                  "Todo lo instalado, de más a menos pesado. Cada app se quita con su propio desinstalador y después ZDGE busca lo que dejó atrás. Las carpetas van a la papelera y las claves del registro se copian antes.");
+        text: L.t("Everything installed, heaviest first. Uninstall and ZDGE removes the leftovers.", "Todo lo instalado, de más a menos pesado. Desinstala y ZDGE borra los restos.");
     }
     if AppsData.error != "": VerticalLayout { padding-top: 24px; Warn { text: AppsData.error; } }
     if AppsData.job: VerticalLayout {

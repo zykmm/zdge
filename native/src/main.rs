@@ -82,6 +82,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--engine") => std::process::exit(desktop::run_engine(args.get(2).cloned())),
+        // lo que pide permiso de administrador: así el aviso de Windows dice «ZDGE», no «Python»
+        Some("--zdge") => std::process::exit(desktop::run_zdge(&args[2..])),
         Some("--card") => std::process::exit(card::run(args.get(2).cloned(), args.get(3).cloned(), args.get(4).cloned())),
         _ => {}
     }
@@ -112,7 +114,7 @@ fn main() -> Result<(), slint::PlatformError> {
         st.route = std::env::var("ZDGE_NATIVE_ROUTE").unwrap_or_else(|_| "home".into());
     }
     ui.set_route(app.st.lock().unwrap().route.clone().into());
-    ui.set_version(format!("v{}", env!("CARGO_PKG_VERSION").rsplitn(2, '.').last().unwrap_or("1.1")).into());
+    ui.set_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     pages::render(&ui, &app.st.lock().unwrap());
 
     // ventana sin marco: arrastrar, minimizar, maximizar y cerrar a mano (como la de Tauri)
