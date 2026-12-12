@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-12
+
 ### Changed
 
 - Fewer tabs (7): History leaves the sidebar (Overview's "What ZDGE did" opens the full history) and Monitor is gone
