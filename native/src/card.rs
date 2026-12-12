@@ -137,8 +137,9 @@ fn pretty(exe: &str) -> String {
 // ---------------------------------------------------------------- ventana
 //
 // La tarjeta pinta sus propios píxeles (renderizador de software de Slint, sin GPU) con transparencia por píxel
-// (UpdateLayeredWindow): bordes suaves y un aura de luz que se mezclan de verdad con el juego. Va a un fotograma por
-// refresco del monitor (DwmFlush: 60, 144, 240 Hz) y no hace nada entre medias.
+// (UpdateLayeredWindow): bordes suaves y un aura de luz que se mezclan de verdad con el juego. Dibuja un fotograma cada
+// 8 ms como mucho (120 por segundo, con un temporizador de alta resolución) y duerme entre medias. Un hilo aparte es
+// dueño de la ventana y la mantiene delante del juego (window_thread).
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
 use std::cell::Cell;
@@ -163,6 +164,7 @@ struct BitmapInfo { size: u32, width: i32, height: i32, planes: u16, bits: u16, 
 #[repr(C)]
 struct Msg { hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, time: u32, pt: Point, private: u32 }
 type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
+type WinEventProc = unsafe extern "system" fn(Hwnd, u32, Hwnd, i32, i32, u32, u32);
 #[repr(C)]
 struct WndClass { style: u32, proc_: WndProc, cls_extra: i32, wnd_extra: i32, instance: Hwnd, icon: Hwnd, cursor: Hwnd, brush: Hwnd, menu: *const u16, name: *const u16 }
 
@@ -187,7 +189,6 @@ extern "system" {
     fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32,
                        parent: Hwnd, menu: Hwnd, inst: Hwnd, param: *mut core::ffi::c_void) -> Hwnd;
     fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
-    fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
     fn DestroyWindow(h: Hwnd) -> i32;
     fn PeekMessageW(m: *mut Msg, h: Hwnd, min: u32, max: u32, remove: u32) -> i32;
     fn TranslateMessage(m: *const Msg) -> i32;
@@ -195,6 +196,10 @@ extern "system" {
     fn UpdateLayeredWindow(h: Hwnd, dst_dc: Hwnd, dst: *const Point, size: *const Size, src_dc: Hwnd, src: *const Point,
                            key: u32, blend: *const Blend, flags: u32) -> i32;
     fn GetDC(h: Hwnd) -> Hwnd;
+    fn MsgWaitForMultipleObjects(n: u32, handles: *const Hwnd, all: i32, ms: u32, mask: u32) -> u32;
+    fn SetWinEventHook(min: u32, max: u32, module: Hwnd, cb: WinEventProc, pid: u32, tid: u32, flags: u32) -> Hwnd;
+    fn UnhookWinEvent(h: Hwnd) -> i32;
+    fn ShowWindowAsync(h: Hwnd, cmd: i32) -> i32;
     fn ReleaseDC(h: Hwnd, dc: Hwnd) -> i32;
 }
 
@@ -207,20 +212,23 @@ extern "system" {
     fn DeleteDC(dc: Hwnd) -> i32;
 }
 
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmFlush() -> i32;
-}
-
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateEventW(attrs: *const core::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> *mut core::ffi::c_void;
     fn GetLastError() -> u32;
     fn GetModuleHandleW(name: *const u16) -> Hwnd;
     fn GetCurrentProcess() -> Hwnd;
+    fn CreateWaitableTimerExW(attrs: *const core::ffi::c_void, name: *const u16, flags: u32, access: u32) -> Hwnd;
+    fn SetWaitableTimer(timer: Hwnd, due: *const i64, period: i32, cb: *const core::ffi::c_void, arg: *const core::ffi::c_void, resume: i32) -> i32;
+    fn CloseHandle(h: Hwnd) -> i32;
+    fn WaitForSingleObject(h: Hwnd, ms: u32) -> u32;
+    fn SetThreadPriority(thread: Hwnd, priority: i32) -> i32;
+    fn GetCurrentThread() -> Hwnd;
     fn SetPriorityClass(process: Hwnd, class: u32) -> i32;
 }
 
+/// Un fotograma cada 8 ms como mucho (≈120 por segundo; algo menos que 8,33 para no perder un refresco a 120 Hz).
+const FRAME: Duration = Duration::from_micros(7_800);
 const W: f64 = 600.0; // tamaño lógico de la ventana de card.slint
 const OPEN: f64 = 520.0; // ancho de la píldora abierta
 
@@ -286,6 +294,28 @@ fn place(game: Option<Hwnd>, last_mon: &mut Hwnd, scale: f64) -> (i32, i32, f64)
     }
 }
 
+/// ¿Hay una ventana visible encima de la tarjeta que la tape? (solo se recorren las que están por encima en el orden
+/// de Windows: con la tarjeta «siempre encima», son pocas)
+fn covered(h: Hwnd) -> bool {
+    // SAFETY: consultas de ventanas que da el sistema; búferes propios.
+    unsafe {
+        let mut me = Rect::default();
+        GetWindowRect(h, &mut me);
+        let mut w = GetWindow(h, 3); // GW_HWNDPREV: la de justo encima
+        let mut n = 0;
+        while !w.is_null() && n < 64 {
+            let mut r = Rect::default();
+            if IsWindowVisible(w) != 0 && IsIconic(w) == 0 && GetWindowRect(w, &mut r) != 0
+                && r.l < me.r && r.r > me.l && r.t < me.b && r.b > me.t {
+                return true;
+            }
+            w = GetWindow(w, 3);
+            n += 1;
+        }
+        false
+    }
+}
+
 /// El lienzo de la ventana por capas: un mapa de bits BGRA premultiplicado que Windows mezcla con lo que hay debajo.
 struct Surface { dc: Hwnd, bmp: Hwnd, old: Hwnd, bits: *mut u32, w: i32, h: i32 }
 
@@ -347,6 +377,74 @@ impl slint::platform::Platform for CardPlatform {
     }
 }
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// La ventana de la tarjeta (la usa la llamada de los avisos de Windows, que no recibe datos propios).
+static CARD: AtomicUsize = AtomicUsize::new(0);
+static CARD_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Vuelve delante si algo la tapa. Desde el hilo de la ventana, así no espera a nadie.
+fn keep_on_top() {
+    let h = CARD.load(Ordering::Relaxed) as Hwnd;
+    if !h.is_null() && CARD_SHOWN.load(Ordering::Relaxed) && covered(h) {
+        // SAFETY: nuestra ventana; HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE (el juego conserva el foco).
+        unsafe { SetWindowPos(h, -1isize as Hwnd, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010) };
+    }
+}
+
+unsafe extern "system" fn on_win_event(_hook: Hwnd, _ev: u32, _hwnd: Hwnd, _obj: i32, _child: i32, _thread: u32, _time: u32) {
+    keep_on_top();
+}
+
+/// El hilo dueño de la ventana: no dibuja nada, solo la mantiene delante. Windows le avisa al instante cuando otra
+/// ventana pasa al primer plano (un clic en el juego, Alt+Tab) y, para lo demás (un juego que se pone «siempre encima»),
+/// por si acaso, lo comprueba cada 4 ms (un refresco a 240 Hz) con un temporizador de alta resolución. Así la tarjeta no parpadea nunca.
+/// El dibujo (UpdateLayeredWindow) lo hace el hilo principal sobre esta misma ventana.
+fn window_thread(x: i32, y: i32, w: i32, h: i32, game: u32, quit: std::sync::Arc<AtomicBool>, ready: std::sync::mpsc::Sender<usize>) {
+    let hwnd = create_window(x, y, w, h);
+    CARD.store(hwnd as usize, Ordering::Relaxed);
+    let _ = ready.send(hwnd as usize);
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: llamadas Win32 sobre objetos de este hilo; se liberan al salir.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), 2); // THREAD_PRIORITY_HIGHEST: reacciona antes del siguiente refresco
+        // EVENT_SYSTEM_FOREGROUND (un clic en el juego, Alt+Tab), de todos los procesos, y EVENT_OBJECT_REORDER solo
+        // del proceso del juego (de todos llegaban miles por segundo y gastaban CPU). Sin inyectar nada: OUTOFCONTEXT.
+        let hooks = [
+            SetWinEventHook(0x0003, 0x0003, std::ptr::null_mut(), on_win_event, 0, 0, 0),
+            if game != 0 { SetWinEventHook(0x8004, 0x8004, std::ptr::null_mut(), on_win_event, game, 0, 0) } else { std::ptr::null_mut() },
+        ];
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: un tic cada 4 ms de verdad (sin él, Windows redondea a 15,6 ms)
+        let timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003);
+        let due: i64 = -40_000; // 4 ms, en unidades de 100 ns (negativo = relativo)
+        if !timer.is_null() {
+            SetWaitableTimer(timer, &due, 4, std::ptr::null(), std::ptr::null(), 0);
+        }
+        let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0, wparam: 0, lparam: 0, time: 0, pt: Point { x: 0, y: 0 }, private: 0 };
+        while !quit.load(Ordering::Relaxed) {
+            let n = if timer.is_null() { 0 } else { 1 };
+            MsgWaitForMultipleObjects(n, &timer, 0, if timer.is_null() { 2 } else { 100 }, 0x04FF); // QS_ALLINPUT
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            keep_on_top();
+        }
+        for hk in hooks {
+            if !hk.is_null() {
+                UnhookWinEvent(hk);
+            }
+        }
+        if !timer.is_null() {
+            CloseHandle(timer);
+        }
+        CARD.store(0, Ordering::Relaxed);
+        DestroyWindow(hwnd);
+    }
+}
+
 /// Ventana sin marco, por capas: los clics la atraviesan, nunca se activa, siempre encima, fuera de la barra de tareas.
 fn create_window(x: i32, y: i32, w: i32, h: i32) -> Hwnd {
     let class: Vec<u16> = "ZDGE.Card".encode_utf16().chain([0]).collect();
@@ -391,7 +489,13 @@ pub fn run(activity: Option<String>, since: Option<String>, game_pid: Option<Str
     let (x, y, wmax0) = place(game_window(pid), &mut last_mon, sys_scale);
     let size = |scale: f64| ((W * scale).round() as i32, (130.0 * scale).round() as i32);
     let (pw, ph) = size(sys_scale);
-    let hwnd = create_window(x, y, pw, ph);
+    let win_quit = std::sync::Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let win_thread = {
+        let q = win_quit.clone();
+        std::thread::spawn(move || window_thread(x, y, pw, ph, pid, q, tx))
+    };
+    let hwnd = rx.recv().unwrap_or(0) as Hwnd;
     if hwnd.is_null() {
         return 3;
     }
@@ -441,11 +545,7 @@ pub fn run(activity: Option<String>, since: Option<String>, game_pid: Option<Str
             let (nx, ny, wmax) = place(game_window(pid), &mut last_mon, s);
             ui.set_wmax(wmax as f32);
             ws.set(s);
-            if (nx, ny) != ps.get() {
-                ps.set((nx, ny));
-                // SAFETY: HWND_TOPMOST otra vez por si el juego se puso encima; sin mover ni activar.
-                unsafe { SetWindowPos(hwnd, -1isize as Hwnd, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010) };
-            }
+            ps.set((nx, ny)); // la posición la aplica cada fotograma UpdateLayeredWindow; el orden, el hilo de la ventana
         }
         // líneas nuevas del motor
         if let Ok(mut f) = std::fs::File::open(&path) {
@@ -511,6 +611,9 @@ pub fn run(activity: Option<String>, since: Option<String>, game_pid: Option<Str
     });
 
     let mut shown = false;
+    let mut last_frame = Instant::now() - FRAME;
+    // SAFETY: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS; se cierra al salir.
+    let frame_timer = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003) };
     let mut last = (0, 0, 0u8);
     let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0, wparam: 0, lparam: 0, time: 0, pt: Point { x: 0, y: 0 }, private: 0 };
     while !quit.get() {
@@ -527,6 +630,25 @@ pub fn run(activity: Option<String>, since: Option<String>, game_pid: Option<Str
         }
         slint::platform::update_timers_and_animations();
         let Some(surf) = surface.as_ref() else { break };
+        // como mucho FRAME (120 por segundo): igual de fluido a la vista y la mitad de CPU que a 240, que un juego
+        // limitado por la CPU sí nota. Entre medias solo se espera al siguiente refresco.
+        // como mucho FRAME (120 por segundo): se duerme de verdad hasta el siguiente fotograma con un temporizador de
+        // alta resolución. (DwmFlush volvía al instante con la pantalla quieta y el bucle daba vueltas gastando CPU.)
+        let left = FRAME.saturating_sub(last_frame.elapsed());
+        if !left.is_zero() {
+            if frame_timer.is_null() {
+                std::thread::sleep(left);
+            } else {
+                let due = -((left.as_micros() as i64) * 10); // unidades de 100 ns, relativo
+                // SAFETY: temporizador propio.
+                unsafe {
+                    SetWaitableTimer(frame_timer, &due, 0, std::ptr::null(), std::ptr::null(), 0);
+                    WaitForSingleObject(frame_timer, 50);
+                }
+            }
+            continue;
+        }
+        last_frame = Instant::now();
         let drew = window.draw_if_needed(|r| {
             buf.fill(PremultipliedRgbaColor::default());
             r.render(&mut buf, surf.w as usize);
@@ -541,18 +663,19 @@ pub fn run(activity: Option<String>, since: Option<String>, game_pid: Option<Str
             if !shown {
                 shown = true;
                 // SAFETY: SW_SHOWNOACTIVATE: se ve sin quitarle el foco al juego.
-                unsafe { ShowWindow(hwnd, 4) };
+                unsafe { ShowWindowAsync(hwnd, 4) };
+                CARD_SHOWN.store(true, Ordering::Relaxed);
             }
-        }
-        // al ritmo del monitor; sin composición (raro), unos 240 por segundo
-        // SAFETY: sin argumentos.
-        if unsafe { DwmFlush() } != 0 {
-            std::thread::sleep(Duration::from_millis(4));
         }
     }
     drop(timer);
-    // SAFETY: nuestra ventana.
-    unsafe { DestroyWindow(hwnd) };
+    if !frame_timer.is_null() {
+        // SAFETY: temporizador propio.
+        unsafe { CloseHandle(frame_timer) };
+    }
+    // la ventana la cierra su propio hilo
+    win_quit.store(true, Ordering::Relaxed);
+    let _ = win_thread.join();
     0
 }
 

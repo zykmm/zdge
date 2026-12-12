@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The game card disappeared after half a second when the game took the foreground (Left 4 Dead 2 covered it at
+  29 %). A separate thread now owns the card's window and puts it back on top the instant the game takes the
+  foreground or changes its z-order (and checks every 4 ms), without taking focus from the game. Tested against a
+  window that steals the foreground and goes topmost 8 times a second: visible in 240 of 240 samples.
+  Games in true exclusive fullscreen (some old DirectX 9 titles) cannot be drawn over without injecting into the
+  game, which anti-cheats punish; there the card shows when you Alt+Tab.
+- The card used enough CPU to show up in a CPU-bound game's stutters: it now draws at most 120 frames per second
+  with a high-resolution timer (the old wait returned instantly when the screen was idle and spun the loop).
+
 ## [1.2.7] - 2026-12-12
 
 ### Changed
