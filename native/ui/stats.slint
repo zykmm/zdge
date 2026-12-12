@@ -31,7 +31,6 @@ export global StatsData {
     in property <bool> one;
     in property <LineChartData> fps-chart;
     in property <BarChartData> flu-chart;
-    in property <BarChartData> stutter-chart;
     in property <[Culprit]> culprits;
     in property <string> cpu-bold;
     in property <[SessionRow]> sessions;
@@ -125,7 +124,7 @@ component Kpi inherits Surface {
 export component StatsPage inherits VerticalLayout {
     in property <length> page-width;
     spacing: 0;
-    PageTitle { text: L.t("Sessions", "Sesiones"); }
+    PageTitle { text: L.t("Matches", "Partidas"); }
 
     if StatsData.state == "error": Text {
         text: L.t("Could not read your sessions: ", "No se pudieron leer las partidas: ") + StatsData.error;
@@ -250,18 +249,6 @@ export component StatsPage inherits VerticalLayout {
         Rectangle { height: 24px; }
         HorizontalLayout {
             spacing: 24px;
-            Surface {
-                horizontal-stretch: 1; preferred-width: 0px;
-                VerticalLayout {
-                    padding: 28px; spacing: 24px; alignment: start;
-                    VerticalLayout {
-                        spacing: 4px;
-                        SectionTitle { text: L.t("Stutters per minute", "Tirones por minuto"); }
-                        Small { text: L.t("In amber, sessions with more than 15 per minute: that is where you feel them.", "En ámbar, las partidas con más de 15 por minuto: ahí ya se notan."); }
-                    }
-                    BarChart { data: StatsData.stutter-chart; }
-                }
-            }
             Surface {
                 horizontal-stretch: 1; preferred-width: 0px;
                 VerticalLayout {

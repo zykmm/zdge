@@ -93,7 +93,6 @@ pub fn render(ui: &AppWindow, st: &State) {
     match st.route.as_str() {
         "stats" => stats::render(ui, st),
         "game-mode" => gamemode::render(ui, st),
-        "resources" => extras::render_monitor(ui, st),
         "history" => extras::render_history(ui, st),
         "net" => net::render(ui, st),
         "clean" => tools::render_clean(ui, st),

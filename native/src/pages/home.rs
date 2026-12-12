@@ -1,15 +1,14 @@
 //! Inicio (home.jsx, gains.jsx, effort.jsx): Game Mode, la última partida, tu evolución, lo que ZDGE está haciendo,
 //! la revisión del PC y el PC en directo.
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use slint::{Color, ComponentHandle, SharedString};
+use slint::{ComponentHandle, SharedString};
 
 use super::model;
 use crate::app::{icon, App, State};
 use crate::fmt::{arr, b, fluidez, fluidez_label, fmt_date_time, fmt_num, fmt_time, lt, now, num, numz, s, spark, t};
-use crate::{AppWindow, Delta, FeedItem, GainRow, HomeData, ScanStep, Step, Tile};
+use crate::{AppWindow, FeedItem, HomeData, ScanStep, Step, Tile};
 
 /// home.jsx engineMode(): sin registrar, apagado en el Administrador de tareas, arrancando, listo o jugando.
 pub fn engine_mode(st: &State) -> &'static str {
@@ -131,33 +130,7 @@ fn watch_scan(app: App) {
     });
 }
 
-const VOLT: Color = Color::from_rgb_u8(0xd4, 0xff, 0x3d);
-const ASH: Color = Color::from_rgb_u8(0xa3, 0xa3, 0xa3);
-const RED: Color = Color::from_rgb_u8(0xff, 0x8a, 0x70);
 
-/// gains.jsx Delta: flecha y color según si el cambio es bueno (invert: menos es mejor).
-fn delta(v: Option<f64>, invert: bool, digits: usize, en: bool) -> Delta {
-    let Some(v) = v else { return Delta { text: "–".into(), tone: ASH, arrow: "".into() } };
-    let flat = v.abs() < if digits > 0 { 0.5 } else { 1.0 };
-    let good = if invert { v < 0.0 } else { v > 0.0 };
-    Delta {
-        text: format!("{}{}", if v > 0.0 && !flat { "+" } else { "" }, fmt_num(v, digits, en)).into(),
-        tone: if flat { ASH } else if good { VOLT } else { RED },
-        arrow: if flat { "equal" } else if v > 0.0 { "up" } else { "down" }.into(),
-    }
-}
-
-fn median(mut xs: Vec<f64>) -> f64 {
-    xs.sort_by(|a, b| a.total_cmp(b));
-    let m = xs.len() / 2;
-    if xs.is_empty() {
-        0.0
-    } else if xs.len() % 2 == 1 {
-        xs[m]
-    } else {
-        (xs[m - 1] + xs[m]) / 2.0
-    }
-}
 
 pub fn render(ui: &AppWindow, st: &State) {
     let en = st.en;
@@ -261,62 +234,6 @@ pub fn render(ui: &AppWindow, st: &State) {
     } else {
         h.set_has_last(false);
     }
-
-    // ---- tu evolución (gains.jsx computeGains): primera partida frente a la mediana de las tres últimas
-    let mut by: Vec<(String, Vec<&Value>)> = Vec::new();
-    let mut idx: HashMap<String, usize> = HashMap::new();
-    for x in sessions.iter().filter(|x| numz(x, "minutes") >= 5.0 && numz(x, "avg") != 0.0) {
-        let g = s(x, "game").to_string();
-        let i = *idx.entry(g.clone()).or_insert_with(|| {
-            by.push((g, Vec::new()));
-            by.len() - 1
-        });
-        by[i].1.push(x);
-    }
-    struct Row<'a> { game: String, first: &'a Value, n: usize, avg: f64, p1: f64, stutter: f64 }
-    let mut rows: Vec<Row> = by
-        .iter()
-        .filter(|(_, l)| l.len() >= 2)
-        .map(|(g, l)| {
-            let recent: Vec<&Value> = l[1..].iter().rev().take(3).copied().collect();
-            Row {
-                game: g.clone(),
-                first: l[0],
-                n: l.len(),
-                avg: median(recent.iter().map(|x| numz(x, "avg")).collect()),
-                p1: median(recent.iter().map(|x| numz(x, "p1")).collect()),
-                stutter: median(recent.iter().map(|x| numz(x, "stutter")).collect()),
-            }
-        })
-        .collect();
-    rows.sort_by(|a, b| b.n.cmp(&a.n));
-    let count = sessions.iter().filter(|x| numz(x, "avg") != 0.0).count();
-    h.set_gains_show(count > 0);
-    h.set_gains_hours(fmt_num(sessions.iter().map(|x| numz(x, "minutes")).sum::<f64>() / 60.0, 1, en).into());
-    h.set_gains_sessions(fmt_num(count as f64, 0, en).into());
-    h.set_gains_games(fmt_num(by.len() as f64, 0, en).into());
-    let gains: Vec<GainRow> = rows
-        .iter()
-        .map(|r| {
-            let f_avg = numz(r.first, "avg");
-            let f_p1 = numz(r.first, "p1");
-            let pct = if f_avg != 0.0 { (r.avg - f_avg) / f_avg * 100.0 } else { 0.0 };
-            let (img, has) = icon(st, s(r.first, "exe"));
-            GainRow {
-                game: r.game.clone().into(),
-                icon: img,
-                has_icon: has,
-                sessions: t(en, &format!("{} sessions", r.n), &format!("{} partidas", r.n)).into(),
-                first: fmt_num(f_avg, 0, en).into(),
-                now: fmt_num(r.avg, 0, en).into(),
-                d_avg: delta(Some(r.avg - f_avg), false, 0, en),
-                pct: format!("{}{} %", if pct > 0.0 { "+" } else { "" }, fmt_num(pct, 0, en)).into(),
-                d_p1: delta((f_p1 != 0.0).then(|| r.p1 - f_p1), false, 0, en),
-                d_stutter: delta(Some(r.stutter - numz(r.first, "stutter")), true, 1, en),
-            }
-        })
-        .collect();
-    h.set_gains(model(gains));
 
     // ---- ZDGE trabajando / lo que hizo (effort.jsx ActivityPanel)
     let a = st.activity.as_ref();
@@ -469,7 +386,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     h.set_tiles(model(live_tiles(st)));
 }
 
-/// Las cinco fichas del PC en directo (Inicio y Monitor).
+/// Las cinco fichas del PC en directo («Tu PC ahora» de Inicio).
 pub fn live_tiles(st: &State) -> Vec<Tile> {
     let en = st.en;
     let now = st.live.back();

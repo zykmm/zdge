@@ -16,7 +16,6 @@ const MIN_MINUTES: f64 = 5.0; // partidas más cortas son ruido (cargas, pruebas
 
 // tamaño aproximado del área de cada gráfica con la ventana a su tamaño normal (para etiquetas y discontinuas)
 const WIDE: f64 = 980.0;
-const HALF: f64 = 440.0;
 
 #[derive(Default)]
 pub struct StatsState {
@@ -296,14 +295,6 @@ pub fn render(ui: &AppWindow, st: &State) {
             .collect();
         d.set_flu_chart(bar_chart(&bars, "/ 100", Some(60.0), 0, en, WIDE));
     }
-    let bars: Vec<Bar> = last
-        .iter()
-        .map(|x| {
-            let v = numz(x, "stutter");
-            Bar { label: label(x), sub: format!("{} · {}", s(x, "game"), fmt_date_time(numz(x, "t"), en)), value: v, tone: if v > STUTTER_OK { AMBER } else { PAPER } }
-        })
-        .collect();
-    d.set_stutter_chart(bar_chart(&bars, &t(en, "stutters/min", "tirones/min"), Some(STUTTER_OK), 0, en, HALF));
 
     // ---- qué causa los tirones
     let mut culprits: Vec<(String, usize)> = Vec::new();

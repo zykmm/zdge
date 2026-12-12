@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Fewer tabs (7): History leaves the sidebar (Overview's "What ZDGE did" opens the full history) and Monitor is gone
+  (it repeated Overview's "Your PC right now"). "Sessions" is now "Matches", the word used everywhere else.
+- Overview drops "Your progress": it compared each game with its very first session and showed red drops that
+  usually came from in-game settings, not from the PC. Per-game FPS stays in Matches.
+- Matches drops the stutters-per-minute chart (the numbers above already show it); "What causes stutters" uses the
+  full width.
+
 ## [1.2.6] - 2026-12-12
 
 ### Changed

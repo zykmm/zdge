@@ -354,7 +354,7 @@ fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
                 }
             });
         }
-        if (route == "home" || route == "resources") && last_live.elapsed() >= Duration::from_secs(2) {
+        if route == "home" && last_live.elapsed() >= Duration::from_secs(2) {
             last_live = Instant::now();
             if let Ok(v) = e.poll("system_stats", json!({})) {
                 app.update(|st| {

@@ -4,12 +4,12 @@ import { Theme, L, Motion, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton,
 import { HomePage, HomeData } from "home.slint";
 import { StatsPage, StatsData } from "stats.slint";
 import { GameModePage, GmData } from "gamemode.slint";
-import { MonitorPage, HistoryPage, HelpPage, MonitorData, HistoryData } from "extras.slint";
+import { HistoryPage, HelpPage, HistoryData } from "extras.slint";
 import { CleanupPage, AppsPage, CleanData, AppsData } from "tools.slint";
 import { NetPage, NetData } from "net.slint";
 import { BoostCard, CardLine } from "card.slint";
 
-export { Theme, L, Motion, Api, HomeData, StatsData, GmData, MonitorData, HistoryData, CleanData, AppsData, NetData, BoostCard, CardLine }
+export { Theme, L, Motion, Api, HomeData, StatsData, GmData, HistoryData, CleanData, AppsData, NetData, BoostCard, CardLine }
 
 export component AppWindow inherits Window {
     title: "ZDGE";
@@ -82,12 +82,11 @@ export component AppWindow inherits Window {
                     }
                 }
                 NavItem { icon: @image-url("icons/home.svg"); text: L.t("Overview", "Inicio"); current: root.route == "home"; clicked => { Api.go("home"); } }
-                NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Sessions", "Sesiones"); current: root.route == "stats"; clicked => { Api.go("stats"); } }
+                NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Matches", "Partidas"); current: root.route == "stats" || root.route == "history"; clicked => { Api.go("stats"); } }
                 NavItem { icon: @image-url("icons/gamepad.svg"); text: "Game Mode"; current: root.route == "game-mode"; clicked => { Api.go("game-mode"); } }
                 NavItem { icon: @image-url("icons/wifi.svg"); text: L.t("Network", "Red"); current: root.route == "net"; clicked => { Api.go("net"); } }
                 NavItem { icon: @image-url("icons/brush.svg"); text: L.t("Cleanup", "Limpieza"); current: root.route == "clean"; clicked => { Api.go("clean"); } }
                 NavItem { icon: @image-url("icons/package-x.svg"); text: "Apps"; current: root.route == "apps"; clicked => { Api.go("apps"); } }
-                NavItem { icon: @image-url("icons/scroll.svg"); text: L.t("History", "Historial"); current: root.route == "history"; clicked => { Api.go("history"); } }
                 NavItem { icon: @image-url("icons/help.svg"); text: L.t("Help", "Ayuda"); current: root.route == "help"; clicked => { Api.go("help"); } }
                 Rectangle { vertical-stretch: 1; }
                 // versión nueva: se descarga, se verifica y el instalador actualiza en su sitio
@@ -231,7 +230,6 @@ export component AppWindow inherits Window {
                     if root.route == "home": HomePage { page-width: root.page-width; }
                     if root.route == "stats": StatsPage { page-width: root.page-width; }
                     if root.route == "game-mode": GameModePage { }
-                    if root.route == "resources": MonitorPage { page-width: root.page-width; }
                     if root.route == "net": NetPage { }
                     if root.route == "clean": CleanupPage { }
                     if root.route == "apps": AppsPage { }

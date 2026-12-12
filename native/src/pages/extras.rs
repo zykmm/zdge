@@ -1,22 +1,16 @@
-//! Monitor e Historial (extras.jsx).
+//! Historial (extras.jsx).
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
 use super::model;
 use crate::app::{App, State};
 use crate::fmt::{fmt_date_time, lt, numz, s};
-use crate::{AppWindow, HistRow, HistoryData, MonitorData};
+use crate::{AppWindow, HistRow, HistoryData};
 
 #[derive(Default)]
 pub struct HistoryState {
     pub rows: Option<Vec<Value>>,
     pub error: String,
-}
-
-/// Monitor: las mismas fichas que «Tu PC ahora» de Inicio, con su historial de los últimos 80 s.
-pub fn render_monitor(ui: &AppWindow, st: &State) {
-    let tiles = if st.live.is_empty() { Vec::new() } else { super::home::live_tiles(st) };
-    ui.global::<MonitorData>().set_tiles(model(tiles));
 }
 
 pub fn enter_history(app: &App) {

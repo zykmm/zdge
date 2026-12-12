@@ -1,61 +1,14 @@
-// Monitor, Historial y Ayuda (extras.jsx, help.jsx). GPL-3.0-only.
+// Historial y Ayuda (extras.jsx, help.jsx). GPL-3.0-only.
 import { Theme, L, Api, Tile, Icon, CutPanel, Soft, SectionTitle, Small, Lead, PageTitle, Spark, Loading, SolidButton,
          Warn } from "theme.slint";
 import { TileIcon } from "home.slint";
 
 export struct HistRow { text: string, time: string, tone: string }
 
-export global MonitorData {
-    in property <[Tile]> tiles;
-}
-
 export global HistoryData {
     in property <string> state: "loading"; // loading | error | empty | ok
     in property <string> error;
     in property <[HistRow]> rows;
-}
-
-export component MonitorPage inherits VerticalLayout {
-    in property <length> page-width;
-    property <int> cols: root.page-width >= 976px ? 3 : 2;
-    spacing: 0;
-    PageTitle { text: L.t("Monitor", "Monitor"); }
-    Rectangle { height: 16px; }
-    Lead {
-        text: L.t("Your PC, live.", "Tu PC, en directo.");
-    }
-    if MonitorData.tiles.length == 0: VerticalLayout { padding-top: 40px; Loading { text: L.t("Reading sensors…", "Leyendo sensores…"); } }
-    if MonitorData.tiles.length > 0: VerticalLayout {
-        padding-top: 32px; spacing: 16px;
-        for r in ceil(MonitorData.tiles.length / root.cols): HorizontalLayout {
-            spacing: 16px;
-            for c in root.cols: cell := Rectangle {
-                property <int> k: r * root.cols + c;
-                horizontal-stretch: 1; preferred-width: 0px; height: 172px;
-                if cell.k < MonitorData.tiles.length: panel := CutPanel {
-                    cut: 10px;
-                    width: parent.width; height: parent.height;
-                    property <Tile> t: MonitorData.tiles[cell.k];
-                    VerticalLayout {
-                        padding: 20px; spacing: 0;
-                        HorizontalLayout {
-                            spacing: 8px; alignment: start;
-                            VerticalLayout { alignment: center; TileIcon { name: panel.t.icon; } }
-                            Text { text: panel.t.label; color: Theme.ash; font-size: 14px; }
-                        }
-                        HorizontalLayout {
-                            padding-top: 12px; spacing: 4px; alignment: start;
-                            Text { text: panel.t.value; color: Theme.paper; font-family: "Archivo Display"; font-size: 36px; vertical-alignment: bottom; }
-                            VerticalLayout { padding-bottom: 6px; Text { text: panel.t.unit; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
-                        }
-                        Text { text: panel.t.hint; color: Theme.ash; font-size: 12px; overflow: elide; }
-                        Rectangle { vertical-stretch: 1; }
-                        Spark { height: 40px; vh: 40; line: panel.t.line; area: panel.t.area; }
-                    }
-                }
-            }
-        }
-    }
 }
 
 export component HistoryPage inherits VerticalLayout {

@@ -3,8 +3,6 @@
 import { Theme, L, Motion, Api, Tile, CutPanel, Tag, Icon, GhostButton, Rotor, Mark, Spark, Readout, HeroCopy, SectionTitle, Small,
          AppIcon, SolidButton, Soft, Spinner, Gauge, Progress, Lead } from "theme.slint";
 
-export struct Delta { text: string, tone: color, arrow: string }
-export struct GainRow { game: string, icon: image, has-icon: bool, sessions: string, first: string, now: string, d-avg: Delta, pct: string, d-p1: Delta, d-stutter: Delta }
 export struct Step { icon: string, title: string, value: string, sub: string, bar: float, pulse: bool }
 export struct FeedItem { text: string, time: string, tone: string }
 // state: wait (aún no) | run (comprobándose) | done (con su resultado en tone/text)
@@ -37,11 +35,6 @@ export global HomeData {
     in property <string> trend-area;
     in property <int> trend-n;
     // tu evolución
-    in property <bool> gains-show;
-    in property <string> gains-hours;
-    in property <string> gains-sessions;
-    in property <string> gains-games;
-    in property <[GainRow]> gains;
     // ZDGE trabajando / lo que hizo
     in property <bool> act-show;
     in property <bool> act-active;
@@ -75,96 +68,6 @@ export component TileIcon inherits Icon {
         : root.name == "snowflake" ? @image-url("icons/snowflake.svg") : @image-url("icons/activity.svg");
 }
 
-component DeltaText inherits HorizontalLayout {
-    in property <Delta> d;
-    spacing: 4px; alignment: end;
-    if root.d.arrow != "": VerticalLayout {
-        alignment: center;
-        Icon {
-            width: 14px; height: 14px; tint: root.d.tone;
-            source: root.d.arrow == "up" ? @image-url("icons/arrow-up.svg") : root.d.arrow == "down" ? @image-url("icons/arrow-down.svg") : @image-url("icons/equal.svg");
-        }
-    }
-    Text { text: root.d.text; color: root.d.tone; font-size: 14px; font-weight: 700; vertical-alignment: center; }
-}
-
-component Gains inherits CutPanel {
-    VerticalLayout {
-        padding: 32px; spacing: 0;
-        HorizontalLayout {
-            spacing: 32px;
-            VerticalLayout {
-                horizontal-stretch: 1; spacing: 8px; alignment: end;
-                SectionTitle { text: L.t("Your progress", "Tu evolución"); font-family: "Archivo"; font-size: 22px; }
-                Small {
-                    text: L.t("Each game against its first measured match.", "Cada juego frente a su primera partida medida.");
-                    max-width: 620px;
-                }
-            }
-            HorizontalLayout {
-                spacing: 40px; alignment: end;
-                for kv in [
-                    { k: L.t("Hours measured", "Horas medidas"), v: HomeData.gains-hours },
-                    { k: L.t("Sessions", "Partidas"), v: HomeData.gains-sessions },
-                    { k: L.t("Games", "Juegos"), v: HomeData.gains-games }]: VerticalLayout {
-                    alignment: end; spacing: 4px;
-                    Text { text: kv.k; color: Theme.ash; font-size: 12px; }
-                    Text { text: kv.v; color: Theme.paper; font-size: 24px; font-weight: 700; }
-                }
-            }
-        }
-        if HomeData.gains.length > 0: Rectangle {
-            border-radius: 12px; background: #00000033; clip: true;
-            VerticalLayout {
-                padding-top: 4px;
-                tbl := HorizontalLayout {
-                    padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
-                    Text { horizontal-stretch: 1.6; preferred-width: 0px; text: L.t("Game", "Juego"); color: Theme.ash; font-size: 12px; }
-                    Text { horizontal-stretch: 1; preferred-width: 0px; text: L.t("Average FPS", "FPS medio"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
-                    Text { horizontal-stretch: 1; preferred-width: 0px; text: L.t("Change", "Cambio"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
-                    Text { horizontal-stretch: 0.8; preferred-width: 0px; text: L.t("1% low", "1 % bajo"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
-                    Text { horizontal-stretch: 0.8; preferred-width: 0px; text: L.t("Stutters/min", "Tirones/min"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; }
-                }
-                for r[i] in HomeData.gains: Rectangle {
-                    if i > 0: Rectangle { y: 0; height: 1px; background: #ffffff0d; }
-                    HorizontalLayout {
-                        padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
-                        HorizontalLayout {
-                            horizontal-stretch: 1.6; preferred-width: 0px; min-width: 0px; spacing: 12px;
-                            VerticalLayout { alignment: center; AppIcon { width: 28px; height: 28px; source: r.icon; has: r.has-icon; } }
-                            VerticalLayout {
-                                alignment: center;
-                                Text { text: r.game; color: Theme.paper; font-size: 14px; font-weight: 600; overflow: elide; }
-                                Text { text: r.sessions; color: Theme.ash; font-size: 12px; }
-                            }
-                        }
-                        HorizontalLayout {
-                            horizontal-stretch: 1; preferred-width: 0px; alignment: end; spacing: 0;
-                            Text { text: r.first + " → "; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
-                            Text { text: r.now; color: Theme.paper; font-size: 14px; font-weight: 700; vertical-alignment: center; }
-                        }
-                        HorizontalLayout {
-                            horizontal-stretch: 1; preferred-width: 0px; alignment: end; spacing: 8px;
-                            DeltaText { d: r.d-avg; }
-                            Text { text: r.pct; color: Theme.ash; font-size: 12px; vertical-alignment: center; }
-                        }
-                        DeltaText { horizontal-stretch: 0.8; preferred-width: 0px; d: r.d-p1; }
-                        DeltaText { horizontal-stretch: 0.8; preferred-width: 0px; d: r.d-stutter; }
-                    }
-                }
-            }
-        }
-        if HomeData.gains.length == 0: Lead {
-            text: L.t("Play the same game twice with Game Mode on and its before/after shows up here.",
-                      "Juega dos veces al mismo juego con Game Mode activo y aquí verás su antes y después.");
-        }
-        HorizontalLayout {
-            alignment: start; padding-top: 24px;
-            GhostButton { text: L.t("Session details", "Detalle de partidas"); has-icon: false; clicked => { Api.go("stats"); } }
-        }
-    }
-}
-
 component Activity inherits CutPanel {
     live: HomeData.act-active;
     VerticalLayout {
@@ -181,6 +84,10 @@ component Activity inherits CutPanel {
             if !HomeData.act-active: VerticalLayout { alignment: center; Icon { source: @image-url("icons/shield-check.svg"); tint: Theme.volt; width: 20px; height: 20px; } }
             SectionTitle { text: HomeData.act-title; font-family: "Archivo"; font-size: 22px; horizontal-stretch: 1; }
             if HomeData.act-active: Text { text: HomeData.act-minutes; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
+            if !HomeData.act-active: GhostButton {
+                text: L.t("Full history", "Historial completo"); icon: @image-url("icons/chevron-right.svg"); icon-after: true;
+                clicked => { Api.go("history"); }
+            }
         }
         HorizontalLayout {
             padding-top: 24px;
@@ -430,7 +337,6 @@ export component HomePage inherits VerticalLayout {
         }
     }
 
-    if HomeData.gains-show: Gains { }
     if HomeData.act-show: Activity { }
     if HomeData.scan-show: Scan { wide: root.page-width >= 900px; }
 
@@ -441,11 +347,7 @@ export component HomePage inherits VerticalLayout {
             text: L.t("Your PC right now", "Tu PC ahora"); color: Theme.paper;
             font-family: "Archivo"; font-size: 22px; font-weight: 900; vertical-alignment: bottom;
         }
-        Rectangle { horizontal-stretch: 1; }
-        GhostButton {
-            text: L.t("More detail", "Más detalle"); icon: @image-url("icons/chevron-right.svg"); icon-after: true;
-            clicked => { Api.go("resources"); }
-        }
+
     }
     CutPanel {
         HorizontalLayout {
