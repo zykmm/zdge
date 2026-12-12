@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-12
+
+### Added
+
+- A short card at the top of the game window when a game starts ("Carril"): it shows, step by step, what ZDGE
+  actually finished (priority, freed RAM, background processes set aside, FPS measurement, paused updates) and closes
+  itself. It follows the game: centered on a windowed game such as Minecraft, on the game's monitor in fullscreen,
+  and on that monitor's desktop after a quick Alt+Tab. Click-through, never takes focus, drawn at the monitor's
+  refresh rate with per-pixel transparency, below-normal priority (about 16 MB for a few seconds).
+- Network page: "During your matches" shows which download services were paused in the last session.
+
+### Changed
+
+- ZDGE starts with Windows straight into the system tray (bottom right), without opening its window; the interface
+  only loads when you open it.
+- Installing without administrator rights (a work or school PC without the password) now works: ZDGE installs for
+  the current user in %LOCALAPPDATA%\Programs\ZDGE, and the engine runs with the user's rights and skips only what
+  needs administrator. Cancelling the password prompt in the app no longer leaves the engine off.
+- Background processes are counted once per process, so the numbers match what was really set aside (e.g. "148
+  background processes set aside" instead of 14), and history groups them by app.
+- Apps page: apps whose registry entry has no icon now get it from their own executable, the MSI icon cache or their
+  uninstaller, and the Windows generic icon otherwise, never an empty space.
+
+### Fixed
+
+- Uninstalling briefly opened a black console window running ping.
+- Things that could leave ZDGE stuck:
+  - A process that could not be restored after a match (protected, or owned by another user) kept the engine from
+    starting until a reboot. It is now set aside after about a minute, retried in the background, and ZDGE keeps
+    working.
+  - Calls to Task Scheduler, `sc`, PowerShell and `reg` now have a time limit instead of waiting forever when
+    Windows is busy (for example during Windows Update).
+  - If a previous ZDGE window hangs, opening ZDGE now closes it and opens a working one.
+  - The window notices a stopped local interface in about 30 s instead of 4 minutes, and restarts it on its own.
+
 ## [1.2.3] - 2026-12-09
 
 ### Fixed

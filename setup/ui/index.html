@@ -112,7 +112,10 @@ body[data-mode="uninstall"] .glow { background: radial-gradient(circle, rgb(255 
 .wbtn.x:hover { background: var(--heat); }
 
 /* ---- contenido ---- */
-.content { position: absolute; inset: 0; padding: 54px 48px 52px 236px; display: flex; flex-direction: column; }
+.content { position: absolute; inset: 0; padding: 54px 48px 52px 236px; display: flex; flex-direction: column; min-width: 0; }
+/* ningún texto se sale de la tarjeta en ningún idioma: los títulos se encogen (fitTitles) y el resto parte línea */
+.view, .view * { min-width: 0; overflow-wrap: break-word; }
+h1 { max-width: 100%; }
 .view { display: none; flex-direction: column; height: 100%; }
 .view.on { display: flex; }
 .view.on > * { animation: rise .8s var(--ease) both; }
@@ -131,14 +134,18 @@ body[data-mode="uninstall"] h1 .v { color: var(--heat); }
 .lead { margin-top: 20px; max-width: 54ch; font-size: 14.5px; line-height: 1.65; color: var(--ash); text-wrap: pretty; }
 
 .feats { margin-top: 22px; display: grid; gap: 8px; }
-.feat { display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; }
-.feat em { font-style: normal; margin-right: -4px; }
+.feat { display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 700; line-height: 1.35; }
+.feat > i { font-style: normal; min-width: 0; }
+.feat em { font-style: normal; margin-right: 8px; }
 .feat b { width: 26px; height: 26px; flex: none; display: grid; place-items: center; background: rgb(255 255 255 / .07);
   clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%); color: var(--volt); }
 body[data-mode="uninstall"] .feat b { color: var(--heat); }
-.feat span { color: var(--ash); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.feat span { color: var(--ash); font-weight: 500; }
 
 .foot { margin-top: auto; padding-top: 28px; display: flex; align-items: center; gap: 18px; }
+.foot .opts { flex: 1 1 auto; }
+.go { flex: none; white-space: nowrap; }
+.err small { display: block; margin-top: 8px; color: var(--ash); font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
 .opts { display: grid; gap: 8px; font-size: 12.5px; color: var(--ash); }
 .check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .check input { appearance: none; width: 18px; height: 18px; border-radius: 5px; background: rgb(255 255 255 / .08); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .2);
@@ -171,7 +178,8 @@ body[data-mode="uninstall"] .feat b { color: var(--heat); }
   transform: skewX(-8deg); display: inline-block; }
 .pct small { font-size: 30px; font-weight: 900; color: var(--volt); transform: skewX(-8deg); margin-bottom: 4px; }
 .pct-side { margin-left: auto; padding-bottom: 6px; text-align: right; }
-.pct-side h2 { font-size: 17px; font-weight: 800; letter-spacing: -.005em; }
+.pct-side { min-width: 0; }
+.pct-side h2 { font-size: 17px; font-weight: 800; letter-spacing: -.005em; overflow-wrap: anywhere; }
 .pct-side p { margin-top: 6px; font-size: 12.5px; color: var(--ash); }
 body[data-mode="uninstall"] .pct small { color: var(--heat); }
 .bar { position: relative; margin-top: 26px; height: 10px; overflow: hidden;
@@ -182,7 +190,7 @@ body[data-mode="uninstall"] .pct small { color: var(--heat); }
 .bar span::after { content: ""; position: absolute; right: 0; top: -4px; bottom: -4px; width: 40px; background: linear-gradient(90deg, transparent, #fff); opacity: .7; filter: blur(4px); }
 body[data-mode="uninstall"] .bar span { background: linear-gradient(90deg, #ff8a3d, var(--heat)); }
 .steps { margin-top: 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 26px; }
-.step { display: flex; align-items: center; gap: 11px; font-size: 13px; color: var(--graphite); transition: color .3s; }
+.step { display: flex; align-items: center; gap: 11px; font-size: 13px; line-height: 1.3; color: var(--graphite); transition: color .3s; }
 .step .dot { width: 18px; height: 18px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; position: relative; }
 .step.now { color: var(--paper); font-weight: 700; }
 .step.now .dot { box-shadow: none; border: 2px solid rgb(212 255 61 / .2); border-top-color: var(--volt); animation: spin .7s linear infinite; }
@@ -191,6 +199,7 @@ body[data-mode="uninstall"] .bar span { background: linear-gradient(90deg, #ff8a
 .step.ok .dot::after { content: ""; position: absolute; left: 5px; top: 5px; width: 7px; height: 4px; border: 2px solid #000; border-top: 0; border-right: 0; transform: rotate(-45deg); }
 body[data-mode="uninstall"] .step.ok .dot { background: var(--heat); box-shadow: 0 0 10px rgb(255 77 46 / .6); }
 .detail { margin-top: auto; font-size: 12px; color: var(--graphite); font-family: ui-monospace, Consolas, monospace; display: flex; gap: 14px; }
+.detail #detail { overflow-wrap: anywhere; }
 .detail .blink { color: var(--volt); animation: blink 1s steps(2, jump-none) infinite; }
 @keyframes blink { 50% { opacity: .2; } }
 
@@ -198,11 +207,12 @@ body[data-mode="uninstall"] .step.ok .dot { background: var(--heat); box-shadow:
 .burst { position: absolute; left: 180px; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; pointer-events: none; z-index: 2; }
 .burst.go-burst { animation: burst 1.1s var(--ease) both; }
 @keyframes burst { from { box-shadow: 0 0 0 0 rgb(212 255 61 / .7); } to { box-shadow: 0 0 0 420px rgb(212 255 61 / 0); } }
-.stats { margin-top: 24px; display: flex; gap: 34px; }
+.stats { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 14px 34px; }
 .stats div p:first-child { font-size: 10.5px; font-weight: 800; letter-spacing: .12em; color: var(--graphite); text-transform: uppercase; }
 .stats div p:last-child { margin-top: 6px; font-size: 15px; font-weight: 800; }
 .stats .on { color: var(--volt); }
 .err { margin-top: 18px; padding: 14px 16px; font-size: 13px; line-height: 1.55; color: #ffb4a3; background: rgb(255 77 46 / .1);
+  overflow-wrap: anywhere; max-height: 190px; overflow-y: auto; user-select: text; cursor: text;
   clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
 
 .streaks { position: absolute; inset: 0; pointer-events: none; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 30%, #000 75%, transparent); }
@@ -331,10 +341,15 @@ const T = {
     s_restore: "Restaurando Windows", s_stop: "Parando el motor", s_registry: "Quitando el registro",
     doneKicker: "Instalación completa", doneA: "Listo.", doneB: "A jugar", doneLead: "Game Mode ya está activo y arrancará con Windows. Abre cualquier juego: ZDGE entra en acción solo. Para apagarlo: Administrador de tareas › Aplicaciones de arranque.",
     st1: "Game Mode", st1v: "Activo", st2: "Arranque", st2v: "Con Windows", st3: "Ventanas extra", st3v: "Ninguna",
-    open: "Abrir ZDGE", close: "Cerrar", errKicker: "Algo falló", errA: "No se instaló", retry: "Reintentar",
+    open: "Abrir ZDGE", close: "Cerrar", errKicker: "Algo falló", errA: "No se instaló", u_errA: "No se desinstaló", retry: "Reintentar",
+    e_locked: "Un programa sigue usando archivos de ZDGE y Windows no deja cambiarlos. Pulsa Reintentar; si vuelve a pasar, reinicia el PC y vuelve a abrir el instalador.",
+    e_space: "No se pudo preparar el paquete en la carpeta temporal. Comprueba que queda espacio libre en el disco C: y pulsa Reintentar.",
+    e_extract: "No se pudieron copiar los archivos de ZDGE (a veces el antivirus los está revisando). Pulsa Reintentar.",
+    e_other: "Algo no salió bien. Pulsa Reintentar; nada de tu PC ha quedado a medias.",
+    e_log: "Detalles para soporte:",
     e_game: "Hay una partida en curso. Cierra el juego para que ZDGE restaure sus cambios y vuelve a intentarlo.",
     e_runtime: "Al paquete le falta el runtime de Python. Descarga el instalador otra vez desde GitHub.",
-    e_engine: "No se pudo registrar el motor ({c}). Los archivos están instalados: abre ZDGE y pulsa «Activar Game Mode».",
+    e_engine: "No se pudo registrar el motor ({c}). Los archivos están instalados: abre ZDGE y pulsa «Activa Game Mode».",
     legal: "Software libre · GPL-3.0", min: "Minimizar", closeA: "Cerrar",
     u_kicker: "Desinstalador · v{v}", u_h1a: "Quitar", u_h1b: "ZDGE", u_lead: "Primero se restaura cualquier sesión activa, después se quitan la tarea programada, el arranque, los accesos y los archivos. Windows queda como estaba.",
     u1: ["Restaura Windows", "procesos y servicios vuelven a su estado"], u2: ["Quita el arranque", "y la tarea programada del motor"], u3: ["Borra los archivos", "de Program Files"],
@@ -349,7 +364,12 @@ const T = {
     s_restore: "Restoring Windows", s_stop: "Stopping the engine", s_registry: "Removing the registry entry",
     doneKicker: "Install complete", doneA: "Ready.", doneB: "Go play", doneLead: "Game Mode is on and starts with Windows. Open any game: ZDGE kicks in on its own. To turn it off: Task Manager › Startup apps.",
     st1: "Game Mode", st1v: "On", st2: "Startup", st2v: "With Windows", st3: "Extra windows", st3v: "None",
-    open: "Open ZDGE", close: "Close", errKicker: "Something failed", errA: "Not installed", retry: "Try again",
+    open: "Open ZDGE", close: "Close", errKicker: "Something failed", errA: "Install failed", u_errA: "Uninstall failed", retry: "Try again",
+    e_locked: "A program is still using ZDGE files and Windows won't let them change. Press Try again; if it happens again, restart the PC and run the installer again.",
+    e_space: "The package could not be prepared in the temp folder. Check there is free space on drive C: and press Try again.",
+    e_extract: "ZDGE's files could not be copied (sometimes the antivirus is scanning them). Press Try again.",
+    e_other: "Something went wrong. Press Try again; nothing on your PC was left half-done.",
+    e_log: "Details for support:",
     e_game: "A session is running. Close the game so ZDGE restores its changes, then try again.",
     e_runtime: "The package is missing its Python runtime. Download the installer again from GitHub.",
     e_engine: "The engine could not be registered ({c}). Files are installed: open ZDGE and press “Activate Game Mode”.",
@@ -391,7 +411,7 @@ const bridge = TAURI
       };
       return {
         invoke: async (cmd) => {
-          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.2.3", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
+          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.2.4", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
           if (cmd === "install") return sim(INSTALL_STEPS);
           if (cmd === "uninstall") return sim(UNINSTALL_STEPS);
         },
@@ -402,7 +422,7 @@ const bridge = TAURI
 
 let lang = (navigator.language || "es").startsWith("es") ? "es" : "en";
 if (params.get("lang")) lang = params.get("lang");
-let info = { version: "1.2.3", dir: "" };
+let info = { version: "1.2.4", dir: "" };
 let uninstall = false;
 let current = "welcome";
 const $ = (id) => document.getElementById(id);
@@ -416,7 +436,7 @@ function render() {
   document.documentElement.lang = lang;
   document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
   const map = { kicker: "kicker", h1a: "h1a", h1b: "h1b", lead: "lead", go: "go", workKicker: uninstall ? "work" : "workKicker",
-    doneKicker: uninstall ? "doneK" : "doneKicker", doneA: "doneA", doneB: "doneB", doneLead: "doneLead" };
+    doneKicker: uninstall ? "doneK" : "doneKicker", doneA: "doneA", doneB: "doneB", doneLead: "doneLead", errA: "errA" };
   document.querySelectorAll("[data-t]").forEach((el) => {
     const k = el.dataset.t;
     const v = map[k] ? tr(map[k]) : T[lang][k];
@@ -425,19 +445,33 @@ function render() {
   $("min").setAttribute("aria-label", T[lang].min);
   $("close").setAttribute("aria-label", T[lang].closeA);
   const feats = uninstall ? ["u1", "u2", "u3"] : ["f1", "f2", "f3"];
-  $("feats").innerHTML = feats.map((k, i) => `<p class="feat"><b>${ICONS[i]}</b><em>${T[lang][k][0]}</em><span>${T[lang][k][1]}</span></p>`).join("");
+  $("feats").innerHTML = feats.map((k, i) => `<p class="feat"><b>${ICONS[i]}</b><i><em>${T[lang][k][0]}</em><span>${T[lang][k][1]}</span></i></p>`).join("");
   $("path").textContent = info.dir;
   $("ver").textContent = "v" + info.version;
   $("opt-desktop").hidden = uninstall;
   $("opt-keep").hidden = !uninstall;
   $("go").classList.toggle("heat", uninstall);
+  $("retry").classList.toggle("heat", uninstall);
   const st = uninstall
     ? [[T[lang].st1, T[lang].u_st1v], [T[lang].st2, T[lang].u_st2v], [T[lang].u_st3, T[lang].u_st3v]]
     : [[T[lang].st1, T[lang].st1v], [T[lang].st2, T[lang].st2v], [T[lang].st3, T[lang].st3v]];
   $("stats").innerHTML = st.map(([a, b], i) => `<div><p>${a}</p><p class="${i === 0 ? "on" : ""}">${b}</p></div>`).join("");
   $("open").hidden = uninstall;
   renderSteps();
+  fitTitles();
 }
+
+// Los títulos gigantes se encogen hasta caber en la tarjeta (en inglés o con fuentes más anchas se salían).
+function fitTitles() {
+  document.querySelectorAll(".view.on h1").forEach((h) => {
+    h.style.fontSize = "";
+    const room = h.parentElement.clientWidth;
+    let size = parseFloat(getComputedStyle(h).fontSize);
+    const widest = () => Math.max(...[...h.querySelectorAll("span")].map((s) => s.getBoundingClientRect().right)) - h.getBoundingClientRect().left;
+    while (size > 28 && widest() > room) { size -= 2; h.style.fontSize = size + "px"; }
+  });
+}
+document.fonts?.addEventListener?.("loadingdone", fitTitles);
 
 let stepNow = null, stepsDone = new Set();
 function renderSteps() {
@@ -449,6 +483,7 @@ function show(view) {
   current = view;
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "v-" + view));
   document.body.dataset.phase = view === "work" ? "work" : view === "done" ? "done" : "idle";
+  fitTitles();
 }
 
 let shown = 0;
@@ -477,11 +512,24 @@ async function run() {
       const b = $("burst"); b.classList.remove("go-burst"); void b.offsetWidth; b.classList.add("go-burst");
     }, 450);
   } catch (e) {
-    const s = String(e);
-    const code = s.startsWith("engine:") ? s.slice(7) : "";
-    $("err").textContent = s === "game" ? T[lang].e_game : s === "runtime" ? T[lang].e_runtime : code ? T[lang].e_engine.replace("{c}", code) : s;
-    show("error");
+    showError(String(e));
   }
+}
+
+function showError(s) {
+  const L = T[lang];
+  const code = s.startsWith("engine:") ? s.slice(7) : "";
+  const msg = s === "game" ? L.e_game : s === "runtime" ? L.e_runtime : code ? L.e_engine.replace("{c}", code)
+    : s === "locked" ? L.e_locked : s.startsWith("space:") ? L.e_space : s.startsWith("extract:") ? L.e_extract : L.e_other;
+  const err = $("err");
+  err.textContent = msg;
+  const tech = code || s === "runtime" || s === "game" || s === "locked" ? "" : s;
+  if (info.log || tech) {
+    const sm = document.createElement("small");
+    sm.textContent = `${L.e_log} ${[tech, info.log].filter(Boolean).join(" · ")}`;
+    err.appendChild(sm);
+  }
+  show("error");
 }
 
 bridge.listen("progress", ({ payload: p }) => {

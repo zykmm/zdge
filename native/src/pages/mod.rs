@@ -3,6 +3,7 @@
 pub mod extras;
 pub mod gamemode;
 pub mod home;
+pub mod net;
 pub mod stats;
 pub mod tools;
 
@@ -38,6 +39,23 @@ pub fn render(ui: &AppWindow, st: &State) {
         _ if !game.is_empty() => game.to_string(),
         _ => t(en, "Boosting", "Optimizando"),
     };
+    // barra superior: el estado real del Game Mode (antes decía "Motor local conectado", que solo significaba que
+    // esta ventana hablaba con su servidor interno, aunque el Game Mode estuviera parado)
+    let elevated = st.status.as_ref().is_some_and(|s| crate::fmt::b(s, "elevated"));
+    let outdated = st.status.as_ref().is_some_and(|s| crate::fmt::b(s, "outdated"));
+    let (top, warn) = match mode {
+        "loading" => (t(en, "Connecting…", "Conectando…"), false),
+        "setup" => (t(en, "Game Mode is not installed", "Game Mode sin instalar"), true),
+        "off" => (t(en, "Game Mode off (Task Manager › Startup apps)", "Game Mode apagado (Administrador de tareas › Inicio)"), true),
+        "starting" => (t(en, "Game Mode starting…", "Game Mode arrancando…"), false),
+        "stopped" => (t(en, "Game Mode stopped", "Game Mode parado"), true),
+        _ if outdated => (t(en, "Game Mode running an old version: restart the PC", "Game Mode con versión antigua: reinicia el PC"), true),
+        _ if !elevated => (t(en, "Game Mode on, without administrator rights", "Game Mode activo, sin permisos de administrador"), true),
+        "active" if !game.is_empty() => (t(en, &format!("Game Mode optimizing {game}"), &format!("Game Mode optimizando {game}")), false),
+        _ => (t(en, "Game Mode on: waiting for a game", "Game Mode activo: esperando un juego"), false),
+    };
+    ui.set_status_text(top.into());
+    ui.set_status_warn(warn);
     ui.set_card_label(card.into());
     ui.set_card_tone(
         match mode {
@@ -54,6 +72,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         "game-mode" => gamemode::render(ui, st),
         "resources" => extras::render_monitor(ui, st),
         "history" => extras::render_history(ui, st),
+        "net" => net::render(ui, st),
         "clean" => tools::render_clean(ui, st),
         "apps" => tools::render_apps(ui, st),
         "help" => {}
@@ -67,6 +86,7 @@ pub fn enter(app: &App, route: &str) {
         "stats" => stats::enter(app),
         "game-mode" => gamemode::enter(app),
         "history" => extras::enter_history(app),
+        "net" => net::enter(app),
         "clean" => tools::enter_clean(app),
         "apps" => tools::enter_apps(app),
         "home" => home::enter(app),
@@ -79,4 +99,5 @@ pub fn bind(ui: &AppWindow, app: &App) {
     stats::bind(ui, app);
     gamemode::bind(ui, app);
     tools::bind(ui, app);
+    net::bind(ui, app);
 }

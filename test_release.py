@@ -17,14 +17,29 @@ class Onboarding(unittest.TestCase):
                 ui_server.gm_install()
             elevate.assert_not_called()
 
-    def test_cancelled_permission_is_reported(self):
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ui_server, 'ROOT', Path(folder)), mock.patch.object(ui_server, '_runas', return_value=False):
+    def test_without_admin_password_installs_for_the_user(self):
+        """PC del trabajo o de la escuela: se cancela el aviso de contraseña y ZDGE se instala igual, sin elevar."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ui_server, 'ROOT', Path(folder)), \
+                mock.patch.object(ui_server.native, 'is_admin', return_value=False), \
+                mock.patch.object(ui_server, '_runas', return_value=False), \
+                mock.patch.object(ui_server, '_run_zdge', return_value=0) as plain:
             (Path(folder) / 'ZDGE.exe').touch()
-            with self.assertRaisesRegex(RuntimeError, 'Permission'):
+            self.assertEqual(ui_server.gm_install(), {'requested': True, 'limited': True})
+            plain.assert_called_once_with(['install'])
+
+    def test_limited_install_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ui_server, 'ROOT', Path(folder)), \
+                mock.patch.object(ui_server.native, 'is_admin', return_value=False), \
+                mock.patch.object(ui_server, '_runas', return_value=False), \
+                mock.patch.object(ui_server, '_run_zdge', return_value=1):
+            (Path(folder) / 'ZDGE.exe').touch()
+            with self.assertRaisesRegex(RuntimeError, 'Windows'):
                 ui_server.gm_install()
 
     def test_install_requests_only_engine_registration(self):
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ui_server, 'ROOT', Path(folder)), mock.patch.object(ui_server, '_runas', return_value=True) as elevate:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ui_server, 'ROOT', Path(folder)), \
+                mock.patch.object(ui_server.native, 'is_admin', return_value=False), \
+                mock.patch.object(ui_server, '_runas', return_value=True) as elevate:
             (Path(folder) / 'ZDGE.exe').touch()
             self.assertEqual(ui_server.gm_install(), {'requested': True})
             elevate.assert_called_once_with(['install'])

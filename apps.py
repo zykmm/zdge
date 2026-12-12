@@ -126,6 +126,46 @@ def _entries():
                         yield hive, view, f"{base}\\{sub}", sub, k
 
 
+_NOT_MAIN = re.compile(r"unins|update|crash|setup|install|helper|squirrel|elevat|report|notif|launcher-stub|vc_?redist", re.I)
+_GUID = re.compile(r"^\{[0-9A-Fa-f-]{36}\}$")
+
+
+def _main_exe(loc: str, name: str) -> str:
+    """El .exe de la app en su carpeta (o una subcarpeta: Discord y Postman lo guardan en app-x.y.z): el que se llama
+    como ella; si ninguno, el más grande. Sin desinstaladores ni actualizadores."""
+    if not loc or not os.path.isdir(loc):
+        return ""
+    words = [w for w in _norm(name).split() if len(w) > 2]
+    found: list[tuple[int, int, str]] = []
+    dirs = [loc]
+    with contextlib.suppress(OSError):
+        dirs += [e.path for e in os.scandir(loc) if e.is_dir(follow_symlinks=False)][:40]
+    for d in dirs:
+        with contextlib.suppress(OSError):
+            for e in os.scandir(d):
+                if e.is_file() and e.name.lower().endswith(".exe") and not _NOT_MAIN.search(e.name):
+                    stem = e.name[:-4].lower().replace(" ", "")
+                    match = any(w in stem or stem in w for w in words)
+                    found.append((match, e.stat().st_size, e.path))
+    return max(found)[2] if found else ""
+
+
+def _icon_sources(name: str, icon: str, loc: str, uninst_exe: str, sub: str) -> list[str]:
+    """De dónde sacar el icono, de mejor a peor. Sin ninguna, el genérico de Windows (nunca un hueco vacío)."""
+    out = []
+    if icon and icon.lower().endswith((".exe", ".ico", ".dll")) and os.path.exists(icon):
+        out.append(icon)
+    if exe := _main_exe(loc, name):
+        out.append(exe)
+    if _GUID.match(sub):  # MSI: Windows guarda su icono (ARPPRODUCTICON) en C:\Windows\Installer\{producto}
+        folder = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Installer" / sub
+        with contextlib.suppress(OSError):
+            out += sorted(str(f) for f in folder.iterdir() if f.suffix.lower() in (".ico", ".exe"))
+    if uninst_exe.lower().endswith(".exe") and "msiexec" not in uninst_exe.lower() and os.path.exists(uninst_exe):
+        out.append(uninst_exe)
+    return out or ["generic"]
+
+
 def list_apps() -> dict:
     """Todas las apps desinstalables, de más a menos pesada. sizing=True mientras se miden carpetas en segundo plano."""
     _load_sizes()
@@ -154,8 +194,8 @@ def list_apps() -> dict:
         out.append({
             "id": _app_id(hive, view, sub), "name": name, "publisher": _val(k, "Publisher", "") or "",
             "version": str(_val(k, "DisplayVersion", "") or ""), "installed": _date(_val(k, "InstallDate")),
-            "bytes": size, "measured": measured, "location": loc, "icon_src": icon if icon.lower().endswith(
-                (".exe", ".ico", ".dll")) else "",
+            "bytes": size, "measured": measured, "location": loc,
+            "icon_srcs": _icon_sources(name, icon, loc, exe, sub),
             "user": hive == winreg.HKEY_CURRENT_USER, "msi": "msiexec" in uninst.lower(),
             "broken": bool(exe) and exe.lower().endswith(".exe") and "msiexec" not in exe.lower()
             and not os.path.exists(exe),
@@ -229,8 +269,11 @@ def _wait_gone(key_exists, timeout_s: float = 600.0) -> None:
         time.sleep(1.5)
         if time.time() - t0 > 20 and key_exists():
             # si tras 20 s sigue la entrada, miramos si queda algún proceso con «unins» / «setup» / «uninstall» vivo
-            alive = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                                   creationflags=CREATE_NO_WINDOW).stdout.lower()
+            try:
+                alive = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                       creationflags=CREATE_NO_WINDOW, timeout=20).stdout.lower()
+            except (OSError, subprocess.SubprocessError):
+                return
             if not re.search(r"unins|uninstall|au_\.exe|un_a\.exe|setup\.exe", alive):
                 return
 
@@ -377,8 +420,11 @@ def remove_leftovers(app_id: str, ids: list[str]) -> dict:
         hive = winreg.HKEY_CURRENT_USER if hive_s == "HKCU" else winreg.HKEY_LOCAL_MACHINE
         backup = BACKUPS / f"{time.strftime('%Y%m%d-%H%M%S')}-{k['id']}.reg"
         flag = ["/reg:32"] if k.get("view") == winreg.KEY_WOW64_32KEY else ["/reg:64"]
-        r = subprocess.run(["reg", "export", k["path"], str(backup), "/y", *flag], capture_output=True,
-                           creationflags=CREATE_NO_WINDOW)
+        try:  # sin copia de seguridad (reg colgado o fallido) no se borra nada
+            r = subprocess.run(["reg", "export", k["path"], str(backup), "/y", *flag], capture_output=True,
+                               creationflags=CREATE_NO_WINDOW, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            r = subprocess.CompletedProcess([], 1)
         try:
             if r.returncode != 0:
                 raise OSError("backup")

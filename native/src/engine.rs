@@ -89,7 +89,7 @@ impl Engine {
             if let Ok(Some(status)) = child.try_wait() {
                 return Err(format!("El motor de ZDGE se cerró al arrancar ({status})."));
             }
-            if self.request("POST", "/ping", b"{}").is_ok() {
+            if self.request_for("POST", "/ping", b"{}", Duration::from_secs(5)).is_ok() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -99,8 +99,15 @@ impl Engine {
 
     // El motor exige «Host: 127.0.0.1:<puerto>» (contra DNS rebinding) y el token en X-ZDGE.
     fn request(&self, method: &str, path: &str, body: &[u8]) -> Result<Vec<u8>, String> {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).map_err(|e| e.to_string())?;
-        s.set_read_timeout(Some(Duration::from_secs(120))).ok();
+        self.request_for(method, path, body, Duration::from_secs(120))
+    }
+
+    /// Con un tiempo máximo propio: las consultas de cada pocos segundos no esperan 2 minutos a un motor colgado.
+    fn request_for(&self, method: &str, path: &str, body: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
+        let mut s = TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        s.set_read_timeout(Some(limit)).ok();
+        s.set_write_timeout(Some(Duration::from_secs(10))).ok();
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-ZDGE: {}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -121,7 +128,16 @@ impl Engine {
 
     /// Lo mismo que invoke() de la página: POST /invoke/<cmd> con JSON; devuelve `result` o el error del motor.
     pub fn invoke(&self, cmd: &str, args: Value) -> Result<Value, String> {
-        let body = self.request("POST", &format!("/invoke/{cmd}"), args.to_string().as_bytes())?;
+        self.invoke_for(cmd, args, Duration::from_secs(120))
+    }
+
+    /// invoke() para las consultas periódicas (estado, PC en directo, actividad): 15 s como mucho.
+    pub fn poll(&self, cmd: &str, args: Value) -> Result<Value, String> {
+        self.invoke_for(cmd, args, Duration::from_secs(15))
+    }
+
+    fn invoke_for(&self, cmd: &str, args: Value, limit: Duration) -> Result<Value, String> {
+        let body = self.request_for("POST", &format!("/invoke/{cmd}"), args.to_string().as_bytes(), limit)?;
         let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
         if let Some(e) = v.get("error") {
             return Err(e.as_str().map(String::from).unwrap_or_else(|| e.to_string()));

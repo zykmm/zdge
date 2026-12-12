@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod card;
 mod charts;
 mod desktop;
 mod engine;
@@ -46,6 +47,8 @@ fn save_lang(en: bool) {
 
 thread_local! {
     static WINDOW: std::cell::RefCell<Option<(slint::Weak<AppWindow>, App)>> = const { std::cell::RefCell::new(None) };
+    /// Arranque con Windows: la interfaz (ui_server) no se lanza hasta que abres la ventana por primera vez.
+    static DEFERRED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Trae la ventana al frente (desde la bandeja o al abrir ZDGE otra vez) y vuelve a pedir datos al motor.
@@ -54,6 +57,9 @@ fn reveal() {
         WINDOW.with(|w| {
             let Some((ui, app)) = w.borrow().clone() else { return };
             let Some(ui) = ui.upgrade() else { return };
+            if let Some(start) = DEFERRED.with(|d| d.borrow_mut().take()) {
+                start();
+            }
             let _ = ui.show();
             ui.window().set_minimized(false);
             use slint::winit_030::WinitWindowAccessor;
@@ -75,20 +81,31 @@ fn set_visible(app: &App, v: bool) {
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("--start") => std::process::exit(desktop::start_task()),
         Some("--engine") => std::process::exit(desktop::run_engine(args.get(2).cloned())),
+        Some("--card") => std::process::exit(card::run(args.get(2).cloned(), args.get(3).cloned(), args.get(4).cloned())),
         _ => {}
     }
+    // `--start` es lo que ejecuta Windows al iniciar sesión (Administrador de tareas › Aplicaciones de arranque):
+    // arranca el motor y ZDGE se queda en la bandeja, junto al reloj, sin abrir ninguna ventana
+    let background = args.get(1).map(String::as_str) == Some("--start");
+    if background && desktop::start_task() != 0 {
+        // sin tarea programada (instalado sin permisos en un PC con políticas): el motor se lanza desde aquí
+        if let Ok(me) = std::env::current_exe() {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new(me).arg("--engine").creation_flags(0x0800_0000).spawn();
+        }
+    }
     let ui = AppWindow::new()?;
-    // ZDGE ya abierto: se le pide que se enseñe y este proceso se va
-    if !desktop::single_instance(reveal) {
+    // ZDGE ya abierto: se le pide que se enseñe (si no es el arranque con Windows) y este proceso se va
+    // ZDGE_NATIVE_ROUTE (solo desarrollo: abrir una pantalla para probarla) convive con el ZDGE instalado
+    if std::env::var_os("ZDGE_NATIVE_ROUTE").is_none() && !desktop::single_instance(reveal, background) {
         return Ok(());
     }
     let app = App::new(&ui);
     WINDOW.with(|w| *w.borrow_mut() = Some((ui.as_weak(), app.clone())));
     {
         let mut st = app.st.lock().unwrap();
-        st.visible = true;
+        st.visible = !background;
         st.en = load_lang();
         st.low_end = desktop::low_end();
         // para probar una pantalla concreta sin tocar la ventana
@@ -170,7 +187,12 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // motor
     let child: Arc<Mutex<Option<Child>>> = Arc::default();
-    start_engine(&app, &child);
+    if background {
+        let (a, c) = (app.clone(), child.clone());
+        DEFERRED.with(|d| *d.borrow_mut() = Some(Box::new(move || start_engine(&a, &c))));
+    } else {
+        start_engine(&app, &child);
+    }
     let (a, c) = (app.clone(), child.clone());
     ui.on_retry(move || {
         if let Some(mut old) = c.lock().unwrap().take() {
@@ -185,7 +207,9 @@ fn main() -> Result<(), slint::PlatformError> {
         start_engine(&a, &c);
     });
 
-    ui.show()?;
+    if !background {
+        ui.show()?;
+    }
     slint::run_event_loop_until_quit()?;
     if let Some(mut c) = child.lock().unwrap().take() {
         let _ = c.kill();
@@ -213,9 +237,13 @@ fn start_engine(app: &App, child: &Arc<Mutex<Option<Child>>>) {
         listen_events(a.clone(), e.clone());
         let route = a.st.lock().unwrap().route.clone();
         pages::enter(&a, &route);
-        poll(a, e);
+        poll(a, e, ch);
     });
 }
+
+/// Veces que la interfaz local (ui_server) se ha relanzado sola en esta sesión: con un motor que muere una y otra vez
+/// se para y queda el botón Reintentar.
+static AUTO_RESTARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Avisos del motor (el progreso de la limpieza). Si la conexión se corta, se vuelve a abrir mientras el motor siga.
 fn listen_events(app: App, e: engine::Engine) {
@@ -234,7 +262,7 @@ fn listen_events(app: App, e: engine::Engine) {
 
 /// Los mismos ritmos que la página: Game Mode cada 3 s (la barra lateral lo enseña siempre); el PC en directo cada
 /// 2 s y la actividad cada 1-5 s, solo mientras se ven. Si el motor deja de contestar, se avisa y se para.
-fn poll(app: App, e: engine::Engine) {
+fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
     let long_ago = Instant::now() - Duration::from_secs(3600);
     let (mut last_status, mut last_live, mut last_act) = (long_ago, long_ago, long_ago);
     let mut act_every = Duration::from_secs(5);
@@ -259,7 +287,7 @@ fn poll(app: App, e: engine::Engine) {
         }
         if last_status.elapsed() >= Duration::from_secs(3) {
             last_status = Instant::now();
-            match e.invoke("gm_get_status", json!({})) {
+            match e.poll("gm_get_status", json!({})) {
                 Ok(v) => {
                     fails = 0;
                     app.update(|st| {
@@ -270,6 +298,16 @@ fn poll(app: App, e: engine::Engine) {
                 }
                 Err(_) => {
                     fails += 1;
+                    // murió o no contesta: se relanza sola (hasta 3 veces) en vez de dejar la ventana sin datos
+                    if fails >= 2 && AUTO_RESTARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                        if let Some(mut old) = child.lock().unwrap().take() {
+                            let _ = old.kill();
+                        }
+                        *app.eng.lock().unwrap() = None;
+                        app.update(|st| st.connected = false);
+                        start_engine(&app, &child);
+                        return;
+                    }
                     if fails >= 2 {
                         app.update(|st| {
                             st.connected = false;
@@ -281,7 +319,7 @@ fn poll(app: App, e: engine::Engine) {
         }
         if (route == "home" || route == "resources") && last_live.elapsed() >= Duration::from_secs(2) {
             last_live = Instant::now();
-            if let Ok(v) = e.invoke("system_stats", json!({})) {
+            if let Ok(v) = e.poll("system_stats", json!({})) {
                 app.update(|st| {
                     st.live.push_back(v);
                     while st.live.len() > HISTORY {
@@ -292,7 +330,7 @@ fn poll(app: App, e: engine::Engine) {
         }
         if route == "home" && last_act.elapsed() >= act_every {
             last_act = Instant::now();
-            match e.invoke("gm_activity", json!({})) {
+            match e.poll("gm_activity", json!({})) {
                 Ok(v) => {
                     act_every = Duration::from_secs(if b(&v, "active") { 1 } else { 5 });
                     app.update(|st| st.activity = Some(v));

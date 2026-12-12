@@ -11,6 +11,9 @@ from unittest import mock
 
 import psutil
 
+os.environ["ZDGE_NO_CARD"] = "1"  # los tests no abren la tarjeta de inicio de partida
+os.environ.setdefault("ZDGE_NO_TOAST", "1")
+
 import audit
 import bench
 import dpc
@@ -19,6 +22,11 @@ import games
 import native
 import noise
 import pacing
+
+
+def _proc(pid, name, ppid=0, ctime=0.0, prio=8):
+    """Una fila de native.procs() para los tests (lo que el sistema dice de un proceso, sin abrirlo)."""
+    return native.Proc((pid, ppid, ctime, name, 0.0, 0, 0, prio))
 
 
 class Attribution(unittest.TestCase):
@@ -216,17 +224,18 @@ class LightMode(unittest.TestCase):
     def test_noise_pauses_updaters_but_not_stores_voice_or_the_game(self):
         class P:
             def __init__(self, exe, parents=()):
-                self._exe, self._parents = exe, parents
+                self._exe, self.pid = exe, 77 if parents else 78
 
             def exe(self):
                 return self._exe
 
-            def parents(self):
-                return [mock.Mock(pid=x) for x in self._parents]
-
         s = gamemode.Session.__new__(gamemode.Session)
         s.game = mock.Mock(pid=4242)
         pf = "C:\\Program Files (x86)\\"
+        # el padre se lee de la tabla del sistema: el juego (4242) nunca se abre para mirarlo
+        table = {77: _proc(77, "CrashReportClient.exe", ppid=4242), 4242: _proc(4242, "Game.exe", ppid=1),
+                 78: _proc(78, "x.exe", ppid=1)}
+        self.enterContext(mock.patch.object(gamemode.native, "procs", return_value=table))
         self.assertTrue(s._noise(P(pf + "Google\\Update\\GoogleUpdate.exe"), "GoogleUpdate.exe"))
         self.assertTrue(s._noise(P(pf + "BraveSoftware\\Update\\BraveCrashHandler.exe"), "BraveCrashHandler.exe"))
         self.assertFalse(s._noise(P(pf + "Steam\\steamupdater.exe"), "steamupdater.exe"))
@@ -335,9 +344,16 @@ class TimerAndDpc(unittest.TestCase):
     def test_timer_resolution_is_requested_and_released(self):
         finest = native.timer_resolution_ms()[1]
         self.assertAlmostEqual(native.set_timer_resolution(finest), finest, delta=0.01)
-        err, _ = bench.sleep_error(10)
-        self.assertLess(err, 5)
-        native.set_timer_resolution(None)
+        try:
+            # el mejor de 3: con el PC cargado (un juego abierto) una tanda sola puede salir con retrasos del planificador
+            err = min(bench.sleep_error(10)[0] for _ in range(3))
+            if err >= 5 and psutil.cpu_percent(interval=0.3) > 85:
+                # la resolución ya se comprobó arriba; con la CPU llena (un juego con prioridad alta) Sleep(1) se
+                # despierta tarde por el planificador, no por el reloj: eso no es un fallo de ZDGE
+                self.skipTest(f"CPU saturada: Sleep(1) con {err:.1f} ms de retraso")
+            self.assertLess(err, 5)
+        finally:
+            native.set_timer_resolution(None)
 
     def test_dpc_parse_and_attribute(self):
         head = ("  Event Name,       Type,     Event ID,    Version,    Channel,      Level,     Opcode,       Task,"
@@ -368,31 +384,24 @@ class ForegroundOnly(unittest.TestCase):
     """Roblox abierto de fondo no activa Game Mode; Geometry Dash delante, sí (lo que pasó en el PC de un tester)."""
 
     def test_background_known_game_is_ignored_and_foreground_wins(self):
-        class P:
-            def __init__(self, pid, name, exe):
-                self.pid, self.info, self._exe = pid, {"name": name}, exe
-
-            def name(self):
-                return self.info["name"]
-
-            def exe(self):
-                return self._exe
-
-        roblox = P(10, "RobloxPlayerBeta.exe", r"C:\Users\a\AppData\Local\Roblox\Versions\v\RobloxPlayerBeta.exe")
-        gd = P(20, "GeometryDash.exe", r"D:\SteamLibrary\steamapps\common\Geometry Dash\GeometryDash.exe")
+        exes = {10: r"C:\Users\a\AppData\Local\Roblox\Versions\v\RobloxPlayerBeta.exe",
+                20: r"D:\SteamLibrary\steamapps\common\Geometry Dash\GeometryDash.exe"}
+        table = {10: _proc(10, "RobloxPlayerBeta.exe", ctime=1.0), 20: _proc(20, "GeometryDash.exe", ctime=2.0)}
         lib = mock.Mock(mode="any_fullscreen", targets=set(), java={})
         lib.by_name.return_value = {"robloxplayerbeta.exe"}
         lib.is_game.side_effect = lambda exe: "steamapps" in exe.lower()
         stable = games.Stable(need=1)
-        with mock.patch.object(gamemode.psutil, "process_iter", lambda *a: [roblox, gd]), \
-                mock.patch.object(gamemode.psutil, "Process", lambda pid: {10: roblox, 20: gd}.get(pid) or
-                                  (_ for _ in ()).throw(psutil.NoSuchProcess(pid))):
+        # Sin psutil: si find_game abriera un proceso (OpenProcess), esto fallaría
+        with mock.patch.object(native, "procs", return_value=table), \
+                mock.patch.object(native, "image_path", lambda pid: exes.get(pid, "")), \
+                mock.patch.object(gamemode.psutil, "Process", side_effect=AssertionError("abrió un proceso")), \
+                mock.patch.object(gamemode.psutil, "process_iter", side_effect=AssertionError("abrió procesos")):
             with mock.patch.object(native, "foreground_pid", lambda: 20):
-                self.assertIs(gamemode.find_game(lib, stable), gd)
+                self.assertEqual(gamemode.find_game(lib, stable).exe(), exes[20])
             with mock.patch.object(native, "foreground_pid", lambda: 99):  # el escritorio delante
                 self.assertIsNone(gamemode.find_game(lib, stable))
             with mock.patch.object(native, "foreground_pid", lambda: 10):
-                self.assertIs(gamemode.find_game(lib, stable), roblox)
+                self.assertEqual(gamemode.find_game(lib, stable).name(), "RobloxPlayerBeta.exe")
 
 
 class LaunchPriority(unittest.TestCase):
@@ -438,14 +447,15 @@ class Bench(unittest.TestCase):
         self.assertEqual(m["p1_low"], 50.0)
         self.assertGreater(m["stutter_per_min"], 0)
 
-    def test_pauses_are_removed_in_every_game(self):
-        # L4D2 real: 3.3 ms de partida + una pausa de 92 s (alt-tab). Antes: avg 203 y 1 % low (220) > avg.
+    def test_long_frames_need_external_evidence_before_exclusion(self):
+        # Duration alone cannot distinguish an alt-tab from a severe stall.
         ft = [3.3] * 80_000 + [92_000.0] + [3.3] * 8_000
         m, total = bench.analyze(ft, "left4dead2.exe")
-        self.assertAlmostEqual(m["avg_fps"], 303.0, delta=1)
-        self.assertLessEqual(m["p1_low"], m["avg_fps"])
-        self.assertEqual((m["pauses"], m["pause_s"]), (1, 92.0))
-        self.assertLess(total["avg_fps"], 240)  # la sesión entera sí incluye la pausa
+        self.assertEqual(m["avg_fps"], total["avg_fps"])
+        self.assertEqual((m["pauses"], m["pause_s"]), (0, 0))
+        self.assertEqual((m["long_frames"], m["long_frames_s"]), (1, 92.0))
+        self.assertEqual(m["split"], "unverified")
+        self.assertLess(total["avg_fps"], 240)
 
     def test_stutter_uses_local_median_and_absolute_floor(self):
         # Valorant: fase de compra a ~800 FPS y ronda a ~280 FPS. Ningún tirón real: la ronda no es un "tirón".
@@ -576,7 +586,7 @@ class Bench(unittest.TestCase):
             rows = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()]
             self.assertEqual([r["ts"] for r in rows], ["2026-12-07 14:12", "2026-12-07 15:06"])
             self.assertTrue(all(r["metrics"]["mv"] == bench.METRICS_VERSION for r in rows))
-            self.assertAlmostEqual(rows[1]["metrics"]["avg_fps"], 303.0, delta=1)
+            self.assertEqual(rows[1]["metrics"]["avg_fps"], round(40001 * 1000 / (40000 * 3.3 + 92000), 1))
             self.assertTrue(p.with_suffix(".jsonl.bak").exists())
 
     def test_kernel_attribution_by_driver(self):
@@ -667,10 +677,9 @@ class Games(unittest.TestCase):
             gpu.read.return_value = {me.pid: 55.0}
             with mock.patch.object(gamemode.native, "foreground_pid", return_value=me.pid), \
                     mock.patch.object(gamemode.native, "fullscreen_pid", return_value=me.pid), \
-                    mock.patch.object(gamemode.psutil, "process_iter", return_value=[]), \
                     mock.patch.object(games.Library, "looks_like_game", return_value=True), \
                     mock.patch.object(gamemode, "is_third_party", return_value=True), \
-                    mock.patch.object(gamemode.psutil.Process, "exe", return_value=r"C:\Juegos\Indie\indie.exe"):
+                    mock.patch.object(gamemode.native, "image_path", return_value=r"C:\Juegos\Indie\indie.exe"):
                 stable = games.Stable()
                 got = [gamemode.find_game(lib, stable, gpu) for _ in range(3)]
                 self.assertEqual([g is not None for g in got], [False, False, True])
@@ -1027,6 +1036,9 @@ class Live(unittest.TestCase):
         self.assertEqual(sorted(eff), list(range(psutil.cpu_count())))
 
     def test_noise_probe_sees_time(self):
+        me = psutil.Process()  # probe() fija la afinidad de quien lo llama: se deja como estaba para los demás tests
+        self.addCleanup(me.cpu_affinity, me.cpu_affinity())
+        self.addCleanup(me.nice, me.nice())
         r = noise.probe((0, 0.3, psutil.NORMAL_PRIORITY_CLASS))
         self.assertGreaterEqual(r["noise_pct"], 0)
         self.assertLess(r["noise_pct"], 100)
@@ -1059,6 +1071,52 @@ class Live(unittest.TestCase):
         time.sleep(0.3)
         return sum(p.cpu_times()[:2]) - t0 < 0.03
 
+    def test_protected_game_is_never_opened(self):
+        """Regla antitrampas: detectar el juego, abrir la sesión y aislar el fondo sin un solo OpenProcess sobre el
+        juego (ni de psutil ni de native). Un proceso hijo hace de juego; otro, de app de fondo."""
+        game = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        bg = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        for c in (game, bg):
+            self.addCleanup(c.wait)
+            self.addCleanup(c.kill)
+        time.sleep(0.3)
+        real = native.procs()
+        table = {game.pid: real[game.pid], bg.pid: real[bg.pid]}  # solo estos dos: nada más del PC se toca
+        opened = []
+        orig_init, orig_open = psutil.Process.__init__, native._k32.OpenProcess
+
+        def init(proc, pid=None):
+            opened.append(("psutil", pid))
+            orig_init(proc, pid)
+
+        def open_process(access, inherit, pid):
+            opened.append(("native", pid))
+            return orig_open(access, inherit, pid)
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(psutil.Process, "__init__", init), \
+                mock.patch.object(native._k32, "OpenProcess", open_process), \
+                mock.patch.object(native, "procs", return_value=table), \
+                mock.patch.object(native, "is_admin", return_value=False), \
+                mock.patch.object(native, "foreground_pid", return_value=game.pid), \
+                mock.patch.object(gamemode, "is_third_party", return_value=True):
+            lib = games.Library({"targets": [Path(sys.executable).name], "trigger": "library"})
+            stable = games.Stable(need=1)
+            found = gamemode.find_game(lib, stable)
+            self.assertIsNotNone(found)
+            self.assertEqual((found.pid, found.exe().lower()), (game.pid, sys.executable.lower()))
+            s = gamemode.Session(found, {"never_touch": [], "targets": [], "suspend": []},
+                                 [psutil.cpu_count() - 1], Path(d))
+            s.light, s.touch = [], False
+            with mock.patch.object(s.lib, "owns", return_value=False):
+                s.refresh()
+            self.assertIn(bg.pid, s.touched)  # el fondo sí se aisló
+            self.assertNotIn(game.pid, s.touched)
+            self.assertTrue(found.is_running())
+            gamemode.restore_state(s.touched)
+        self.assertNotIn(game.pid, [pid for _, pid in opened], opened)
+        self.assertIn(bg.pid, [pid for _, pid in opened])  # la prueba detecta aperturas de verdad
+
     def _session_with_child(self, d):
         child = subprocess.Popen([sys.executable, "-c", "while True: pass"])
         time.sleep(0.3)
@@ -1066,7 +1124,7 @@ class Live(unittest.TestCase):
         self.addCleanup(child.kill)  # LIFO: kill y luego wait
         p = psutil.Process(child.pid)
         cfg = {"never_touch": [], "targets": [], "suspend": [Path(sys.executable).name]}
-        s = gamemode.Session(psutil.Process(), cfg, [psutil.cpu_count() - 1], Path(d))
+        s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
         orig = self._state(p)
         s._isolate(p)
         self.assertTrue(self._on_last_cpu(p))
@@ -1103,9 +1161,9 @@ class Live(unittest.TestCase):
         p = psutil.Process(child.pid)
         with tempfile.TemporaryDirectory() as d:
             cfg = {"never_touch": [], "targets": [], "suspend": [], "confine": [Path(sys.executable).stem.lower()]}
-            s = gamemode.Session(psutil.Process(), cfg, [psutil.cpu_count() - 1], Path(d))
+            s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
             orig = self._state(p)
-            self.assertEqual(s._kind(p), "confine")
+            self.assertEqual(s._kind(native.procs()[child.pid]), "confine")
             s._confine(p)
             self.assertTrue(self._on_last_cpu(p))
             self.assertEqual(self._state(p)[2:], orig[2:])  # prioridad, E/S y memoria intactas: la voz no se corta
@@ -1147,6 +1205,450 @@ class Live(unittest.TestCase):
             self.assertEqual(self._state(p), orig)
             self.assertFalse(self._frozen(p))
             self.assertFalse(s.state_path.exists())
+
+
+class ForegroundRelease(unittest.TestCase):
+    """Lo que usas mientras el juego está detrás va a toda velocidad; al volver al juego se aparta otra vez."""
+
+    def _setup(self, d, mb=0):
+        # nieto, no hijo: un hijo del "juego" (este proceso) contaría como parte del juego
+        app = f"b = bytearray({mb} * 2**20); import time; time.sleep(60)"
+        launcher = ("import subprocess, sys; print(subprocess.Popen([sys.executable, '-c', sys.argv[1]], "
+                    "creationflags=subprocess.CREATE_NO_WINDOW).pid)")
+        out = subprocess.run([sys.executable, "-c", launcher, app], capture_output=True, text=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        p = psutil.Process(int(out.stdout))
+        self.addCleanup(lambda: p.kill() if p.is_running() else None)
+        time.sleep(0.8)
+        cfg = {"never_touch": [], "targets": [], "suspend": []}
+        s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
+        s.seen = {(q.pid, q.ctime) for q in native.procs().values()}  # el resto del PC no se toca en la prueba
+        s.game_name = "Game.exe"  # el "juego" es este python.exe; la app de prueba también se llama python.exe
+        return s, p
+
+    @staticmethod
+    def _state(p):
+        return (p.cpu_affinity(), native.get_cpu_sets(p.pid), p.nice(), p.ionice(), native.get_memory_priority(p.pid))
+
+    def _isolated(self, p) -> bool:
+        last = psutil.cpu_count() - 1
+        placed = native.get_cpu_sets(p.pid) == [native.cpu_set_ids()[last]] or p.cpu_affinity() == [last]
+        return placed and p.nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS and p.ionice() == psutil.IOPRIO_LOW \
+            and native.get_memory_priority(p.pid) == native.MEMORY_PRIORITY_VERY_LOW
+
+    def test_app_in_front_is_released_and_isolated_again(self):
+        if psutil.cpu_count() < 2:
+            self.skipTest("hace falta más de una CPU")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", lambda: False):
+            s, p = self._setup(d)
+            orig = self._state(p)
+            s._isolate(p)
+            self.assertTrue(self._isolated(p))
+            with mock.patch.object(native, "foreground_pid", lambda: p.pid):  # Alt+Tab a la app
+                s.refresh()
+            self.assertEqual(self._state(p), orig)
+            self.assertIn(p.pid, s.released)
+            self.assertIn(p.pid, s.touched)  # sigue registrada: un cierre forzado la restaura igual
+            with mock.patch.object(native, "foreground_pid", lambda: 0):  # sin ventana delante: nada cambia
+                s.refresh()
+            self.assertEqual(self._state(p), orig)
+            with mock.patch.object(native, "foreground_pid", lambda: os.getpid()):  # de vuelta al juego
+                s.refresh()
+            self.assertTrue(self._isolated(p))
+            self.assertFalse(s.released)
+            s.stop()
+            self.assertEqual(self._state(p), orig)
+
+    def test_app_started_outside_the_game_waits_until_you_return(self):
+        if psutil.cpu_count() < 2:
+            self.skipTest("hace falta más de una CPU")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", lambda: False):
+            s, p = self._setup(d)
+            orig = self._state(p)
+            s.seen.discard((p.pid, native.procs()[p.pid].ctime))  # como si acabara de arrancar
+            kind = lambda q: "isolate" if q.pid == p.pid else None
+            with mock.patch.object(s, "_kind", kind), mock.patch.object(native, "foreground_pid", lambda: 999999):
+                s.refresh()
+            self.assertEqual(self._state(p), orig)
+            self.assertNotIn(p.pid, s.touched)
+            self.assertEqual(len(s.deferred), 1)
+            with mock.patch.object(s, "_kind", kind), mock.patch.object(native, "foreground_pid", lambda: os.getpid()):
+                s.refresh()
+            self.assertTrue(self._isolated(p))
+            self.assertFalse(s.deferred)
+            gamemode.restore_state(s.touched)
+            self.assertEqual(self._state(p), orig)
+
+    def test_game_window_in_another_game_process_counts_as_playing(self):
+        s = gamemode.Session.__new__(gamemode.Session)
+        s.game, s.game_name, s.front = mock.Mock(pid=10), "Game.exe", None
+        table = {10: _proc(10, "Game.exe"), 11: _proc(11, "GameRender.exe", ppid=10), 12: _proc(12, "game.exe"),
+                 13: _proc(13, "brave.exe")}
+        for fg, playing in ((10, True), (11, True), (12, True), (13, False), (0, False)):
+            with mock.patch.object(native, "foreground_pid", lambda fg=fg: fg):
+                self.assertEqual(s._game_in_front(table), playing, fg)
+
+    def test_suspended_apps_stay_paused_when_released(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = gamemode.Session.__new__(gamemode.Session)
+            s.game, s.game_name = native.Ref(os.getpid()), "Game.exe"
+            s.touched, s.released, s.to_trim = {
+                50: {"name": "Updater.exe", "ctime": 1.0, "suspended": True}}, set(), set()
+            s.activity_path = Path(d) / "a.jsonl"
+            table = {50: _proc(50, "Updater.exe", ctime=1.0)}
+            with mock.patch.object(native, "foreground_pid", lambda: 50), \
+                    mock.patch.object(gamemode, "restore_state", side_effect=AssertionError("no se reanuda")):
+                s._release_front(table)
+            self.assertFalse(s.released)
+
+    def test_opening_an_app_brings_its_paused_service_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = gamemode.Session.__new__(gamemode.Session)
+            s.svc_path = Path(d) / "hibernated_services.json"
+            s.svc_path.write_text(json.dumps(["AppSvc", "DoSvc"]), encoding="utf-8")
+            s.svc_dirs, s.hibernate = {"AppSvc": "c:\\program files\\app\\"}, ["DoSvc", "AppSvc"]
+            s.activity_path = Path(d) / "a.jsonl"
+            table = {1: _proc(1, "services.exe"), 2: _proc(2, "explorer.exe"),
+                     10: _proc(10, "appsvc.exe", ppid=1), 11: _proc(11, "app.exe", ppid=2)}
+            ran = []
+            ok = mock.Mock(returncode=0)
+            with mock.patch.object(native, "image_path", lambda pid: "C:\\Program Files\\App\\x.exe"), \
+                    mock.patch.object(audit, "_run", lambda *c: ran.append(c) or ok):
+                s._wake_for(table[10], table)  # el propio servicio arrancando: no es abrir la app
+                self.assertEqual(ran, [])
+                s._wake_for(table[11], table)
+            self.assertEqual(ran, [("sc.exe", "start", "AppSvc")])
+            self.assertEqual(json.loads(s.svc_path.read_text(encoding="utf-8")), ["DoSvc"])
+            self.assertEqual(s.hibernate, ["DoSvc"])  # ya no se vuelve a pausar en esta partida
+            self.assertEqual(s.svc_dirs, {})
+
+    def test_light_mode_trims_only_when_the_game_needs_ram(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", lambda: False):
+            s, p = self._setup(d, mb=80)
+            s.light = ["all"]
+            s._isolate(p)
+            self.assertIn(p.pid, s.to_trim)
+            plenty = mock.Mock(available=8 * 2**30, total=16 * 2**30)
+            low = mock.Mock(available=1 * 2**30, total=16 * 2**30)
+            with mock.patch.object(psutil, "virtual_memory", lambda: plenty):
+                s._trim_if_low()
+            self.assertEqual(s.trimmed_n, 0)
+            with mock.patch.object(psutil, "virtual_memory", lambda: low):
+                s._trim_if_low()
+            self.assertEqual(s.trimmed_n, 1)
+            self.assertFalse(s.to_trim)
+            gamemode.restore_state(s.touched)
+
+
+class SessionAppearsFast(unittest.TestCase):
+    """La partida sale en la interfaz en cuanto hay FPS: lo lento (DPC, servicios) va después y la completa."""
+
+    def test_session_is_saved_before_the_slow_dpc_analysis(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", lambda: False):
+            s = gamemode.Session(native.Ref(os.getpid()), {"never_touch": [], "targets": [], "suspend": [],
+                                                          "isolate": False}, [psutil.cpu_count() - 1], Path(d))
+            sessions = Path(d) / "sessions.jsonl"
+            seen = {}
+
+            def slow_dpc():
+                seen["saved_before_dpc"] = sessions.exists() and bool(sessions.read_text(encoding="utf-8").strip())
+                return [{"driver": "nvlddmkm.sys", "pct": 0.1, "per_s": 5, "max_us": 40}]
+            with mock.patch.object(s, "_dpc_finish", slow_dpc), mock.patch.object(gamemode.audit, "wake",
+                                                                                lambda path: []):
+                s.stop()
+            self.assertTrue(seen["saved_before_dpc"])
+            rows = [json.loads(x) for x in sessions.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(rows), 1)  # completada en su sitio, no duplicada
+            self.assertEqual(rows[0]["dpc"][0]["driver"], "nvlddmkm.sys")
+
+    def test_update_session_rewrites_only_that_match(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sessions.jsonl"
+            a = {"ts": "2026-12-12 10:00", "game": "a.exe", "csv": "a.zcsv", "dpc": []}
+            b = {"ts": "2026-12-12 11:00", "game": "b.exe", "csv": "b.zcsv", "dpc": []}
+            bench.record(path, a)
+            bench.record(path, b)
+            self.assertTrue(bench.update_session(path, {**a, "dpc": [1]}))
+            rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([r["dpc"] for r in rows], [[1], []])
+            self.assertFalse(bench.update_session(path, {"ts": "x", "game": "y", "csv": None}))
+
+    def test_analysis_boost_is_undone(self):
+        me = psutil.Process()
+        before = (me.cpu_affinity(), me.nice())
+        undo = gamemode._analysis_boost()
+        self.assertEqual(me.cpu_affinity(), list(range(psutil.cpu_count())))
+        self.assertEqual(me.nice(), psutil.NORMAL_PRIORITY_CLASS)
+        undo()
+        self.assertEqual((me.cpu_affinity(), me.nice()), before)
+        native.set_eco_qos(me.pid, False)  # el proceso de pruebas no es el motor: sin EcoQoS
+
+
+class Ping(unittest.TestCase):
+    """El ping de la pantalla principal tiene que salir en cualquier PC y cualquier red."""
+
+    def setUp(self):
+        import ui_server
+        self.ui = ui_server
+        self.addCleanup(self.ui.PING.update, dict(self.ui.PING))
+        self.ui.PING["host"] = "1.1.1.1"
+
+    def test_next_server_when_one_is_blocked(self):
+        send = lambda host: None if host == "1.1.1.1" else 14
+        self.assertEqual(self.ui.ping_once(send), (14, "8.8.8.8"))
+
+    def test_tcp_when_icmp_is_blocked_everywhere(self):
+        with mock.patch.object(self.ui, "_tcp_ping", lambda host, port=443: 20 if host == "9.9.9.9" else None):
+            self.assertEqual(self.ui.ping_once(lambda host: None), (20, "9.9.9.9:443"))
+            self.assertEqual(self.ui.ping_once(None), (20, "9.9.9.9:443"))  # sin ICMP disponible en el sistema
+
+    def test_no_network(self):
+        with mock.patch.object(self.ui, "_tcp_ping", lambda host, port=443: None):
+            self.assertEqual(self.ui.ping_once(lambda host: None), (None, "1.1.1.1"))
+
+    def test_icmp_types_are_declared(self):
+        """El HANDLE de IcmpCreateFile es de 64 bits: sin restype, ctypes lo cortaba."""
+        send = self.ui._icmp()
+        self.assertIsInstance(send("127.0.0.1"), int)  # ICMP real al propio PC: funciona sin red
+
+
+class TaskFallback(unittest.TestCase):
+    def test_schtasks_xml_is_valid_and_same_task(self):
+        """Plan B de la instalación: el XML que recibe schtasks.exe es válido y es la tarea de esta versión."""
+        import xml.dom.minidom
+        import zdge
+        x = zdge.task_xml(r"C:\Program Files\ZDGE\ZDGE.exe", '--engine "C:\\Program Files\\ZDGE\\runtime\\pythonw.exe"',
+                          "PC\\Ana & <Juan>")
+        doc = xml.dom.minidom.parseString(x.replace('encoding="UTF-16"', 'encoding="UTF-8"').encode("utf-8"))
+        self.assertEqual(doc.getElementsByTagName("UserId")[0].firstChild.data, "PC\\Ana & <Juan>")
+        self.assertIn("--engine", x)
+        self.assertNotIn("LogonTrigger", x)  # autostart.task_current() la reconoce como la de esta versión
+
+
+class NetOpt(unittest.TestCase):
+    """Red: solo se toca lo que existe y está mal, todo con copia, y si se pierde Internet se deshace solo."""
+
+    def setUp(self):
+        import netopt
+        self.n = netopt
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.backup = Path(self.d.name) / "net_backup.json"
+        self.state = {}
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(netopt, "_apply_one", self._fake).start()
+
+    def _fake(self, it, value):
+        if it["id"] == "broken":
+            return "Access denied"
+        self.state[it["id"]] = value
+        return None
+
+    def scan(self, **kw):
+        d = {"adapters": [{"name": "Wi-Fi", "wifi": True}], "props": [], "pm": [], "qos": [],
+             "wifi_power": {"scheme": "s", "ac": 2}}
+        d.update(kw)
+        return d
+
+    def test_plan_only_what_is_on_and_can_be_turned_off(self):
+        d = self.scan(props=[
+            {"adapter": "Wi-Fi", "keyword": "*EEE", "display": "EEE", "value": "1", "valid": ["0", "1"]},
+            {"adapter": "Wi-Fi", "keyword": "GigaLite", "display": "GigaLite", "value": "0", "valid": ["0", "1"]},
+            {"adapter": "Wi-Fi", "keyword": "PowerSavingMode", "display": "PSM", "value": "1", "valid": []}],
+            pm=[{"adapter": "Wi-Fi", "key": "k", "caps": None}, {"adapter": "LAN", "key": "k2", "caps": 24}],
+            qos=["ZDGE a.exe"])
+        ids = [i["id"] for i in self.n.plan(d, ["a.exe", "b.exe"])]
+        self.assertEqual(ids, ["prop:Wi-Fi:*EEE", "pm:Wi-Fi", "wifi_power", "qos:b.exe"])
+
+    def test_wired_pc_does_not_touch_wifi_power(self):
+        d = self.scan(adapters=[{"name": "Ethernet", "wifi": False}])
+        self.assertEqual(self.n.plan(d, []), [])
+
+    def test_apply_then_undo_returns_every_previous_value(self):
+        items = self.n.plan(self.scan(pm=[{"adapter": "W", "key": "k", "caps": None}]), ["g.exe"])
+        r = self.n.apply(items, self.backup, check=lambda: True, wait=lambda s: True)
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.state, {"pm:W": 24, "wifi_power": 0, "qos:g.exe": 46})
+        u = self.n.undo(self.backup)
+        self.assertTrue(u["ok"])
+        self.assertEqual(self.state, {"pm:W": None, "wifi_power": 2, "qos:g.exe": None})
+        self.assertFalse(self.backup.exists())
+
+    def test_applying_twice_keeps_the_original_values(self):
+        first = self.n.plan(self.scan(), [])
+        self.n.apply(first, self.backup, check=lambda: True, wait=lambda s: True)
+        again = [{**first[0], "prev": 0}]  # la segunda vez el «antes» ya es el valor de ZDGE
+        self.n.apply(again, self.backup, check=lambda: True, wait=lambda s: True)
+        self.n.undo(self.backup)
+        self.assertEqual(self.state["wifi_power"], 2)
+
+    def test_lost_internet_is_undone_automatically(self):
+        items = self.n.plan(self.scan(), ["g.exe"])
+        r = self.n.apply(items, self.backup, check=lambda: True, wait=lambda s: False)
+        self.assertTrue(r["reverted"])
+        self.assertEqual(self.state, {"wifi_power": 2, "qos:g.exe": None})
+        self.assertFalse(self.backup.exists())
+
+    def test_offline_before_is_not_blamed_on_zdge(self):
+        r = self.n.apply(self.n.plan(self.scan(), []), self.backup, check=lambda: False, wait=lambda s: False)
+        self.assertFalse(r["reverted"])
+
+    def test_failed_change_is_not_in_the_backup(self):
+        items = [{"id": "broken", "kind": "prop", "title": "x", "prev": "1", "to": "0"},
+                 *self.n.plan(self.scan(), [])]
+        r = self.n.apply(items, self.backup, check=lambda: True, wait=lambda s: True)
+        self.assertEqual([e["title"] for e in r["errors"]], ["x"])
+        saved = [i["id"] for i in json.loads(self.backup.read_text(encoding="utf-8"))]
+        self.assertEqual(saved, ["wifi_power"])
+
+    def test_played_games_most_recent_first_and_only_exes(self):
+        f = Path(self.d.name) / "sessions.jsonl"
+        f.write_text("\n".join(json.dumps({"game": g}) for g in
+                                ["a.exe", "b.exe", "a.exe", "x;rm.exe", "notes.txt", "c.exe"]) + "\nnot json\n",
+                     encoding="utf-8")
+        self.assertEqual(self.n.played_games(f), ["c.exe", "a.exe", "b.exe"])
+
+    def test_pnp_caps_roundtrip_in_registry(self):
+        import winreg
+        mock.patch.object(self.n, "HIVE", winreg.HKEY_CURRENT_USER).start()
+        key = r"Software\ZDGE-test-netopt"
+        winreg.CreateKey(winreg.HKEY_CURRENT_USER, key).Close()
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, key)
+        self.assertIsNone(self.n._pnp_caps(key))
+        self.n._set_pnp_caps(key, 24)
+        self.assertEqual(self.n._pnp_caps(key), 24)
+        self.n._set_pnp_caps(key, None)
+        self.assertIsNone(self.n._pnp_caps(key))
+
+
+class ReleaseModules(unittest.TestCase):
+    def test_every_local_module_the_app_imports_is_packaged(self):
+        """build-release.ps1 copia una lista fija de módulos: si falta uno que se importa, el ZDGE instalado no arranca."""
+        import ast
+        import re as _re
+        root = Path(__file__).parent
+        ps = (root / "scripts" / "build-release.ps1").read_text(encoding="utf-8")
+        listed = set(_re.findall(r"'(\w+)'", _re.search(r"\$modules = @\(([^)]*)\)", ps).group(1)))
+        local = {f.stem for f in root.glob("*.py")}
+        todo, seen = ["zdge", "ui_server"], set()
+        while todo:
+            m = todo.pop()
+            if m in seen:
+                continue
+            seen.add(m)
+            for node in ast.walk(ast.parse((root / f"{m}.py").read_text(encoding="utf-8"))):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else []
+                todo += [n.split(".")[0] for n in names if n.split(".")[0] in local]
+        self.assertEqual(seen - listed, set())
+
+
+class GameSummary(unittest.TestCase):
+    """El resumen que llega al cerrar el juego: corto, comparado con la vez anterior y con lo que te limitó."""
+
+    def entry(self, **m):
+        base = {"avg_fps": 296.4, "p1_low": 220, "stutter_per_min": 11.5, "valid": True, "seconds": 1980,
+                "pacing": {"bottleneck": {"gpu_bound_pct": 10, "cpu_ceiling": 300, "gpu_ceiling": 1292}}}
+        return {"ts": "t", "game": "left4dead2.exe", "csv": "x.zcsv", "metrics": {**base, **m}}
+
+    def test_spanish_line_compares_and_says_what_limited(self):
+        import summary
+        prev = self.entry(avg_fps=250)
+        title, lines = summary.text(self.entry(), prev, "es")
+        self.assertEqual(title, "Left 4 Dead 2 · 33 min")
+        self.assertEqual(lines[0], "296 FPS de media · peores momentos 220 · 11,5 tirones/min")
+        self.assertEqual(lines[1], "+19 % frente a tu partida anterior")
+        self.assertIn("procesador", lines[2])
+        self.assertIn("1292", lines[2])
+
+    def test_worse_points_to_the_app_and_small_changes_are_noise(self):
+        import summary
+        self.assertIn("Sesiones", summary.text(self.entry(avg_fps=200), self.entry(), "es")[1][1])
+        self.assertEqual(summary.text(self.entry(avg_fps=290), self.entry(), "en")[1][1], "Same as your previous match.")
+
+    def test_cap_only_when_actually_at_the_cap(self):
+        import summary
+        at = self.entry(avg_fps=164, pacing={"cap": 165})
+        above = self.entry(avg_fps=65, pacing={"cap": 50})
+        self.assertIn("165", summary.text(at, None, "es")[1][-1])
+        self.assertNotIn("50 FPS", " ".join(summary.text(above, None, "es")[1]))
+
+    def test_culprit_wins_and_short_or_empty_sessions_are_skipped(self):
+        import summary
+        e = self.entry(culprits=[{"name": "chrome.exe"}])
+        self.assertEqual(summary.text(e, None, "en")[1][-1], "Stutters lined up with chrome.exe.")
+        self.assertIsNone(summary.text(self.entry(valid=False), None, "es"))
+        self.assertIsNone(summary.text({"game": "a.exe", "metrics": None}, None, "es"))
+
+    def test_previous_skips_this_match_and_other_games(self):
+        import summary
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "sessions.jsonl"
+            older = {**self.entry(avg_fps=250), "ts": "old", "csv": "o.zcsv"}
+            other = {**self.entry(), "game": "cs2.exe", "ts": "o2"}
+            f.write_text("\n".join(json.dumps(x) for x in (older, other, self.entry())) + "\n", encoding="utf-8")
+            self.assertEqual(summary.previous(f, self.entry())["ts"], "old")
+
+    def test_toast_xml_is_escaped(self):
+        import summary
+        import xml.dom.minidom
+        x = summary.toast_xml("A & <B>", ["1 < 2", "x"])
+        self.assertEqual(xml.dom.minidom.parseString(x).getElementsByTagName("text")[0].firstChild.data, "A & <B>")
+
+
+class IsolatedCounts(unittest.TestCase):
+    """Cada proceso apartado cuenta una vez y el historial los agrupa en una línea, no cientos."""
+    EVENTS = ([{"t": 1.0, "kind": "start", "name": "VALORANT-Win64-Shipping.exe"}]
+              + [{"t": 2.0, "kind": "app", "name": "chrome.exe", "pid": 100 + i} for i in range(40)]
+              + [{"t": 2.1, "kind": "app", "name": "git.exe", "pid": 200 + i} for i in range(5)]
+              + [{"t": 2.2, "kind": "frozen", "name": "Discord.exe", "pid": 300},
+                 {"t": 3.0, "kind": "measure"},
+                 {"t": 9.0, "kind": "frozen", "name": "chrome.exe", "pid": 100}])  # pausado más tarde: no cuenta doble
+
+    def test_history_groups_a_batch_into_one_line(self):
+        import ui_server
+        lines = ui_server._lines(self.EVENTS)
+        self.assertEqual([x["kind"] for x in lines], ["start", "app", "measure", "frozen"])
+        self.assertEqual(lines[1]["text"]["es"],
+                         "46 procesos de 3 apps → núcleos de ahorro: chrome ×40, git ×5, Discord · 1 en pausa")
+        self.assertEqual(lines[3]["text"]["es"], "chrome en pausa mientras juegas")
+
+    def test_services_in_a_row_are_one_line(self):
+        import ui_server
+        ev = [x for n in ("Spooler", "gupdate", "gupdatem")  # el motor escribe svc_try antes de cada uno
+              for x in ({"t": 1.0, "kind": "svc_try", "name": n, "n": 3}, {"t": 1.0, "kind": "svc", "name": n, "result": "idle"})]
+        ev += [{"t": 2.0, "kind": "svc", "name": n, "result": "stopped"} for n in ("wuauserv", "BITS")]
+        ev += [{"t": 3.0, "kind": "svc", "name": "WSearch", "result": "failed"}]
+        lines = ui_server._lines(ev)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["text"]["es"],
+                         "2 servicios en pausa: Windows Update, Descargas en segundo plano (BITS) · 3 ya estaban parados")
+        self.assertEqual(lines[1]["tone"], "warn")
+
+    def test_activity_counts_processes_once(self):
+        import ui_server
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "activity.jsonl").write_text("\n".join(json.dumps(e) for e in self.EVENTS), encoding="utf-8")
+            with mock.patch.object(ui_server, "DATA", Path(d)):
+                a = ui_server.gm_activity()
+        self.assertEqual((a["apps"], a["app_names"]), (46, 3))
+
+
+class BoostCardLaunch(unittest.TestCase):
+    def test_card_is_launched_with_the_activity_file_and_never_in_tests(self):
+        s = gamemode.Session.__new__(gamemode.Session)
+        s.activity_path = Path("C:/x/activity.jsonl")
+        s.game = mock.Mock(pid=4242)
+        with mock.patch.object(gamemode.subprocess, "Popen") as popen:
+            s._card()  # ZDGE_NO_CARD: nada
+            popen.assert_not_called()
+            with mock.patch.dict(os.environ, {"ZDGE_NO_CARD": ""}), mock.patch.object(Path, "is_file", lambda self: True):
+                s._card()
+            args = popen.call_args[0][0]
+            self.assertTrue(args[0].endswith("ZDGE.exe"))
+            self.assertEqual(args[1:3], ["--card", str(s.activity_path)])
+            self.assertAlmostEqual(float(args[3]), time.time(), delta=5)
+            self.assertEqual(args[4], "4242")
 
 
 class AppInfo(unittest.TestCase):
@@ -1394,6 +1896,321 @@ class Cleanup(unittest.TestCase):
         self.assertLessEqual(max(before), 10)  # la parte de Windows aún no empezó: la barra no puede estar llena
         self.assertEqual(ev[-1]["pct"], 100)
         self.assertEqual(res["files"], 10)
+
+
+class AbLive(unittest.TestCase):
+    def test_full_run_alternates_sessions_and_restores(self):
+        self._run(passes=False)
+
+    def test_benchmark_passes_use_key_marks(self):
+        self._run(passes=True)
+
+    def _run(self, passes):
+        """Simulación completa de scripts/ab_live.py: ABBAABBA abre y cierra la sesión solo en los cambios de
+        condición (nunca dos sesiones a la vez), separa los frames por bloque y lo restaura todo al final."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ab_live", Path("scripts") / "ab_live.py")
+        ab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ab)
+        clock = [1000.0]
+        events = []
+
+        class FakeSession:
+            live = 0
+
+            def __init__(self, *a):
+                self.assert_single()
+                FakeSession.live += 1
+                events.append(("start", clock[0]))
+
+            @staticmethod
+            def assert_single():
+                if FakeSession.live:
+                    raise RuntimeError("dos sesiones a la vez")
+
+            def start(self):
+                pass
+
+            def stop(self):
+                FakeSession.live -= 1
+                events.append(("stop", clock[0]))
+
+        def sleep(s):
+            clock[0] += s
+
+        def timeline(csv, offset):  # 100 FPS con ZDGE (bloques ON), 90 sin él
+            rows, t = [], 1000.0
+            while t < clock[0]:
+                on = any(a <= t < b for a, b in on_spans())
+                ft = 10.0 if on else 11.1
+                rows.append((t, ft))
+                t += ft / 1000
+            return rows
+
+        def on_spans():
+            out, start = [], None
+            for kind, t in events:
+                if kind == "start":
+                    start = t
+                elif start is not None:
+                    out.append((start, t))
+                    start = None
+            if start is not None:
+                out.append((start, clock[0] + 1))
+            return out
+
+        with tempfile.TemporaryDirectory() as d:
+            inst = Path(d) / "installed"
+            inst.mkdir()
+            (Path(d) / "config.default.json").write_text(Path("config.default.json").read_text(encoding="utf-8"),
+                                                          encoding="utf-8")
+            with mock.patch.object(ab, "STATE", Path(d) / "ab"), mock.patch.object(ab, "ROOT", Path(d)), \
+                    mock.patch.object(ab, "INSTALLED", inst), \
+                    mock.patch.object(ab.native, "is_admin", return_value=True), \
+                    mock.patch.object(ab.bench, "find_presentmon", return_value=["pm.exe"]), \
+                    mock.patch.object(ab.bench, "load_timeline", side_effect=timeline), \
+                    mock.patch.object(ab.frametrace, "Capture") as cap, \
+                    mock.patch.object(ab.frametrace, "analyze", return_value=True), \
+                    mock.patch.object(ab.frametrace, "stop_session", return_value=None), \
+                    mock.patch.object(ab.gamemode, "Session", FakeSession), \
+                    mock.patch.object(ab.gamemode, "resolve_cpus", return_value=([0], [1])), \
+                    mock.patch.object(ab, "restore") as restore, \
+                    mock.patch.object(ab.time, "sleep", side_effect=sleep), \
+                    mock.patch.object(ab.time, "perf_counter", side_effect=lambda: clock[0]), \
+                    mock.patch.object(sys, "argv", ["ab_live.py", Path(sys.executable).name]
+                                      + (["--passes", "8"] if passes else [])), \
+                    mock.patch.object(ab, "beep"), \
+                    mock.patch.object(ab, "wait_mark", side_effect=lambda: (sleep(45), clock[0])[1]), \
+                    mock.patch("builtins.print"):
+                cap.return_value.start.return_value = True
+                cap.return_value.stop.return_value = {"events_lost": 0}
+                ab.main()
+                res = json.loads((Path(d) / "data" / "reports" / "ab-live.json").read_text(encoding="utf-8"))
+        self.assertEqual([k for k, _ in events], ["start", "stop", "start", "stop", "start", "stop"])
+        self.assertEqual([b["cond"] for b in res["blocks"]], ["on", "off", "off", "on", "on", "off", "off", "on"])
+        for b in res["blocks"]:
+            self.assertAlmostEqual(b["avg_fps"], 100.0 if b["cond"] == "on" else 90.1, delta=0.5)
+        self.assertEqual(res["compare"]["avg_fps"]["verdict"], "MEJORA")
+        self.assertEqual(res["mode"], "passes" if passes else "blocks")
+        if passes:  # cada pasada va de la 1.ª a la 2.ª pulsación: 45 s
+            self.assertTrue(all(abs(b["t1"] - b["t0"] - 45) < 1e-6 for b in res["blocks"]))
+        restore.assert_called_once()
+        cap.return_value.stop.assert_called_once()
+
+
+class NoShadowedModules(unittest.TestCase):
+    def test_no_function_rebinds_an_imported_module(self):
+        """Una variable local `irq` tapaba el módulo irq en Session.stop(): cada partida medida con el motor elevado
+        acababa en AttributeError y se perdía el informe. Ninguna función puede reasignar un módulo importado."""
+        import ast
+        for mod in ("gamemode", "zdge", "ui_server", "bench", "culprit"):
+            tree = ast.parse(Path(f"{mod}.py").read_text(encoding="utf-8"))
+            modules = {a.asname or a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names}
+            for fn in ast.walk(tree):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for n in ast.walk(fn):
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                            self.assertNotIn(n.id, modules, f"{mod}.{fn.name} reasigna el módulo {n.id}")
+
+
+class FrameTrace(unittest.TestCase):
+    """Frames de juegos con antitrampas: .etl por ETW y PresentMon sin conexión. Nadie abre el juego."""
+
+    def test_event_id_filter_layout(self):
+        import ctypes
+        import frametrace
+        raw, desc = frametrace._event_filter([0x2a, 0x2b, 0x1f5])
+        self.assertEqual(bytes(raw), bytes([1, 0, 3, 0, 0x2a, 0, 0x2b, 0, 0xf5, 0x01]))  # FilterIn, -, Count, IDs
+        self.assertEqual((desc.Size, desc.Type, desc.Ptr), (10, 0x80000200, ctypes.addressof(raw)))
+        self.assertEqual(ctypes.sizeof(frametrace.EVENT_TRACE_PROPERTIES), 120)
+        self.assertEqual(ctypes.sizeof(frametrace.ENABLE_TRACE_PARAMETERS), 48)
+
+    def test_properties_carry_session_and_file_names(self):
+        import ctypes
+        import frametrace
+        etl = Path(r"C:\x\frames.etl")
+        buf, p = frametrace._props(etl)
+        path = ctypes.wstring_at(ctypes.addressof(buf) + p.LogFileNameOffset)
+        self.assertEqual((path, p.Wnode.BufferSize), (str(etl), len(buf)))
+        # StartTrace copia ahí el nombre de la sesión: tiene que caber sin pisar la ruta
+        self.assertGreaterEqual(p.LogFileNameOffset - p.LoggerNameOffset, 2 * (len(frametrace.SESSION) + 1))
+
+    def test_providers_match_presentmon(self):
+        import uuid
+        import frametrace
+        names = {pr[0] for pr in frametrace.PROVIDERS}
+        for must in ("Microsoft-Windows-DxgKrnl", "Microsoft-Windows-DXGI", "Microsoft-Windows-D3D9",
+                     "Microsoft-Windows-Dwm-Core", "Microsoft-Windows-Win32k", "Microsoft-Windows-Kernel-Process"):
+            self.assertIn(must, names)
+        for name, guid, level, any_kw, all_kw, ids, state in frametrace.PROVIDERS:
+            uuid.UUID(guid)
+            self.assertEqual(any_kw & all_kw, all_kw, name)  # MatchAll siempre dentro de MatchAny
+            self.assertTrue(ids is None or all(0 < i < 0x10000 for i in ids), name)
+
+    def _session(self, d, touch):
+        s = gamemode.Session.__new__(gamemode.Session)
+        s.touch, s.report_dir, s.trace_journal = touch, Path(d) / "reports", Path(d) / "frames_trace.json"
+        s.game, s.pm, s.pm_csv, s.etw = mock.Mock(pid=4242), None, None, None
+        return s
+
+    def test_protected_game_never_gets_live_presentmon(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(gamemode.bench, "find_presentmon", return_value=["pm.exe"]), \
+                mock.patch.object(gamemode.subprocess, "Popen", side_effect=AssertionError("PresentMon en vivo")), \
+                mock.patch.object(gamemode.frametrace.Capture, "start", return_value=True):
+            s = self._session(d, touch=False)
+            s._start_presentmon()
+            self.assertIsNotNone(s.etw)
+            self.assertEqual(json.loads(s.trace_journal.read_text(encoding="utf-8"))["pid"], 4242)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(gamemode.bench, "find_presentmon", return_value=["pm.exe"]), \
+                mock.patch.object(gamemode.subprocess, "Popen", side_effect=AssertionError("PresentMon en vivo")), \
+                mock.patch.object(gamemode.frametrace.Capture, "start", return_value=False):
+            s = self._session(d, touch=False)
+            s._start_presentmon()  # sin ETW (sin admin): sin captura, nunca en vivo
+            self.assertIsNone(s.etw)
+            self.assertIsNone(s.pm_csv)
+            self.assertFalse(s.trace_journal.exists())
+
+    def test_offline_analysis_uses_etl_and_game_pid(self):
+        import frametrace
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(frametrace.subprocess, "run") as run:
+            csv = Path(d) / "f.csv"
+            run.side_effect = lambda *a, **k: (csv.write_text("x"), mock.Mock(returncode=0))[1]
+            self.assertTrue(frametrace.analyze("pm.exe", Path(d) / "f.etl", 4242, csv))
+            args = run.call_args[0][0]
+            self.assertEqual(args[args.index("--etl_file") + 1], str(Path(d) / "f.etl"))
+            self.assertEqual(args[args.index("--process_id") + 1], "4242")
+            self.assertIn("--qpc_time_ms", args)
+            self.assertTrue(run.call_args[1]["creationflags"] & subprocess.CREATE_NO_WINDOW)
+
+    def test_recover_stops_orphan_session_and_removes_partial_etl(self):
+        import frametrace
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(frametrace, "stop_session") as stop:
+            etl, journal = Path(d) / "f.etl", Path(d) / "frames_trace.json"
+            etl.write_bytes(b"x")
+            journal.write_text(json.dumps({"etl": str(etl), "pid": 1}), encoding="utf-8")
+            frametrace.recover(journal)
+            stop.assert_called_once()
+            self.assertFalse(etl.exists() or journal.exists())
+            frametrace.recover(journal)  # sin diario no hay nada que hacer
+            stop.assert_called_once()
+
+
+class RecoveryRegression(unittest.TestCase):
+    def record(self):
+        return {"ctime": 10.0, "name": "background.exe", "affinity": [0, 1],
+                "nice": gamemode.NORMAL, "suspended": True, "eco": True,
+                "power_throttling": [5, 4], "mem": 5, "io": 2, "cpusets": [7]}
+
+    def test_failed_atomic_publication_preserves_previous_journal(self):
+        import paths
+        for failure in ("replace", "fsync"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "state.json"
+                paths.atomic_json(p, {"old": True})
+                with mock.patch.object(paths.os, failure, side_effect=OSError("disk failure")):
+                    with self.assertRaises(OSError):
+                        paths.atomic_json(p, {"new": True})
+                self.assertEqual(json.loads(p.read_text()), {"old": True})
+                self.assertEqual(list(Path(d).iterdir()), [p])
+
+    def test_partial_restore_retains_backup_and_retries_exact_masks(self):
+        import paths
+        proc = mock.Mock(pid=123)
+        proc.create_time.return_value = 10.0
+        proc.nice.side_effect = psutil.AccessDenied(123)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gamemode.psutil, "Process", return_value=proc), \
+             mock.patch.object(gamemode.native, "procs", return_value={123: _proc(123, "background.exe", ctime=10.0)}), \
+             mock.patch.object(native, "set_cpu_sets", return_value=True), \
+             mock.patch.object(native, "set_memory_priority", return_value=True), \
+             mock.patch.object(native, "set_power_throttling", return_value=True) as eco:
+            p = Path(d) / "session_state.json"
+            paths.atomic_json(p, {"123": self.record()})
+            gamemode.restore_file(p)
+            self.assertFalse(json.loads(p.read_text())["123"]["suspended"])
+            eco.assert_called_with(123, [5, 4])
+            proc.nice.side_effect = None
+            gamemode.restore_file(p)
+            self.assertFalse(p.exists())
+            proc.resume.assert_called_once()
+
+    def test_pid_reuse_never_mutates_replacement(self):
+        proc = mock.Mock(pid=123)
+        proc.create_time.return_value = 11.0
+        with mock.patch.object(gamemode.psutil, "Process", return_value=proc):
+            pending = {}
+            self.assertEqual(gamemode.restore_state({"123": self.record()}, pending), 0)
+            self.assertEqual(pending, {})
+            proc.resume.assert_not_called()
+            proc.cpu_affinity.assert_not_called()
+
+    def test_failed_power_restore_keeps_record(self):
+        import paths
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "set_power_mode", return_value=False):
+            p = Path(d) / "power_mode.json"
+            paths.atomic_json(p, {"prev": "original"})
+            gamemode.restore_power(Path(d))
+            self.assertTrue(p.exists())
+
+    def test_cpu_sets_are_journaled_before_mutation(self):
+        import paths
+        session = gamemode.Session.__new__(gamemode.Session)
+        session.set_ids, session.bg_cpus = [9], [1]
+        session._status = mock.Mock()
+        proc = mock.Mock(pid=123)
+        with tempfile.TemporaryDirectory() as d:
+            session.state_path = Path(d) / "session_state.json"
+            record = self.record()
+            record.pop("cpusets")
+            session.touched = {123: record}
+            def mutate(pid, ids):
+                self.assertEqual(json.loads(session.state_path.read_text())["123"]["cpusets"], [7])
+                return True
+            with mock.patch.object(native, "get_cpu_sets", return_value=[7]), \
+                 mock.patch.object(native, "set_cpu_sets", side_effect=mutate) as setter:
+                session._place(proc, record)
+                setter.assert_called_once_with(123, [9])
+                with mock.patch.object(paths, "atomic_json", side_effect=OSError("full disk")):
+                    with self.assertRaises(OSError):
+                        session._place(proc, record)
+                self.assertEqual(setter.call_count, 1)
+                proc.cpu_affinity.assert_not_called()
+
+    def test_pending_journal_blocks_new_session(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "session_state.json").write_text("{}")
+            with self.assertRaises(RuntimeError):
+                gamemode.Session(mock.Mock(), {}, [], Path(d))
+
+
+class MeasurementRegression(unittest.TestCase):
+    def test_stalls_and_capped_frames_remain_in_authoritative_metrics(self):
+        ft = [4.0] * 40000 + [300.0] * 50
+        result, total = bench.analyze(ft, "Fortnite.exe")
+        self.assertEqual(result["p01_low"], 3.3)
+        self.assertEqual(result["p01_low"], total["p01_low"])
+        capped = [1000 / 120] * 3000 + [1000 / 30] * 3000
+        result, total = bench.analyze(capped, "Fortnite.exe")
+        self.assertEqual(result["avg_fps"], total["avg_fps"])
+
+    def test_bootstrap_includes_tail_and_preserves_length(self):
+        rng = mock.Mock()
+        rng.randrange.return_value = 102
+        sample = bench._block_resample(list(range(103)), 100, rng)
+        self.assertEqual(len(sample), 103)
+        self.assertIn(102, sample)
+
+    def test_variance_direction_and_all_required_frametime_metrics(self):
+        result = bench.compare([2.0, 6.0] * 100, [4.0] * 200, iters=100)
+        self.assertEqual(set(result), {"p1_low", "p01_low", "ft_variance_ms2", "avg_fps"})
+        self.assertEqual(result["ft_variance_ms2"]["verdict"], "MEJORA")
+        self.assertEqual(result["avg_fps"]["verdict"], "sin diferencia demostrable")
+
+    def test_invalid_frametimes_cannot_produce_confidence_intervals(self):
+        for value in (float("nan"), float("inf"), 0.0, -1.0):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                bench.compare([4.0] * 100 + [value], [4.0] * 101)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,10 @@ import { StatsPage, StatsData } from "stats.slint";
 import { GameModePage, GmData } from "gamemode.slint";
 import { MonitorPage, HistoryPage, HelpPage, MonitorData, HistoryData } from "extras.slint";
 import { CleanupPage, AppsPage, CleanData, AppsData } from "tools.slint";
+import { NetPage, NetData } from "net.slint";
+import { BoostCard, CardLine } from "card.slint";
 
-export { Theme, L, Motion, Api, HomeData, StatsData, GmData, MonitorData, HistoryData, CleanData, AppsData }
+export { Theme, L, Motion, Api, HomeData, StatsData, GmData, MonitorData, HistoryData, CleanData, AppsData, NetData, BoostCard, CardLine }
 
 export component AppWindow inherits Window {
     title: "ZDGE";
@@ -23,6 +25,8 @@ export component AppWindow inherits Window {
     in property <bool> connected: false;
     in property <bool> lost: false;      // el motor contestaba y dejó de hacerlo
     in property <string> error;          // no se pudo arrancar el motor
+    in property <string> status-text;    // estado REAL del Game Mode (el mismo que la tarjeta lateral)
+    in property <bool> status-warn;      // Game Mode parado, sin activar o sin permisos
     in property <string> card-label;
     in property <string> card-tone: "paper";
     in property <string> version: "v1.1";
@@ -75,6 +79,7 @@ export component AppWindow inherits Window {
                 NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Sessions", "Sesiones"); current: root.route == "stats"; clicked => { Api.go("stats"); } }
                 NavItem { icon: @image-url("icons/gamepad.svg"); text: "Game Mode"; current: root.route == "game-mode"; clicked => { Api.go("game-mode"); } }
                 NavItem { icon: @image-url("icons/activity.svg"); text: "Monitor"; current: root.route == "resources"; clicked => { Api.go("resources"); } }
+                NavItem { icon: @image-url("icons/wifi.svg"); text: L.t("Network", "Red"); current: root.route == "net"; clicked => { Api.go("net"); } }
                 NavItem { icon: @image-url("icons/brush.svg"); text: L.t("Cleanup", "Limpieza"); current: root.route == "clean"; clicked => { Api.go("clean"); } }
                 NavItem { icon: @image-url("icons/package-x.svg"); text: "Apps"; current: root.route == "apps"; clicked => { Api.go("apps"); } }
                 NavItem { icon: @image-url("icons/scroll.svg"); text: L.t("History", "Historial"); current: root.route == "history"; clicked => { Api.go("history"); } }
@@ -130,14 +135,14 @@ export component AppWindow inherits Window {
                     padding-left: 48px; padding-right: 12px; spacing: 16px;
                     HorizontalLayout {
                         spacing: 8px; alignment: start;
-                        if root.connected: VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.volt; } }
+                        if root.connected: VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.status-warn ? Theme.amber : Theme.volt; } }
                         if !root.connected && (root.lost || root.error != ""): VerticalLayout { alignment: center; Icon { source: @image-url("icons/warn.svg"); tint: Theme.amber; } }
                         if !root.connected && !root.lost && root.error == "": VerticalLayout { alignment: center; Spinner { width: 14px; height: 14px; } }
                         Text {
-                            text: root.connected ? L.t("Local engine connected", "Motor local conectado")
+                            text: root.connected ? root.status-text
                                 : root.error != "" ? root.error
                                 : root.lost ? L.t("Engine connection lost", "Sin conexión con el motor") : L.t("Connecting…", "Conectando…");
-                            color: root.connected ? Theme.ash : root.lost || root.error != "" ? Theme.amber : Theme.ash; font-size: 14px; vertical-alignment: center;
+                            color: root.connected ? (root.status-warn ? Theme.amber : Theme.ash) : root.lost || root.error != "" ? Theme.amber : Theme.ash; font-size: 14px; vertical-alignment: center;
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -205,6 +210,7 @@ export component AppWindow inherits Window {
                     if root.route == "stats": StatsPage { page-width: root.page-width; }
                     if root.route == "game-mode": GameModePage { }
                     if root.route == "resources": MonitorPage { page-width: root.page-width; }
+                    if root.route == "net": NetPage { }
                     if root.route == "clean": CleanupPage { }
                     if root.route == "apps": AppsPage { }
                     if root.route == "history": HistoryPage { }

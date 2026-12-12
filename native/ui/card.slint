@@ -1,0 +1,150 @@
+// La tarjeta de unos segundos al abrir un juego, arriba al centro de su ventana: «Carril». Nace como un punto que
+// rebota y se abre en una píldora; una luz continua gira por su borde mientras se rellena con lo que el motor de verdad
+// termina (activity.jsonl), y cada paso entra rodando. Al llegar al 100 % se recoge en un círculo con el ✓, un aura
+// verde alrededor, y sube hasta irse. La ventana es transparente por píxel (card.rs): bordes suaves, sin color clave.
+// Todo se anima con el reloj de Slint, a cada refresco del monitor. GPL-3.0-only.
+import { Theme } from "theme.slint";
+
+export struct CardLine { big: string, small: string }
+
+export component BoostCard inherits Window {
+    in property <float> target;         // 0..100: lo que el motor ya terminó (Rust); aquí se anima hacia él
+    in property <bool> done;            // llegó al 100 %: empieza el cierre
+    in property <[CardLine]> lines;     // «VALORANT ZDGE optimizando tu partida», cada paso hecho y, al final, «LISTO»
+    in property <int> idx;              // la línea a la vista (rueda hasta ella)
+    in property <float> wmax: 520;      // ancho abierto: menos si la ventana del juego es estrecha
+
+    title: "ZDGE";
+    no-frame: true;
+    always-on-top: true;
+    width: 600px; height: 130px;
+    background: transparent;
+    default-font-family: "Archivo";
+
+    // el reloj: segundos desde que apareció (t) y desde el 100 % (end, -1 hasta entonces)
+    property <duration> origin;
+    property <duration> end-origin;
+    init => { self.origin = animation-tick(); }
+    changed done => { if self.done { self.end-origin = animation-tick(); } }
+    property <float> t: (animation-tick() - origin) / 1ms / 1000;
+    property <float> end: done ? (animation-tick() - end-origin) / 1ms / 1000 : -1;
+
+    pure function clamp01(x: float) -> float { return max(0, min(1, x)); }
+    pure function back(x: float) -> float {
+        return 1 + 2.70158 * Math.pow(clamp01(x) - 1, 3) + 1.70158 * Math.pow(clamp01(x) - 1, 2);
+    }
+    pure function out(x: float) -> float { return 1 - Math.pow(1 - clamp01(x), 4); }
+
+    property <float> pct: target;
+    animate pct { duration: 650ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    property <bool> working: end < 0;
+    property <bool> open: t > 0.28 && end < 0.9;           // abierta hasta un momento después del 100 %
+    property <bool> finished: end >= 0.9;                   // círculo con ✓ y aura
+    property <bool> gone: end >= 1.7;                       // sube y se va
+    property <float> pop: back(t / 0.5);
+    property <angle> spin: Math.mod(t * 225, 360) * 1deg;      // una vuelta cada 1,6 s
+    property <length> w: open ? wmax * 1px : 46px;
+    animate w { duration: 750ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    property <length> lift: gone ? -90px : 0;
+    animate lift { duration: 600ms; easing: cubic-bezier(0.7, 0, 0.84, 0); }
+    property <float> fade: gone ? 0 : 1;
+    animate fade { duration: 500ms; }
+    property <float> glow: finished ? 1 : 0;
+    animate glow { duration: 450ms; easing: ease-out; }
+    property <float> chk: out((end - 0.1) / 0.45);          // el ✓ se dibuja junto a «LISTO»
+    property <float> words: 1 - out((end - 0.85) / 0.3);   // y el texto se va mientras se recoge en círculo
+
+    property <length> hh: 46px;
+    property <float> s: min(1, 0.2 + 0.8 * pop);            // el punto aparece pequeño y rebota a su tamaño
+
+    pill := Rectangle {
+        width: root.w * root.s; height: root.hh * root.s;
+        x: (root.width - self.width) / 2;
+        y: 34px + (root.hh - self.height) / 2 + root.lift;
+        opacity: clamp01(root.t / 0.25) * root.fade;
+        border-radius: self.height / 2;
+        // el aura: tenue mientras trabaja, plena al terminar
+        drop-shadow-blur: 14px + 14px * root.glow;
+        drop-shadow-color: Theme.volt.with-alpha(0.10 + 0.45 * root.glow);
+        // el borde: una luz continua que gira (o todo verde al terminar)
+        background: root.finished ? Theme.volt
+            : @conic-gradient(from root.spin, #d4ff3d1f 0deg, #d4ff3d1f 252deg, #d4ff3d 310deg, #d4ff3d1f 338deg, #d4ff3d1f 360deg);
+
+        inner := Rectangle {
+            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+            border-radius: self.height / 2;
+            background: #0a0a0a;
+            clip: true;
+
+            // el relleno avanza con el porcentaje; su borde es una línea con brillo
+            Rectangle {
+                x: 0; y: 0; height: parent.height;
+                width: parent.width * root.pct / 100;
+                opacity: root.finished ? 0 : 1;
+                animate opacity { duration: 300ms; }
+                background: @linear-gradient(90deg, #d4ff3d00 0%, #d4ff3d33 100%);
+                Rectangle {
+                    x: parent.width - 2px; y: 8px; width: 2px; height: parent.height - 16px;
+                    background: Theme.volt;
+                    drop-shadow-blur: 12px; drop-shadow-color: #d4ff3dcc;
+                    visible: root.pct > 0.5 && root.pct < 99.5;
+                }
+            }
+
+            // el contenido, de izquierda a derecha: anillo (o ✓), líneas que ruedan y el porcentaje
+            Rectangle {
+                x: 0; y: 0; width: root.wmax * 1px - 2px; height: 44px;
+
+                // trabajando: un arco que gira sobre un anillo tenue
+                Rectangle {
+                    x: 11px; y: 11px; width: 22px; height: 22px; border-radius: 11px;
+                    border-width: 2px; border-color: #ffffff1f;
+                    visible: root.working;
+                }
+                Path {
+                    property <float> a: Math.mod(root.t * 514, 360);
+                    property <float> b: self.a + 94;
+                    x: 0; y: 0; width: 44px; height: 44px;
+                    viewbox-width: 44; viewbox-height: 44;
+                    visible: root.working;
+                    stroke: Theme.volt; stroke-width: 2px; stroke-line-cap: round;
+                    commands: "M " + (22 + 11 * Math.cos(self.a * 1deg)) + " " + (22 + 11 * Math.sin(self.a * 1deg))
+                        + " A 11 11 0 0 1 " + (22 + 11 * Math.cos(self.b * 1deg)) + " " + (22 + 11 * Math.sin(self.b * 1deg));
+                }
+                // al terminar: el ✓ se dibuja de izquierda a derecha
+                Rectangle {
+                    x: 0; y: 0; width: 44px * root.chk; height: 44px; clip: true;
+                    visible: !root.working;
+                    Path {
+                        x: 0; y: 0; width: 44px; height: 44px;
+                        viewbox-width: 44; viewbox-height: 44;
+                        stroke: Theme.volt; stroke-width: 3px; stroke-line-cap: round; stroke-line-join: round;
+                        commands: "M 14 22.5 L 19.5 28 L 30.5 16";
+                    }
+                }
+
+                Rectangle {
+                    x: 44px; y: 0; width: parent.width - 44px - 66px; height: 44px;
+                    clip: true;
+                    opacity: root.working ? 1 : root.words;
+                    Rectangle {
+                        y: -root.idx * 44px;
+                        animate y { duration: 500ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                        for l[i] in root.lines: HorizontalLayout {
+                            y: i * 44px; height: 44px; spacing: 10px; alignment: start;
+                            Text { text: l.big; color: Theme.paper; font-family: "Archivo Expanded"; font-italic: true; font-weight: 900; font-size: 14px; vertical-alignment: center; }
+                            Text { text: l.small; color: #a3a3a3; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                Text {
+                    x: parent.width - 82px; width: 64px; height: 44px;
+                    text: root.working ? Math.round(root.pct) + "%" : "";
+                    color: Theme.volt; font-family: "Archivo Expanded"; font-italic: true; font-weight: 900; font-size: 18px;
+                    horizontal-alignment: right; vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

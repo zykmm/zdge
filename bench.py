@@ -8,6 +8,7 @@ la última sesión buena y la mala.
 import contextlib
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -36,8 +37,11 @@ def _signer(path: Path) -> tuple[str, str]:
     """(estado Authenticode, firmante) vía Get-AuthenticodeSignature."""
     ps = (f"$s=Get-AuthenticodeSignature -LiteralPath '{path}'; "
           "\"$($s.Status)|$($s.SignerCertificate.Subject)\"")
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
-                         creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                             text=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        out = ""
     status, _, subject = out.partition("|")
     return status, subject
 
@@ -118,7 +122,7 @@ def load_frames(path: Path) -> tuple[list[float], dict[str, int], dict[str, list
                 ft = float(row[col])
             except (TypeError, ValueError):  # "NA"
                 continue
-            if ft > 0:
+            if math.isfinite(ft) and ft > 0:
                 key = f"{row.get('ProcessID')}/{row.get('SwapChainAddress')}"
                 by_chain.setdefault(key, []).append(ft)
                 m = modes.setdefault(key, {})
@@ -127,6 +131,8 @@ def load_frames(path: Path) -> tuple[list[float], dict[str, int], dict[str, list
                 try:
                     c, g = float(row["MsCPUBusy"]), float(row["MsGPUBusy"])
                 except (KeyError, TypeError, ValueError):
+                    continue
+                if not all(math.isfinite(v) and v >= 0 for v in (c, g)):
                     continue
                 b = busy.setdefault(key, {"cpu": [], "gpu": []})
                 b["cpu"].append(c)
@@ -160,14 +166,14 @@ def load_timeline(path: Path, offset_s: float = 0.0) -> list[tuple[float, float]
                 ft, t = float(row[col]), float(row[tcol])
             except (TypeError, ValueError, KeyError):
                 continue
-            if ft <= 0:
+            if not math.isfinite(ft) or not math.isfinite(t) or ft <= 0:
                 continue
             s = t / freq if freq else (t / 1000 if "QPC" in tcol else offset_s + t / 1000)
             rows.setdefault(f"{row.get('ProcessID')}/{row.get('SwapChainAddress')}", []).append((s, ft))
     return max(rows.values(), key=len) if rows else []
 
 
-METRICS_VERSION = 5  # v2: sin pausas, stutter local, sesiones válidas · v3: caps por segundo · v4: fases de partida
+METRICS_VERSION = 6  # v6: no se descartan tirones por duración; sin log se conserva la sesión completa
 #                     v5: partida/lobby según el log del juego (Unreal) cuando lo hay
 PHASE_S = 300.0  # fases de 5 min desde el inicio de cada partida
 MIN_MATCH_S = 30.0
@@ -258,7 +264,7 @@ def match_segments(game: str, exe_path: str, csv_name: str, ft: list[float]) -> 
 
 
 def by_segments(ft: list[float], segs: list[tuple[float, float, str]], guard_ms: float = 2_000,
-                pause_ms: float = PAUSE_MS) -> list[list[float]]:
+                pause_ms: float | None = None) -> list[list[float]]:
     """Las partidas según el log: solo los frames dentro de un tramo de partida (sin los `guard_ms` de cada borde,
     que son la transición) y sin pausas. Una lista por partida."""
     wins = [(a + guard_ms, b - guard_ms) for a, b, st in segs if st == matchlog.MATCH and b - a > 2 * guard_ms]
@@ -271,7 +277,7 @@ def by_segments(ft: list[float], segs: list[tuple[float, float, str]], guard_ms:
             if cur:
                 out.append(cur)
                 cur = []
-        if i < len(wins) and wins[i][0] <= t and x <= pause_ms:
+        if i < len(wins) and wins[i][0] <= t and (pause_ms is None or x <= pause_ms):
             cur.append(x)
         t += x
     if cur:
@@ -332,31 +338,33 @@ def _core(ft: list[float]) -> dict:
 
 def metrics(ft: list[float]) -> dict:
     """avg FPS = frames/tiempo (no la media de FPS instantáneos, que sesga hacia arriba).
-    1 %/0.1 % low = FPS del frametime percentil 99/99.9. Stutter: ver stutters(). Pásale frames ya filtrados por
-    gameplay(): con pausas dentro la media se hunde y el 1 % low puede quedar por encima de ella."""
+    1 %/0.1 % low = inverso del percentil 99/99.9, no media del peor 1 %.
+    Se conservan los tirones; solo evidencia externa justifica excluir intervalos.
+    `valid` indica duración suficiente, no validez de un experimento A/B."""
     if len(ft) < 100:
         raise ValueError("menos de 100 frames: captura demasiado corta")
+    if any(not math.isfinite(x) or x <= 0 for x in ft):
+        raise ValueError("frametimes deben ser finitos y positivos")
     secs = sum(ft) / 1000
     return {"frames": len(ft), "seconds": round(secs, 1), **_core(ft),
             "stutter_per_min": round(stutters(ft) / (secs / 60), 2),
-            "ft_stdev_ms": round(statistics.pstdev(ft), 3), "valid": secs >= MIN_VALID_S, "mv": METRICS_VERSION}
+            "ft_stdev_ms": round(statistics.pstdev(ft), 3),
+            "ft_variance_ms2": statistics.pvariance(ft), "valid": secs >= MIN_VALID_S, "mv": METRICS_VERSION}
 
 
 def analyze(ft: list[float], game: str, segs: list[tuple[float, float, str]] | None = None) -> tuple[dict, dict]:
-    """(partida, sesión entera). La de partida lleva cuántas pausas se quitaron y si la sesión es comparable.
-    Con `segs` (del log del juego) la partida es exactamente lo que el juego llama partida: sin lobby, menús ni
-    cargas. Sin log, se estima (pausas y limitadores del lobby, ver matches())."""
-    if segs:
-        # el juego minimizado en plena partida (limitador de fondo a 30 FPS) tampoco es jugar; pero si casi todo lo
-        # jugado en la sesión va a 30, es que el juego va así y se deja entero
-        raw = by_segments(ft, segs)
-        kept = [k for g in raw for k in matches(g, BACKGROUND_CAPS, lobby=())]
-        ms = kept if sum(map(sum, kept)) >= 0.5 * sum(map(sum, raw)) else raw
-    else:
-        ms = matches(ft, caps_for(game))
-    m = metrics([x for g in ms for x in g]) | pauses(ft) | {
+    """(selección, sesión entera). Solo un log permite excluir menús/cargas.
+
+    Sin log se conserva todo y la segmentación queda sin verificar. Un frame
+    largo o una meseta de FPS no demuestran que el jugador estuviera en un menú.
+    """
+    ms = by_segments(ft, segs) if segs else [ft]
+    long = pauses(ft)
+    m = metrics([x for g in ms for x in g]) | {
+        "pauses": 0, "pause_s": 0.0,
+        "long_frames": long["pauses"], "long_frames_s": long["pause_s"],
         "phases": phases(ms), "matches": sum(sum(g) >= MIN_MATCH_S * 1000 for g in ms),
-        "split": "log" if segs else "fps"}
+        "split": "log" if segs else "unverified"}
     if segs:
         m["lobby_s"] = round(sum(b - a for a, b, st in segs if st != matchlog.MATCH) / 1000)
     return m, metrics(ft)
@@ -376,23 +384,52 @@ def fmt_phases(ph: list | None) -> str:
 
 
 def _block_resample(ft: list[float], block: int, rng: random.Random) -> list[float]:
-    blocks = [ft[i:i + block] for i in range(0, len(ft) - block + 1, block)]
-    return [x for b in rng.choices(blocks, k=len(blocks)) for x in b]
+    # Circular moving blocks preserve sample length and allow the tail to be sampled.
+    n = len(ft)
+    if not n or block <= 0:
+        raise ValueError("captura vacía o bloque inválido")
+    block = min(block, n)
+    out = []
+    while len(out) < n:
+        start = rng.randrange(n)
+        count = min(block, n - len(out))
+        out.extend(ft[(start + i) % n] for i in range(count))
+    return out
+
+
+def _estimates(ft: list[float]) -> dict:
+    s = sorted(ft)
+    return {"p1_low": 1000 / _pct(s, 0.99), "p01_low": 1000 / _pct(s, 0.999),
+            "ft_variance_ms2": statistics.pvariance(ft), "avg_fps": 1000 * len(ft) / sum(ft)}
 
 
 def compare(a: list[float], b: list[float], iters: int = 400, block: int = 100, seed: int = 0) -> dict:
-    """Δ(B−A) de avg FPS y 1 % low con IC 95 % por *block bootstrap*: los frametimes consecutivos están
-    correlacionados (una pelea dura cientos de frames), así que remuestrear frames sueltos daría
-    intervalos falsamente estrechos y "mejoras" que son ruido."""
+    """IC95 de estas DOS capturas; no sustituye repeticiones independientes.
+
+    No certifica ausencia de regresión: un IC que cruza cero es inconcluso.
+    Latencia de entrada requiere muestras separadas; no se infiere del frametime.
+    """
+    for ft in (a, b):
+        if len(ft) < 100 or any(not math.isfinite(x) or x <= 0 for x in ft):
+            raise ValueError("cada captura requiere al menos 100 frametimes finitos y positivos")
+    if iters < 100 or block < 1:
+        raise ValueError("se requieren al menos 100 iteraciones y un bloque positivo")
     rng = random.Random(seed)
+    ea, eb = _estimates(a), _estimates(b)
+    samples = {key: [] for key in ea}
+    for _ in range(iters):
+        ra, rb = _estimates(_block_resample(a, block, rng)), _estimates(_block_resample(b, block, rng))
+        for key in samples:
+            samples[key].append(rb[key] - ra[key])
     out = {}
-    for key in ("avg_fps", "p1_low"):
-        deltas = sorted(_core(_block_resample(b, block, rng))[key] - _core(_block_resample(a, block, rng))[key]
-                        for _ in range(iters))
+    for key, values in samples.items():
+        deltas = sorted(values)
         lo, hi = _pct(deltas, 0.025), _pct(deltas, 0.975)
-        verdict = "MEJORA" if lo > 0 else "EMPEORA" if hi < 0 else "sin diferencia demostrable"
-        out[key] = {"delta": round(_core(b)[key] - _core(a)[key], 1), "ci95": (round(lo, 1), round(hi, 1)),
-                    "verdict": verdict}
+        lower = key == "ft_variance_ms2"
+        better, worse = (hi < 0, lo > 0) if lower else (lo > 0, hi < 0)
+        verdict = "MEJORA" if better else "EMPEORA" if worse else "sin diferencia demostrable"
+        out[key] = {"delta": eb[key] - ea[key], "ci95": (lo, hi), "verdict": verdict,
+                    "lower_is_better": lower}
     return out
 
 
@@ -477,6 +514,24 @@ def record(path: Path, entry: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def update_session(path: Path, entry: dict) -> bool:
+    """Reescribe la última línea de esa partida (misma hora, juego y captura) con los datos que llegaron después."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    key = (entry.get("ts"), entry.get("game"), entry.get("csv"))
+    for i in range(len(lines) - 1, -1, -1):
+        try:
+            r = json.loads(lines[i])
+        except ValueError:
+            continue
+        if (r.get("ts"), r.get("game"), r.get("csv")) == key:
+            lines[i] = json.dumps(entry, ensure_ascii=False)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+            return True
+    return False
 
 
 def history(path: Path, drop: float = 0.10) -> str:

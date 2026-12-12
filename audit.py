@@ -9,6 +9,8 @@ import time
 import winreg
 
 import psutil
+import native
+import paths
 
 WINDIR = os.environ.get("SystemRoot", r"C:\Windows").lower()
 START = {0: "boot", 1: "system", 2: "auto", 3: "manual", 4: "disabled"}
@@ -27,7 +29,10 @@ def is_third_party(path: str) -> bool:
 
 
 def _run(*cmd) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    try:  # sc/schtasks pueden colgarse con el servicio ocupado: el motor no se queda esperando
+        r = subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        r = subprocess.CompletedProcess(cmd, 1, b"", b"")
     for attr in ("stdout", "stderr"):  # schtasks/sc escriben UTF-8 u OEM según la consola
         raw = getattr(r, attr)
         try:
@@ -83,8 +88,11 @@ def read_tasks() -> dict:
 
 
 def read_processes() -> dict:
-    return {p.info["name"]: p.info["exe"] for p in psutil.process_iter(["name", "exe"])
-            if p.info["exe"] and is_third_party(p.info["exe"])}
+    out = {}
+    for q in native.procs().values():  # sin abrir procesos (puede haber un juego con antitrampas abierto)
+        if (exe := native.image_path(q.pid)) and is_third_party(exe):
+            out[q.name] = exe
+    return out
 
 
 def snapshot() -> dict:
@@ -203,8 +211,7 @@ def running_dependents(name: str, deps: dict[str, set[str]] | None = None) -> li
 
 def installing() -> bool:
     """TrustedInstaller/TiWorker activos = Windows está instalando algo: cortar la pila de Update a medias es peor."""
-    return any((p.info["name"] or "").lower() in ("trustedinstaller.exe", "tiworker.exe")
-               for p in psutil.process_iter(["name"]))
+    return any(q.name.lower() in ("trustedinstaller.exe", "tiworker.exe") for q in native.procs().values())
 
 
 def hibernate(names: list[str], path, skipped: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
@@ -237,11 +244,30 @@ def hibernate(names: list[str], path, skipped: dict[str, str] | None = None) -> 
         running.append(n)
     pending = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []  # lo que wake() no pudo reanudar
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sorted({*running, *pending})), encoding="utf-8")
+    paths.atomic_json(path, sorted({*running, *pending}))
     stopped, failed = [], []
     for n in running:
         (stopped if _run("sc.exe", "stop", n).returncode == 0 else failed).append(n)
     return stopped, failed
+
+
+def wake_one(path, name: str) -> bool:
+    """Arranca uno solo de los servicios que hibernate() detuvo y lo quita del diario. False si no estaba parado
+    por ZDGE o no arrancó (en ese caso sigue en el diario y wake() lo reintenta al acabar la partida)."""
+    if not path.exists():
+        return False
+    names = json.loads(path.read_text(encoding="utf-8"))
+    if name not in names:
+        return False
+    rc = _run("sc.exe", "start", name).returncode
+    if rc not in (0, 1056, 1058, 1060):  # arrancado / ya corría / deshabilitado / no existe
+        return False
+    rest = [n for n in names if n != name]
+    if rest:
+        paths.atomic_json(path, rest)
+    else:
+        path.unlink(missing_ok=True)
+    return rc in (0, 1056)
 
 
 def wake(path) -> list[str]:
@@ -261,7 +287,7 @@ def wake(path) -> list[str]:
         elif rc not in (1058, 1060):
             failed.append(n)
     if failed:  # se reintenta en el próximo arranque de ZDGE
-        path.write_text(json.dumps(failed), encoding="utf-8")
+        paths.atomic_json(path, failed)
         print(f"[!] No se pudieron reanudar ahora: {', '.join(failed)}")
     else:
         path.unlink()

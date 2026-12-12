@@ -222,7 +222,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     let mut chips: Vec<SharedString> = Vec::new();
     if mode == "active" {
         let n = |k| numz(gs, k) as i64;
-        chips.push(t(en, &format!("{} apps set aside", n("processes")), &format!("{} apps apartadas", n("processes"))).to_uppercase().into());
+        chips.push(t(en, &format!("{} processes set aside", n("processes")), &format!("{} procesos apartados", n("processes"))).to_uppercase().into());
         if n("frozen") > 0 {
             chips.push(t(en, &format!("{} paused", n("frozen")), &format!("{} en pausa", n("frozen"))).to_uppercase().into());
         }
@@ -311,7 +311,7 @@ pub fn render(ui: &AppWindow, st: &State) {
                 icon: img,
                 has_icon: has,
                 sessions: t(en, &format!("{} sessions", r.n), &format!("{} partidas", r.n)).into(),
-                first: format!("{} → ", fmt_num(f_avg, 0, en)).into(),
+                first: fmt_num(f_avg, 0, en).into(),
                 now: fmt_num(r.avg, 0, en).into(),
                 d_avg: delta(Some(r.avg - f_avg), false, 0, en),
                 pct: format!("{}{} %", if pct > 0.0 { "+" } else { "" }, fmt_num(pct, 0, en)).into(),
@@ -351,9 +351,15 @@ pub fn render(ui: &AppWindow, st: &State) {
         let steps = vec![
             Step {
                 icon: "cpu".into(),
-                title: t(en, "Apps kept away from the game", "Apps apartadas del juego").into(),
+                title: t(en, "Background processes kept away from the game", "Procesos de fondo apartados del juego").into(),
                 value: format!("{}", apps as i64).into(),
-                sub: if frozen > 0 { t(en, &format!("and {frozen} paused"), &format!("y {frozen} en pausa")) } else { t(en, "they move to the efficiency cores", "pasan a los núcleos de ahorro") }.into(),
+                sub: {
+                    // un navegador son decenas de procesos: el número de apps distintas dice lo que el usuario reconoce
+                    let names = numz(a, "app_names") as i64;
+                    let of = if names > 0 { t(en, &format!("from {names} apps"), &format!("de {names} apps")) } else { String::new() };
+                    let rest = if frozen > 0 { t(en, &format!("{frozen} paused"), &format!("{frozen} en pausa")) } else { t(en, "to the efficiency cores", "a los núcleos de ahorro") };
+                    if of.is_empty() { rest } else { format!("{of} · {rest}") }
+                }.into(),
                 bar: if apps > 0.0 { 1.0 } else { 0.0 },
                 pulse: false,
             },

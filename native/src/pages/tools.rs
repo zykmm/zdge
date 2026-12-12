@@ -129,8 +129,9 @@ pub fn render_clean(ui: &AppWindow, st: &State) {
         let files = numz(x, "files");
         let denied = !arr(x, "admin_denied").is_empty();
         let mut out = if files > 0.0 {
-            t(en, &format!("Freed {} in {} files.", fmt_bytes(numz(x, "bytes"), en), fmt_num(files, 0, en)),
-                &format!("Liberados {} en {} archivos.", fmt_bytes(numz(x, "bytes"), en), fmt_num(files, 0, en)))
+            let (fen, fes) = if files == 1.0 { ("file", "archivo") } else { ("files", "archivos") };
+            t(en, &format!("Freed {} in {} {fen}.", fmt_bytes(numz(x, "bytes"), en), fmt_num(files, 0, en)),
+                &format!("Liberados {} en {} {fes}.", fmt_bytes(numz(x, "bytes"), en), fmt_num(files, 0, en)))
         } else if !denied {
             t(en, "Nothing could be removed.", "No se pudo borrar nada.")
         } else {
@@ -174,7 +175,8 @@ pub fn render_clean(ui: &AppWindow, st: &State) {
                     title: lt(i.get("title"), en).into(),
                     path: path.into(),
                     size: fmt_bytes(numz(i, "bytes"), en).into(),
-                    files: format!("{} {}", fmt_num(numz(i, "files"), 0, en), t(en, "files", "archivos")).into(),
+                    files: format!("{} {}", fmt_num(numz(i, "files"), 0, en),
+                                   if numz(i, "files") == 1.0 { t(en, "file", "archivo") } else { t(en, "files", "archivos") }).into(),
                     picked: c.picked.contains(s(i, "id")),
                     recycle: b(i, "recycle"),
                     admin: b(i, "admin"),

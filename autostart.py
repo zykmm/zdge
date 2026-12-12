@@ -75,7 +75,12 @@ def code_mtime(root: Path) -> float:
 
 
 def _schtasks(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["schtasks", *args], capture_output=True, creationflags=NO_WINDOW)
+    """El Programador de tareas puede quedarse sin responder (Windows Update, servicio ocupado): nunca se espera más
+    de 30 s; si no contesta, cuenta como fallo y quien llama sigue."""
+    try:
+        return subprocess.run(["schtasks", *args], capture_output=True, creationflags=NO_WINDOW, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return subprocess.CompletedProcess(["schtasks", *args], 1, b"", b"")
 
 
 def task_xml() -> str:

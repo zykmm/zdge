@@ -53,33 +53,91 @@ type Handle = *mut core::ffi::c_void;
 extern "system" {
     fn CreateEventW(attrs: *const core::ffi::c_void, manual_reset: i32, initial: i32, name: *const u16) -> Handle;
     fn SetEvent(h: Handle) -> i32;
+    fn ResetEvent(h: Handle) -> i32;
     fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
     fn GetLastError() -> u32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn TerminateProcess(h: Handle, code: u32) -> i32;
+    fn QueryFullProcessImageNameW(h: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+    fn CloseHandle(h: Handle) -> i32;
 }
 
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const INFINITE: u32 = 0xFFFF_FFFF;
 
-/// Si ZDGE ya está abierto, le pide que se enseñe y devuelve false (este proceso debe salir). Si no, devuelve true
-/// y llama a `show` cada vez que otro ZDGE.exe pida la ventana.
-pub fn single_instance(show: impl Fn() + Send + 'static) -> bool {
-    let name: Vec<u16> = "Local\\ZDGE-window".encode_utf16().chain([0]).collect();
-    // SAFETY: llamadas Win32 con un nombre terminado en 0; el handle vive lo que el proceso.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Dónde deja su PID la ventana abierta, para que otra pueda relevarla si se queda colgada.
+fn pid_file() -> std::path::PathBuf {
+    std::env::temp_dir().join("zdge-window.pid")
+}
+
+/// Cierra la ventana de ZDGE colgada: solo si ese PID sigue siendo este mismo ZDGE.exe (nunca otro programa).
+fn end_hung(pid: u32) -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    // SAFETY: handle propio, cerrado al final; el búfer es nuestro y su tamaño va en `n`.
+    unsafe {
+        let h = OpenProcess(0x0001 | 0x1000 | 0x0010_0000, 0, pid); // TERMINATE | QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if h.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let same = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0
+            && std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])) == me;
+        let ok = same && TerminateProcess(h, 1) != 0 && WaitForSingleObject(h, 5000) == 0;
+        CloseHandle(h);
+        ok
+    }
+}
+
+/// Si ZDGE ya está abierto, le pide que se enseñe (salvo `quiet`: el arranque con Windows no abre nada) y devuelve
+/// false (este proceso debe salir). Si no, devuelve true y llama a `show` cada vez que otro ZDGE.exe pida la ventana.
+/// Si la ventana abierta no contesta en 6 s (colgada), se cierra y este proceso ocupa su lugar: abrir ZDGE siempre
+/// abre algo.
+pub fn single_instance(show: impl Fn() + Send + 'static, quiet: bool) -> bool {
+    let (name, ack_name) = (wide("Local\\ZDGE-window"), wide("Local\\ZDGE-window-ack"));
+    // SAFETY: llamadas Win32 con nombres terminados en 0; los handles viven lo que el proceso.
     unsafe {
         let h = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
         if h.is_null() {
             return true; // sin evento no hay aviso, pero la ventana abre igual
         }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let ack = CreateEventW(std::ptr::null(), 0, 0, ack_name.as_ptr());
+        if exists {
+            if quiet {
+                return false;
+            }
+            if !ack.is_null() {
+                ResetEvent(ack);
+            }
             SetEvent(h);
-            return false;
+            // la ventana viva contesta desde su bucle de eventos; una colgada no
+            if ack.is_null() || WaitForSingleObject(ack, 6000) == 0 {
+                return false;
+            }
+            let old = std::fs::read_to_string(pid_file()).ok().and_then(|s| s.trim().parse::<u32>().ok());
+            if !old.is_some_and(end_hung) {
+                return false; // no se pudo relevar: mejor no abrir una segunda ventana
+            }
+            ResetEvent(h); // el aviso que no atendió la colgada
         }
-        let h = h as usize;
+        let _ = std::fs::write(pid_file(), std::process::id().to_string());
+        let (h, ack) = (h as usize, ack as usize);
         std::thread::spawn(move || loop {
             if WaitForSingleObject(h as Handle, INFINITE) != 0 {
                 return;
             }
             show();
+            // detrás de la petición de mostrar: solo se ejecuta si el bucle de eventos responde
+            let _ = slint::invoke_from_event_loop(move || {
+                if ack != 0 {
+                    SetEvent(ack as Handle);
+                }
+            });
         });
     }
     true

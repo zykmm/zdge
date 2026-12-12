@@ -5,6 +5,7 @@ petición (ninguna web abierta en el navegador puede mandarle órdenes). Abre la
 app y se apaga solo cuando esa ventana se cierra. El servicio de juego (zdge.py service) es independiente: la interfaz
 solo lo configura y lee lo que escribe en data/.
 """
+import collections
 import contextlib
 import ctypes
 import hashlib
@@ -16,6 +17,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import statistics
 import threading
 import time
 from ctypes import wintypes
@@ -93,21 +95,72 @@ def _cpu_name() -> str | None:
 
 CPU_NAME = _cpu_name()
 PING = {"ms": None, "host": "1.1.1.1"}
+# Si un servidor no contesta al ping (hay redes y operadores que bloquean el ICMP a 1.1.1.1), se prueba el siguiente; si
+# ninguno contesta al ICMP, se mide el saludo TCP al puerto 443 (pasa por casi cualquier cortafuegos).
+PING_HOSTS = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
+
+
+def _icmp():
+    """IcmpSendEcho con los tipos declarados: sin argtypes, ctypes corta a 32 bits el HANDLE de IcmpCreateFile y en
+    algunos PCs (según dónde caiga ese handle) el ping no funcionaba nunca."""
+    ip = ctypes.WinDLL("iphlpapi")
+    ip.IcmpCreateFile.restype = ctypes.c_void_p
+    ip.IcmpCreateFile.argtypes = []
+    ip.IcmpSendEcho.restype = ctypes.c_ulong
+    ip.IcmpSendEcho.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ushort, ctypes.c_void_p,
+                                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+    h = ip.IcmpCreateFile()
+    if not h or h == ctypes.c_void_p(-1).value:
+        raise OSError("IcmpCreateFile")
+    buf = ctypes.create_string_buffer(64)
+    data = ctypes.create_string_buffer(b"zdge", 4)
+
+    def send(host: str) -> int | None:
+        addr = int.from_bytes(socket.inet_aton(host), "little")
+        if not ip.IcmpSendEcho(h, addr, data, 4, None, buf, len(buf), 1000):
+            return None
+        status, rtt = int.from_bytes(buf.raw[4:8], "little"), int.from_bytes(buf.raw[8:12], "little")
+        return rtt if status == 0 else None  # IP_SUCCESS; lo demás (destino inalcanzable, TTL...) no es un ping
+    return send
+
+
+def _tcp_ping(host: str, port: int = 443) -> int | None:
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            return max(1, round((time.perf_counter() - t0) * 1000))
+    except OSError:
+        return None
+
+
+def ping_once(send, hosts=PING_HOSTS) -> tuple[int | None, str]:
+    """(ms, servidor): el primero que contesta, empezando por el último que funcionó."""
+    order = [PING["host"]] + [h for h in hosts if h != PING["host"]]
+    if send is not None:
+        for host in order:
+            with contextlib.suppress(OSError):
+                if (ms := send(host)) is not None:
+                    return ms, host
+    for host in order:
+        if (ms := _tcp_ping(host)) is not None:
+            return ms, f"{host}:443"
+    return None, PING["host"]
 
 
 def _ping_loop() -> None:
-    """ICMP con IcmpSendEcho cada 5 s (lo que hace `ping`, sin abrir un proceso)."""
-    try:
-        ip = ctypes.WinDLL("iphlpapi")
-        h = ip.IcmpCreateFile()
-        addr = int.from_bytes(socket.inet_aton(PING["host"]), "little")
-        buf = ctypes.create_string_buffer(64)
-        while True:
-            n = ip.IcmpSendEcho(h, addr, b"zdge", 4, None, buf, 64, 1000)
-            PING["ms"] = int.from_bytes(buf.raw[8:12], "little") if n else None
-            time.sleep(5)
-    except OSError:
-        pass
+    """ICMP con IcmpSendEcho cada 5 s (lo que hace `ping`, sin abrir un proceso). El hilo no muere nunca: si falla una
+    vez (red caída, Wi-Fi conectando), lo vuelve a intentar a la siguiente."""
+    send = None
+    with contextlib.suppress(OSError, AttributeError):
+        send = _icmp()
+    while True:
+        try:
+            ms, host = ping_once(send)
+            PING["ms"] = ms
+            PING["host"] = host.split(":")[0] if ms is not None else PING["host"]
+        except Exception:  # nada de lo que pase en la red debe dejar la app sin ping para siempre
+            PING["ms"] = None
+        time.sleep(5)
 
 
 CPU = {"pct": 0.0}
@@ -201,11 +254,14 @@ def _resume_removed(old: list[str], new: list[str]) -> int:
     siendo el mismo proceso. El motor hace lo mismo al releer config.json; reanudar dos veces no hace nada."""
     gone = {n.lower() for n in old} - {n.lower() for n in new}
     state = _read_json(DATA / "session_state.json") if gone else None
-    n = 0
+    n, table = 0, native.procs() if state else {}
     for pid, r in (state or {}).items():
         if not r.get("suspended") or str(r.get("name", "")).lower() not in gone:
             continue
         with contextlib.suppress(psutil.Error, ValueError):
+            q = table.get(int(pid))  # identidad comprobada sin abrir: un pid reutilizado (un juego) no se abre
+            if q is None or abs(q.ctime - r.get("ctime", 0)) > 0.01:
+                continue
             p = psutil.Process(int(pid))
             if abs(p.create_time() - r.get("ctime", 0)) <= 0.01:
                 p.resume()
@@ -231,8 +287,14 @@ def _keep_engine() -> None:
     app, asked, was_on, fixed = ROOT / "ZDGE.exe", False, None, False
     while True:
         with contextlib.suppress(Exception):
-            if autostart.registered() is None or not autostart.task_current():
+            if autostart.registered() is None:
                 pass  # First installation is an explicit action in the original UI.
+            elif not autostart.task_current():
+                # instalado sin permiso para el Programador de tareas (PC con políticas): se lanza el motor directo
+                if not autostart.task_xml() and autostart.enabled() and not _service_running() and app.exists() \
+                        and was_on is None:
+                    subprocess.Popen([str(app), "--engine"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+                    was_on = True
             else:
                 if app.exists():
                     autostart.register(app)  # corrige la ruta si moviste la carpeta; respeta «Deshabilitado»
@@ -335,9 +397,120 @@ def gm_apply(a):
 def gm_install(_a=None):
     if not (ROOT / "ZDGE.exe").is_file():
         raise RuntimeError("ZDGE.exe is missing / Falta ZDGE.exe. Install a release or build the desktop app.")
-    if not _runas(["install"]):
+    if native.is_admin() or _runas(["install"]):
+        if native.is_admin():
+            _run_zdge(["install"])
+        return {"requested": True}
+    # sin la contraseña de administrador (PC del trabajo o de la escuela): ZDGE se instala igual, con los permisos del
+    # usuario; el motor se salta solo lo que necesita administrador
+    if _run_zdge(["install"]) != 0:
+        raise RuntimeError("Windows did not allow it / Windows no lo permitió.")
+    return {"requested": True, "limited": True}
+
+
+def _run_zdge(args: list[str]) -> int:
+    """`zdge.py ...` con los permisos de esta interfaz, sin ventanas."""
+    r = subprocess.run([sys.executable, "-B", str(ROOT / "zdge.py"), *args], cwd=ROOT, capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
+    return r.returncode
+
+
+def net_status(_a=None):
+    """Página Red: el tipo de conexión, lo que se puede mejorar, si ya hay cambios de ZDGE (con copia para deshacer)
+    y el resultado de la última vez que se aplicó o deshizo."""
+    import netopt
+    d = netopt.scan()
+    items = netopt.plan(d, netopt.played_games(DATA / "sessions.jsonl"))
+    backup = DATA / "net_backup.json"
+    try:
+        applied = json.loads(backup.read_text(encoding="utf-8")) if backup.exists() else []
+    except ValueError:
+        applied = []
+    return {"adapters": d["adapters"], "gateway": d.get("gateway") or None,
+            "items": [_net_item(i) for i in items], "applied": [_net_item(i) for i in applied],
+            "last": _read_json(DATA / "net_result.json"), "in_game": net_in_game()}
+
+
+NET_SERVICES = ("wuauserv", "bits", "dosvc", "usosvc")  # lo que descarga (y sube) por tu conexión sin pedirlo
+
+
+def net_in_game(path: Path | None = None) -> dict | None:
+    """Lo que Game Mode hizo con tu conexión en la última partida: qué servicios de descargas pausó y cuánto tiempo.
+    Es lo que más ancho de banda libera en Windows, y antes no se veía en ningún sitio."""
+    events = []
+    with contextlib.suppress(OSError):
+        for raw in (path or DATA / "activity.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()[-4000:]:
+            with contextlib.suppress(ValueError):
+                events.append(json.loads(raw))
+    starts = [i for i, e in enumerate(events) if isinstance(e, dict) and e.get("kind") == "start"]
+    if not starts:
+        return None
+    run = events[starts[-1]:]
+    paused = [e for e in run if e.get("kind") == "svc" and e.get("result") == "stopped"
+              and str(e.get("name", "")).lower() in NET_SERVICES]
+    first = min((e["t"] for e in paused), default=None)
+    end = next((e["t"] for e in run if e.get("kind") == "restore"), None)
+    return {"game": _pretty(run[0].get("name", "")), "t": run[0].get("t"),
+            "es": [_svc(e["name"]) for e in paused], "en": [_svc(e["name"], "en") for e in paused],
+            "minutes": round((end - first) / 60) if first and end else None, "running": end is None}
+
+
+def _net_item(i: dict) -> dict:
+    """Los datos, sin frases: la ventana escribe el texto en el idioma elegido."""
+    out = {k: i.get(k) for k in ("id", "kind", "adapter", "exe", "name", "title")}
+    if i.get("exe"):
+        out["game"] = _pretty(i["exe"])
+    return out
+
+
+def net_apply(_a=None):
+    if not _runas(["net", "--apply"]):
         raise RuntimeError("Permission was not granted / No se concedió el permiso de Windows.")
-    return {"requested": True}
+    return {"requested": time.time()}
+
+
+def net_undo(_a=None):
+    if not _runas(["net", "--undo"]):
+        raise RuntimeError("Permission was not granted / No se concedió el permiso de Windows.")
+    return {"requested": time.time()}
+
+
+def _probe(send, host: str, n: int = 20, gap: float = 0.1) -> dict:
+    """n pings: media, variación entre pings seguidos (jitter), el peor y los perdidos."""
+    got = []
+    for _ in range(n):
+        ms = None
+        with contextlib.suppress(OSError):
+            ms = send(host)
+        got.append(ms)
+        time.sleep(gap)
+    ok = [x for x in got if x is not None]
+    if not ok:
+        return {"host": host, "avg": None, "jitter": None, "max": None, "loss": 100}
+    jit = statistics.fmean(abs(a - b) for a, b in zip(ok, ok[1:])) if len(ok) > 1 else 0.0
+    return {"host": host, "avg": round(statistics.fmean(ok), 1), "jitter": round(jit, 1), "max": max(ok),
+            "loss": round(100 * (len(got) - len(ok)) / len(got))}
+
+
+def net_test(_a=None):
+    """Prueba de 4 s: ping al router (tu red de casa: cable o Wi-Fi) y a Internet (tu proveedor). Así se ve dónde
+    está el problema, si lo hay."""
+    import netopt
+    try:
+        sends = _icmp(), _icmp()  # uno por hilo: cada uno con su búfer de respuesta
+    except (OSError, AttributeError):
+        raise RuntimeError("ICMP is not available / El ping no está disponible en este PC.") from None
+    gw = netopt.scan().get("gateway") or None
+    res: dict = {}
+    th = []
+    if gw:
+        th.append(threading.Thread(target=lambda: res.__setitem__("router", _probe(sends[0], gw))))
+    th.append(threading.Thread(target=lambda: res.__setitem__("internet", _probe(sends[1], PING["host"]))))
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    return res
 
 
 def _flag(name: str):
@@ -618,18 +791,24 @@ def _line(e: dict) -> dict | None:
         "prio_launch": _b(f"Prioridad alta para {g} (puesta por Windows al abrirlo)",
                           f"High priority for {g} (set by Windows at launch)"),
         "prio_denied": _b(f"Windows no dejó subir la prioridad de {g}", f"Windows refused to raise {g}'s priority"),
-        "anticheat": _b("Juego con anticheat: no se toca, solo se aparta lo demás",
+        "anticheat": _b("Juego con antitrampas: no se toca, solo se aparta lo demás",
                         "Anti-cheat game: left untouched, everything else is moved aside"),
         "measure": _b("Midiendo tus FPS en segundo plano", "Measuring your FPS in the background"),
+        "frames_analyze": _b("Analizando los FPS de la partida", "Analysing the match's FPS"),
+        "saved": _b(f"Partida de {g} guardada: ya aparece en tus sesiones", f"{g} match saved: it's in your sessions now"),
         "app": _b(f"{ap} → núcleos de ahorro", f"{ap} → efficiency cores"),
         "frozen": _b(f"{ap} en pausa mientras juegas", f"{ap} paused while you play"),
         "resumed": _b(f"{ap} vuelve a funcionar (lo quitaste de la lista)", f"{ap} resumed (you removed it from the list)"),
         "voice": _b(f"{ap} → núcleos de ahorro (sin tocar su audio)", f"{ap} → efficiency cores (audio untouched)"),
-        "svc_wait": _b(f"Los servicios se pausan en {e.get('seconds', 0)} s, cuando el anticheat ya arrancó",
+        "svc_wait": _b(f"Los servicios se pausan en {e.get('seconds', 0)} s, cuando el antitrampas ya arrancó",
                        f"Services pause in {e.get('seconds', 0)} s, once the anti-cheat is up"),
         "no_admin": _b("Sin permisos de administrador: los servicios no se pueden pausar",
                        "No administrator rights: services cannot be paused"),
         "svc_hot": _b(f"{sv} gastaba CPU en plena partida: pausado", f"{sve} was using CPU mid-match: paused"),
+        "released": _b(f"Estás usando {ap}: va a toda velocidad hasta que vuelvas al juego",
+                       f"You're using {ap}: full speed until you go back to the game"),
+        "svc_back": _b(f"Abriste la app de {sv}: su servicio vuelve a funcionar",
+                       f"You opened {sve}'s app: its service is running again"),
         "light": _b(f"PC modesto ({_light_why(e, 'es')}): modo ligero, Game Mode va más a fondo",
                     f"Modest PC ({_light_why(e, 'en')}): light mode, Game Mode goes further"),
         "trim": _b(f"{e.get('mb', 0)} MB de RAM de {e.get('n', 0)} apps de fondo pasan al juego",
@@ -646,8 +825,9 @@ def _line(e: dict) -> dict | None:
                       "Laptop on battery: Windows limits power. Plug it in for more FPS"),
         "power": _b("Modo de energía: máximo rendimiento hasta que cierres el juego",
                     "Power mode: best performance until you close the game"),
-        "restore": _b(f"Juego cerrado: {e.get('processes', 0)} apps y {e.get('services', 0)} servicios devueltos a la normalidad",
-                      f"Game closed: {e.get('processes', 0)} apps and {e.get('services', 0)} services back to normal"),
+        "restore": _b(f"Juego cerrado: {e.get('processes', 0)} procesos que seguían abiertos y {e.get('services', 0)} servicios"
+                      " devueltos a la normalidad",
+                      f"Game closed: {e.get('processes', 0)} processes still open and {e.get('services', 0)} services back to normal"),
     }.get(k)
     if k == "svc":
         why = str(e.get("why") or "")
@@ -677,6 +857,8 @@ def gm_activity(_a=None):
         (e.get("n") for e in events if e.get("kind") == "svc_wait"), 0)
     start = next((e for e in events if e.get("kind") == "start"), None)
     current = svc_try[-1]["name"] if svc_try and len(svc_try) > len(svc) else None
+    # cada proceso apartado una vez (por pid): el que se pausa después no cuenta doble; sin pid (motor anterior), por línea
+    touched = {e.get("pid", f"#{i}"): e for i, e in enumerate(events) if e.get("kind") in ("app", "voice", "frozen")}
     if active and (not start or start["t"] < st.get("started", 0) - 60):
         # motor de una versión anterior: no deja el detalle paso a paso, pero status.json dice lo esencial
         return {"active": True, "game": _pretty(st.get("game", "")), "since": st.get("started"), "finished": False,
@@ -686,13 +868,13 @@ def gm_activity(_a=None):
     return {
         "active": active, "game": _pretty(start["name"]) if start else None, "since": start["t"] if start else None,
         "finished": any(e.get("kind") == "restore" for e in events),
-        "apps": sum(e.get("kind") in ("app", "voice") for e in events),
+        "apps": len(touched), "app_names": len({e.get("name", "").lower() for e in touched.values()}),
         "frozen": max(0, sum(e.get("kind") == "frozen" for e in events) - sum(e.get("kind") == "resumed" for e in events)),
         "svc_done": len(svc), "svc_total": total, "svc_stopped": sum(e.get("result") == "stopped" for e in svc),
         "svc_current": _svc_b(current) if current else None,
         "svc_wait_until": next((e["t"] + e.get("seconds", 0) for e in events if e.get("kind") == "svc_wait"), None),
         "ram_mb": sum(e.get("mb", 0) for e in events if e.get("kind") == "ram"),
-        "items": [x for x in map(_line, events[-150:]) if x][::-1],
+        "items": _lines([e for e in events[-1500:] if isinstance(e, dict) and "t" in e])[::-1][:150],
     }
 
 
@@ -705,19 +887,19 @@ def _scan_step(key: str) -> dict:
     cfg = _cfg()
     if key == "apps":
         windir = os.environ.get("SystemRoot", r"C:\Windows").lower()
+        # Sin abrir procesos (puede haber un juego con antitrampas abierto): tabla del sistema dos veces, 1 s aparte
+        t0 = native.procs()
         procs = []
-        for p in psutil.process_iter(["name", "exe"]):
-            exe = (p.info["exe"] or "").lower()
-            if exe and not exe.startswith(windir) and (p.info["name"] or "").lower() not in PROTECTED:
-                procs.append(p)
-        for p in procs:
-            with contextlib.suppress(psutil.Error):
-                p.cpu_percent(None)
+        for q in t0.values():
+            exe = native.image_path(q.pid).lower()
+            if exe and not exe.startswith(windir) and q.name.lower() not in PROTECTED:
+                procs.append(q)
         time.sleep(1)
+        t1 = native.procs()
         cpu = 0.0
-        for p in procs:
-            with contextlib.suppress(psutil.Error):
-                cpu += p.cpu_percent(None)
+        for q in procs:
+            if (r := t1.get(q.pid)) is not None and abs(r.ctime - q.ctime) < 0.01:
+                cpu += 100 * max(0.0, r.cpu - q.cpu)  # % de un núcleo en 1 s, como cpu_percent()
         cpu /= psutil.cpu_count()
         names = len({(p.info["name"] or "").lower() for p in procs})
         return {"title": _b("Apps en segundo plano", "Background apps"), "tone": "info",
@@ -1015,9 +1197,9 @@ def _apps_meta(names: list[dict]) -> dict:
     """Para las listas guardadas (juegos, apps en pausa): la ruta guardada, la de la app abierta, la última vez que se
     vio abierta, o la instalación del juego en Steam/Epic/Riot. Con la ruta salen su nombre y su icono originales."""
     running = {}
-    for p in psutil.process_iter(["name", "exe"]):
-        if p.info["name"] and p.info["exe"]:
-            running.setdefault(p.info["name"].lower(), p.info["exe"])
+    for q in native.procs().values():  # sin abrir procesos: rutas leídas del sistema
+        if q.name.lower() not in running and (exe := native.image_path(q.pid)):
+            running[q.name.lower()] = exe
     known = _read_json(APP_PATHS) or {}
     inv = _installed_paths() if names else {}
     out, found = {}, {}
@@ -1041,15 +1223,17 @@ def _apps_meta(names: list[dict]) -> dict:
 def gm_list_processes(_a=None):
     win, by = _window_pids(), {}
     windir = os.environ.get("SystemRoot", r"C:\Windows").lower()
-    for p in psutil.process_iter(["name", "exe", "memory_info"]):
-        name = p.info["name"] or ""
-        if not name or p.pid in (0, 4):
+    for q in native.procs().values():  # sin abrir procesos: nombre, ruta y memoria salen de la tabla del sistema
+        name = q.name
+        if not name or q.pid in (0, 4):
             continue
-        e = by.setdefault(name.lower(), {"name": name, "path": p.info["exe"] or "", "icon": None, "count": 0,
-                                         "memory": 0, "has_window": False, "protected": False})
+        e = by.get(name.lower())
+        if e is None:
+            e = by[name.lower()] = {"name": name, "path": native.image_path(q.pid), "icon": None, "count": 0,
+                                    "memory": 0, "has_window": False, "protected": False}
         e["count"] += 1
-        e["memory"] += p.info["memory_info"].rss if p.info["memory_info"] else 0
-        e["has_window"] |= p.pid in win
+        e["memory"] += q.wset  # = rss de psutil (WorkingSetSize)
+        e["has_window"] |= q.pid in win
         e["protected"] |= name.lower() in PROTECTED or (e["path"] or "").lower().startswith(windir)
     for e in by.values():
         e.update(_app_meta(e["name"], e["path"]))
@@ -1192,7 +1376,7 @@ def apps_list(_a=None):
     import apps
     r = apps.list_apps()
     for a in r["apps"]:
-        a["icon"] = _icon_url([a.pop("icon_src", "")])
+        a["icon"] = _icon_url(a.pop("icon_srcs", []))
     return r
 
 
@@ -1204,6 +1388,92 @@ def apps_uninstall(a):
 def apps_status(a):
     import apps
     return apps.status(str((a or {}).get("id", "")))
+
+
+ISOLATE = ("app", "voice", "frozen")
+
+
+def _isolated(run: list[dict]) -> dict:
+    """Una tanda de procesos apartados, en una línea: «148 procesos de 25 apps → núcleos de ahorro: chrome ×40…».
+    Un navegador son decenas de procesos: una línea por proceso llenaba el historial de «git → núcleos de ahorro»."""
+    by_pid = {e.get("pid", f"#{i}"): e for i, e in enumerate(run)}
+    n = len(by_pid)
+    counts = collections.Counter(_app(e.get("name", "")) for e in by_pid.values())
+    frozen = sum(e.get("kind") == "frozen" for e in by_pid.values())
+    top = [f"{a} ×{c}" if c > 1 else a for a, c in counts.most_common(3)]
+    more = len(counts) - len(top)
+    es_top = ", ".join(top) + (f" y {more} más" if more else "")
+    en_top = ", ".join(top) + (f" and {more} more" if more else "")
+    if len(counts) == 1:
+        (only, _), = counts.items()
+        text = _b(f"{n} procesos de {only} → núcleos de ahorro", f"{n} {only} processes → efficiency cores")
+    else:
+        text = _b(f"{n} procesos de {len(counts)} apps → núcleos de ahorro: {es_top}",
+                  f"{n} processes from {len(counts)} apps → efficiency cores: {en_top}")
+    if frozen:
+        text = {k: v + (f" · {frozen} en pausa" if k == "es" else f" · {frozen} paused") for k, v in text.items()}
+    return {"t": run[-1]["t"], "kind": "app", "text": text, "tone": "ok"}
+
+
+def _services(run: list[dict]) -> dict:
+    """La tanda de servicios en una línea: «5 servicios en pausa: Windows Update, BITS… · 9 ya estaban parados»."""
+    def names(result: str, lang: str) -> list[str]:
+        return list(dict.fromkeys(_svc(e.get("name", ""), lang) for e in run if e.get("result") == result))
+
+    def listed(xs: list[str], more: str) -> str:
+        return ", ".join(xs[:4]) + (f" {more} {len(xs) - 4}" if len(xs) > 4 else "")
+    stopped = sum(e.get("result") == "stopped" for e in run)
+    idle = len(run) - stopped
+    if stopped:
+        es = f"{stopped} servicios en pausa: {listed(names('stopped', 'es'), 'y')}" + (" más" if len(names('stopped', 'es')) > 4 else "")
+        en = f"{stopped} services paused: {listed(names('stopped', 'en'), 'and')}" + (" more" if len(names('stopped', 'en')) > 4 else "")
+        if idle:
+            es, en = es + f" · {idle} ya estaban parados", en + f" · {idle} were already stopped"
+    else:
+        es = f"{idle} servicios ya estaban parados: {listed(names('idle', 'es'), 'y')}" + (" más" if len(names('idle', 'es')) > 4 else "")
+        en = f"{idle} services were already stopped: {listed(names('idle', 'en'), 'and')}" + (" more" if len(names('idle', 'en')) > 4 else "")
+    return {"t": run[-1]["t"], "kind": "svc", "text": _b(es, en), "tone": "ok"}
+
+
+def _group(e: dict):
+    """Qué líneas seguidas se juntan: los procesos apartados, y los servicios pausados o ya parados."""
+    k = e.get("kind")
+    if k in ISOLATE:
+        return "isolate"
+    if k == "svc" and e.get("result") in ("stopped", "idle"):
+        return "svc"
+    return None
+
+
+def _lines(events: list[dict]) -> list[dict]:
+    """Los pasos en palabras, en orden; lo que pasa en tanda (procesos, servicios) va junto en una línea."""
+    out: list[dict] = []
+    run: list[dict] = []
+
+    def flush() -> None:
+        if len(run) == 1:
+            out.append(_line(run[0]))
+        elif run:
+            out.append(_isolated(run) if _group(run[0]) == "isolate" else _services(run))
+        run.clear()
+    for e in events:
+        g = _group(e)
+        if g is not None and (not run or _group(run[0]) == g):
+            run.append(e)
+            continue
+        x = None
+        if g is None:
+            with contextlib.suppress(KeyError, TypeError):
+                x = _line(e)
+            if not x:
+                continue  # lo que no se enseña (svc_try entre servicio y servicio) no corta la tanda
+        flush()
+        if g is not None:
+            run.append(e)
+        else:
+            out.append(x)
+    flush()
+    return [x for x in out if x]
 
 
 def apps_remove_leftovers(a):
@@ -1218,10 +1488,11 @@ def history_list(_a=None):
     out = []
     path = DATA / "activity.jsonl"
     if path.exists():
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]:
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                if (x := _line(json.loads(line))) and x["kind"] != "measure":
-                    out.append(x)
+        events = []
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-4000:]:
+            with contextlib.suppress(ValueError):
+                events.append(json.loads(line))
+        out = [x for x in _lines([e for e in events if isinstance(e, dict) and "t" in e]) if x["kind"] != "measure"]
     return out[::-1][:150]
 
 
@@ -1243,6 +1514,10 @@ COMMANDS = {
     "gm_get_status": gm_status,
     "gm_apply": gm_apply,
     "gm_install": gm_install,
+    "net_status": net_status,
+    "net_apply": net_apply,
+    "net_undo": net_undo,
+    "net_test": net_test,
     "gm_open_taskmgr": gm_open_taskmgr,
     "gm_stop_now": lambda a: _flag("stop.flag"),
     "gm_unfreeze_now": lambda a: _flag("unfreeze.flag"),

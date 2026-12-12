@@ -43,6 +43,7 @@ pub struct State {
     pub history: pages::extras::HistoryState,
     pub clean: pages::tools::CleanState,
     pub apps: pages::tools::AppsState,
+    pub net: pages::net::NetState,
     // iconos: nombre del ejecutable en minúsculas -> lo que dijo gm_app_meta (+ "png": ruta local del icono)
     pub meta: HashMap<String, Value>,
     pub meta_asked: HashSet<String>,

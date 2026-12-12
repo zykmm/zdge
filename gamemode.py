@@ -19,10 +19,12 @@ import audit
 import bench
 import culprit
 import dpc
+import frametrace
 import games
 import irq
 import native
 import pacing
+import summary
 import paths
 from audit import is_third_party
 
@@ -86,6 +88,9 @@ LIGHT_WINDOWS = ["DPS", "WdiServiceHost", "WdiSystemHost", "diagsvc", "TrkWks", 
 LIGHT_SUSPEND = ("update", "updater", "crashhandler", "crashpad", "crashreport", "widgets.exe", "widgetservice.exe",
                  "phoneexperiencehost.exe", "yourphone", "adobearm", "jusched", "reporter.exe")
 TRIM_MIN_MB = 30  # apps de fondo con menos RAM no compensan el trabajo de vaciarlas
+# Se vacían cuando el juego necesita la RAM (memoria disponible por debajo de esto), no nada más empezar: vaciar
+# sin necesidad obliga a releer del disco toda la app al volver a ella o al cerrar el juego, y eso se nota.
+TRIM_LOW_FRACTION, TRIM_LOW_MIN_MB = 0.15, 2048
 
 
 def _try(fn, *args) -> bool:
@@ -111,13 +116,13 @@ def resolve_cpus(cfg: dict) -> tuple[list[int], list[int]]:
     return split_cpus(native.cpu_efficiency_classes())
 
 
-def eligible(p: psutil.Process, never: list[str], skip_pids: set[int], lib: games.Library) -> bool:
-    """Solo software de terceros (fuera de %SystemRoot%), nunca antitrampas/protegidos ni nosotros mismos."""
+def eligible(p, never: list[str], skip_pids: set[int], lib: games.Library, exe: str | None = None) -> bool:
+    """Solo software de terceros (fuera de %SystemRoot%), nunca antitrampas/protegidos ni nosotros mismos.
+    La ruta se lee del sistema (native.image_path), sin abrir el proceso."""
     if p.pid in skip_pids or p.pid == os.getpid():
         return False
-    try:
-        exe = p.exe()
-    except psutil.Error:
+    exe = exe if exe is not None else native.image_path(p.pid)
+    if not exe:
         return False
     name = os.path.basename(exe).lower()
     return is_third_party(exe) and not lib.owns(exe) and not any(s in name for s in never)
@@ -137,8 +142,9 @@ def light_reasons(cfg: dict, hw: dict | None = None) -> list[str]:
     return reasons or (["all"] if mode != "auto" else [])
 
 
-def light_services(cfg: dict) -> list[str]:
-    """Servicios de terceros en inicio automático que el modo ligero pausa (sin los que controlan algo del juego)."""
+def light_services(cfg: dict, dirs: dict[str, str] | None = None) -> list[str]:
+    """Servicios de terceros en inicio automático que el modo ligero pausa (sin los que controlan algo del juego).
+    dirs, si se da, recibe {servicio: carpeta de su app}: si abres esa app en plena partida, su servicio vuelve."""
     try:
         svcs = audit.read_services()
     except OSError:
@@ -156,6 +162,8 @@ def light_services(cfg: dict) -> list[str]:
         if folder and any(a.startswith(folder) for a in open_apps):
             continue  # el ayudante de una app que tienes abierta (Codex, un cliente de nube...): pararlo la rompería
         out.append(n)
+        if dirs is not None and folder:
+            dirs[n] = folder
     return out
 
 
@@ -173,9 +181,9 @@ def _open_app_paths() -> list[str]:
     """Ejecutables abiertos que no son servicios ni actualizadores/gestores de cierres (esos no son "una app abierta")."""
     svc_pids = set(audit.service_pids())
     out = []
-    for p in psutil.process_iter(["exe"]):
-        exe = (p.info["exe"] or "").lower()
-        if exe and p.pid not in svc_pids and not any(w in os.path.basename(exe) for w in ("update", "crash", "report")):
+    for pid in native.procs():  # rutas leídas del sistema: ningún proceso (ni un juego abierto) se abre
+        exe = native.image_path(pid).lower()
+        if exe and pid not in svc_pids and not any(w in os.path.basename(exe) for w in ("update", "crash", "report")):
             out.append(exe)
     return out
 
@@ -185,9 +193,48 @@ def restore_power(data_dir: Path) -> None:
     path = data_dir / "power_mode.json"
     if not path.exists():
         return
-    with contextlib.suppress(OSError, ValueError, KeyError):
-        native.set_power_mode(json.loads(path.read_text(encoding="utf-8"))["prev"])
-    path.unlink(missing_ok=True)
+    try:
+        prev = json.loads(path.read_text(encoding="utf-8"))["prev"]
+    except (OSError, ValueError, KeyError, TypeError):
+        _set_aside(path, "ilegible")  # un archivo roto no puede bloquear el motor para siempre
+        return
+    # Never discard the only recovery record on failure.
+    if native.set_power_mode(prev):
+        path.unlink(missing_ok=True)
+
+
+_STUCK: dict[str, int] = {}  # intentos seguidos de restaurar sin conseguirlo, por archivo
+STUCK_TRIES = 6  # el servicio reintenta cada 10 s: ~1 minuto
+
+
+def _set_aside(path: Path, why: str) -> None:
+    """Aparta un respaldo que no se puede terminar de restaurar (un proceso protegido, de otro usuario o que ya no
+    deja tocarse): se conserva con otro nombre y se sigue reintentando, pero ya no impide nuevas partidas."""
+    dest = path.with_name(f"{path.stem}.pending-{int(time.time())}.json")
+    with contextlib.suppress(OSError):
+        path.replace(dest)
+        print(f"[restore] {path.name} apartado ({why}): {dest.name}; ZDGE sigue funcionando.")
+
+
+def unblock(data_dir: Path) -> None:
+    """Restauraciones pendientes que no avanzan: tras unos intentos se apartan, y las apartadas se reintentan."""
+    for old in sorted(data_dir.glob("session_state.pending-*.json")):
+        with contextlib.suppress(OSError, ValueError):
+            pending: dict = {}
+            restore_state(json.loads(old.read_text(encoding="utf-8")), pending)
+            if pending:
+                paths.atomic_json(old, pending)
+            else:
+                old.unlink()
+    for name in ("session_state.json", "power_mode.json"):
+        path = data_dir / name
+        if not path.exists():
+            _STUCK.pop(name, None)
+            continue
+        _STUCK[name] = _STUCK.get(name, 0) + 1
+        if _STUCK[name] >= STUCK_TRIES:
+            _STUCK.pop(name)
+            _set_aside(path, f"{STUCK_TRIES} intentos sin poder restaurarlo")
 
 
 def never_list(cfg: dict) -> list[str]:
@@ -195,65 +242,88 @@ def never_list(cfg: dict) -> list[str]:
 
 
 def _cpu_snapshot() -> dict:
-    out = {}
-    for p in psutil.process_iter(["name", "cpu_times", "num_ctx_switches", "create_time"]):
-        i = p.info
-        if p.pid and i["cpu_times"] and i["num_ctx_switches"]:
-            out[(p.pid, i["create_time"])] = (i["name"], sum(i["cpu_times"][:2]), i["num_ctx_switches"][0])
-    return out
+    """{(pid, create_time): (nombre, cpu s, cambios de contexto)} de todo el sistema sin abrir ningún proceso."""
+    return {(p.pid, p.ctime): (p.name, p.cpu, p.ctx) for p in native.procs().values() if p.pid}
 
 
-def restore_state(touched: dict) -> int:
-    n = 0
+def _open(pid, ctime: float, table: dict | None = None) -> psutil.Process | None:
+    """psutil.Process(pid) solo si ese pid sigue siendo el mismo proceso que se tocó. La identidad se comprueba
+    ANTES de abrirlo: si el pid se reutilizó (por ejemplo, por un juego con antitrampas), no se abre nunca."""
+    q = (table if table is not None else native.procs()).get(int(pid))
+    if q is None or abs(q.ctime - ctime) > 0.01:
+        return None
+    p = psutil.Process(int(pid))
+    return p if abs(p.create_time() - ctime) <= 0.01 else None
+
+
+def restore_state(touched: dict, pending: dict | None = None) -> int:
+    """Restore independently; report success only when every requested write succeeds."""
+    pending = {} if pending is None else pending
+    n, table = 0, native.procs()
     for pid, r in touched.items():
+        remaining = dict(r)
         try:
-            p = psutil.Process(int(pid))
-            if abs(p.create_time() - r["ctime"]) > 0.01:  # PID reutilizado por otro proceso
+            p = _open(pid, r["ctime"], table)
+            if p is None:  # ya no existe o el PID es de otro proceso: no hay nada que restaurar
                 continue
-        except psutil.Error:
+        except psutil.NoSuchProcess:
             continue
-        if r["suspended"]:
-            _try(p.resume)
-        # Siempre restaurar aunque una llamada falle: un proceso a medias es peor que un error.
-        try:
-            if r.get("cpusets") is not None:
-                native.set_cpu_sets(p.pid, r["cpusets"])
-                if r["cpusets"] == [] and native.get_cpu_sets(p.pid) not in ([], None):
-                    _try(p.cpu_affinity, r["affinity"])
         except (OSError, ValueError, psutil.Error):
-            pass
-        _try(p.cpu_affinity, r["affinity"])
-        _try(p.nice, r["nice"])
-        try:
-            if r.get("io") is not None:
-                _try(p.ionice, r["io"])
-            if r.get("mem") is not None:
-                native.set_memory_priority(p.pid, r["mem"])
-        except (OSError, ValueError, psutil.Error):
-            pass
+            pending[pid] = remaining
+            continue
+        ok = True
+
+        def attempt(fn, *args):
+            nonlocal ok
+            try:
+                success = fn(*args) is not False
+            except (OSError, ValueError, psutil.Error):
+                success = False
+            ok = ok and success
+            return success
+
+        if r["suspended"] and attempt(p.resume):
+            remaining["suspended"] = False
+        if r.get("cpusets") is not None:
+            attempt(native.set_cpu_sets, p.pid, r["cpusets"])
+        attempt(p.cpu_affinity, r["affinity"])
+        if not r.get("confined"):
+            attempt(p.nice, r["nice"])
+        if r.get("io") is not None:
+            attempt(p.ionice, r["io"])
+        if r.get("mem") is not None:
+            attempt(native.set_memory_priority, p.pid, r["mem"])
         if r.get("eco"):
-            # shortcut: no se puede leer el EcoQoS previo; se devuelve la decisión al sistema (las apps que se lo
-            # ponían a sí mismas, como Edge, lo vuelven a pedir solas)
-            with contextlib.suppress(OSError, ValueError, psutil.Error):
-                native.set_eco_qos(p.pid, False)
-        n += 1
+            if r.get("power_throttling") is not None:
+                attempt(native.set_power_throttling, p.pid, r["power_throttling"])
+            else:  # Legacy records never saved the masks; best-effort compatibility only.
+                attempt(native.set_eco_qos, p.pid, False)
+        if ok:
+            n += 1
+        else:
+            pending[pid] = remaining
     return n
 
 
 def restore_file(path: Path) -> None:
     if path.exists():
-        n = restore_state(json.loads(path.read_text(encoding="utf-8")))
-        path.unlink()
-        print(f"[restore] Sesión anterior revertida: {n} procesos restaurados.")
+        pending = {}
+        n = restore_state(json.loads(path.read_text(encoding="utf-8")), pending)
+        if pending:
+            paths.atomic_json(path, pending)
+        else:
+            path.unlink()
+        print(f"[restore] {n} procesos restaurados; {len(pending)} pendientes.")
 
 
 class Session:
-    def __init__(self, game: psutil.Process, cfg: dict, bg_cpus, data_dir: Path):
+    def __init__(self, game: native.Ref, cfg: dict, bg_cpus, data_dir: Path):
+        if any((data_dir / name).exists() for name in ("session_state.json", "power_mode.json")):
+            raise RuntimeError("Restauración pendiente: no se sobrescribe el respaldo de otra sesión.")
+        # El juego NUNCA se abre (OpenProcess) salvo que esté en touch_game: native.Ref lee nombre, ruta y hora de
+        # creación del sistema. Así ni la detección ni la sesión tocan el proceso de un juego con antitrampas.
         self.game, self.game_name = game, game.name()
-        try:
-            self.game_exe = game.exe()  # ahora: al generar el informe el proceso ya no existe
-        except psutil.Error:
-            self.game_exe = ""
+        self.game_exe = game.exe()  # ahora: al generar el informe el proceso ya no existe
         self.bg_cpus, self.lib = bg_cpus, games.Library(cfg, data_dir / "learned_games.json")
         # Con antitrampas no se toca el juego; solo los de esta lista, que no tienen
         self.touch = self.game_name.lower() in {t.lower() for t in cfg.get("touch_game", [])}
@@ -268,10 +338,17 @@ class Session:
         self.hibernate = list(cfg.get("hibernate_services", HIBERNATE_SAFE))
         if cfg.get("aggressive_services") or self.light:
             self.hibernate += [s for s in cfg.get("hibernate_aggressive", HIBERNATE_AGGRESSIVE) if s not in self.hibernate]
+        self.svc_dirs: dict[str, str] = {}  # servicio de terceros pausado -> carpeta de su app
         if self.light:
-            self.hibernate += [s for s in LIGHT_WINDOWS + light_services(cfg) if s not in self.hibernate]
+            self.hibernate += [s for s in LIGHT_WINDOWS + light_services(cfg, self.svc_dirs) if s not in self.hibernate]
         self.access_keys: list[str] = []
         self.trimmed_mb, self.trimmed_n = 0, 0
+        self.to_trim: set[int] = set()  # apartadas que se vaciarán si el juego se queda sin RAM
+        # Primer plano: lo aislado vuelve a ir a toda velocidad mientras lo usas (Alt+Tab, abrir una app) y se aparta
+        # otra vez al volver al juego. Lo que arranca mientras estás fuera del juego espera a que vuelvas.
+        self.front: bool | None = None
+        self.released: set[int] = set()
+        self.deferred: dict[tuple[int, float], str] = {}
         self.reactive = [s for s in cfg.get("reactive_services", REACTIVE) if s not in self.hibernate]
         self.react: dict[str, tuple[float, float, float]] = {}  # servicio -> (t, cpu, desde cuándo está caliente)
         self.reacted: list[str] = []
@@ -279,10 +356,7 @@ class Session:
         self.svc_skipped: dict[str, str] = {}
         self.gave_up: list[str] = []
         self.hibernated = False
-        try:
-            self.ready_at = game.create_time() + ANTICHEAT_GRACE_S
-        except psutil.Error:
-            self.ready_at = time.time()
+        self.ready_at = (game.create_time() or time.time()) + ANTICHEAT_GRACE_S
         self.svc_path = data_dir / "hibernated_services.json"
         self.confine = [c.lower() for c in cfg.get("confine", CONFINE)]
         self.win_bg = {n.lower() for n in cfg.get("windows_background", WINDOWS_BACKGROUND)}
@@ -295,6 +369,8 @@ class Session:
         self.t0 = time.time()
         self.cpu0 = {}
         self.pm, self.pm_csv = None, None
+        self.etw, self.etw_stats = None, None  # captura de frames por .etl (juegos con antitrampas)
+        self.trace_journal = data_dir / "frames_trace.json"
         self.perf, self.perf_min = None, 100.0
         self.culprit, self.pm_t0 = None, 0.0
         self.isolate = cfg.get("isolate", True)  # la interfaz puede apagar el aislamiento del fondo
@@ -317,23 +393,20 @@ class Session:
             with open(self.activity_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"t": time.time(), "kind": kind, "name": name, **extra}) + "\n")
 
-    def _eligible(self, p: psutil.Process) -> bool:
-        return eligible(p, self.never, {self.game.pid}, self.lib)
-
-    def _kind(self, p: psutil.Process) -> str | None:
-        """'isolate' (aislamiento completo), 'confine' (solo afinidad) o None (no se toca)."""
-        if p.pid in (self.game.pid, os.getpid()) or not self.isolate:
+    def _kind(self, p: native.Proc) -> str | None:
+        """'isolate' (aislamiento completo), 'confine' (solo afinidad) o None (no se toca). Se decide solo con
+        nombre y ruta leídos del sistema: lo que no se va a tocar (el juego, su antitrampas) nunca se abre."""
+        if p.pid in (self.game.pid, os.getpid(), 0, 4) or not self.isolate:
             return None
-        try:
-            name = p.name().lower()
-            if name in self.win_bg:
-                return "isolate"
-            if self.confine and any(c in name for c in self.confine):
-                exe = p.exe()
-                return "confine" if is_third_party(exe) and not self.lib.owns(exe) else None
-        except psutil.Error:
+        name = p.name.lower()
+        if name in self.win_bg:
+            return "isolate"
+        if any(s in name for s in self.never):
             return None
-        return "isolate" if self._eligible(p) else None
+        exe = native.image_path(p.pid)
+        if self.confine and any(c in name for c in self.confine):
+            return "confine" if exe and is_third_party(exe) and not self.lib.owns(exe) else None
+        return "isolate" if eligible(p, self.never, {self.game.pid}, self.lib, exe) else None
 
     def _confine(self, p: psutil.Process) -> None:
         """Solo afinidad a las CPUs de fondo: prioridad, EcoQoS y memoria intactas (la voz no se entrecorta)."""
@@ -341,52 +414,162 @@ class Session:
             return  # CPU no híbrida: no hay núcleos "de fondo" a los que mandarlo
         try:
             ctime, name = p.create_time(), p.name()
-            new = ctime > self.t0
-            rec = {"ctime": ctime, "name": name, "affinity": self.all_cpus if new else p.cpu_affinity(),
+            rec = {"ctime": ctime, "name": name, "affinity": p.cpu_affinity(),
                    "nice": p.nice(), "suspended": False, "io": None, "mem": None, "eco": False, "confined": True}
         except psutil.Error:
             return
         self.touched[p.pid] = rec
+        self._save()
         self._place(p, rec)
-        self._act("voice", name)
+        self._act("voice", name, pid=p.pid)
 
     def _place(self, p: psutil.Process, rec: dict) -> None:
         """Fondo a las CPUs de fondo: CPU Sets si se puede (se guarda el valor previo), si no afinidad."""
         if self.set_ids:
             prev = native.get_cpu_sets(p.pid)
-            if prev is not None and native.set_cpu_sets(p.pid, self.set_ids):
+            if prev is not None:
                 rec["cpusets"] = prev
-                return
+                self._save()
+                if native.set_cpu_sets(p.pid, self.set_ids):
+                    return
         _try(p.cpu_affinity, self.bg_cpus)
 
     def _isolate(self, p: psutil.Process) -> None:
         try:
             ctime, name = p.create_time(), p.name()
-            new = ctime > self.t0  # los hijos heredan afinidad/prioridad del padre aislado: se restauran a los valores por defecto
-            rec = {"ctime": ctime, "name": name, "affinity": self.all_cpus if new else p.cpu_affinity(),
-                   "nice": NORMAL if new else p.nice(), "suspended": False,
+            rec = {"ctime": ctime, "name": name, "affinity": p.cpu_affinity(),
+                   "nice": p.nice(), "suspended": False,
                    "io": None, "mem": native.get_memory_priority(p.pid), "eco": False}
             with contextlib.suppress(psutil.Error):
                 rec["io"] = p.ionice()
         except psutil.Error:
             return
-        self.touched[p.pid] = rec  # registrar antes de modificar: lo que se toque, se revierte
+        rec["power_throttling"] = native.get_power_throttling(p.pid)
+        rec["eco"] = rec["power_throttling"] is not None
+        self.touched[p.pid] = rec
+        self._save()  # durable intent before the first mutation, including EcoQoS
         if self.bg_cpus != self.all_cpus:
             self._place(p, rec)
+        self._lower(p, rec)
+        auto = self.light and self._noise(p, name)
+        if (name.lower() in self.suspend or auto) and name.lower() not in NEVER_SUSPEND:
+            rec["suspended"] = True  # record recovery intent BEFORE suspension
+            rec["auto"] = bool(auto)
+            self._save()
+            rec["suspended"] = _try(p.suspend)  # NtSuspendProcess: 0 % CPU, 0 despertares, la RAM queda intacta
+            rec["auto"] = auto and rec["suspended"]
+        if self.light:
+            self.to_trim.add(p.pid)
+        self._act("frozen" if rec["suspended"] else "app", name, pid=p.pid)
+
+    def _lower(self, p: psutil.Process, rec: dict) -> None:
+        """Prioridad de CPU, EcoQoS, memoria y E/S de fondo (los valores originales ya están en rec)."""
         if rec["nice"] in (NORMAL, ABOVE, psutil.HIGH_PRIORITY_CLASS):
             _try(p.nice, BELOW)  # también las que se suben solas: nada de fondo por encima del juego
-        rec["eco"] = native.set_eco_qos(p.pid, True)  # frecuencia eficiente: deja presupuesto térmico/energía al juego
+        if rec["eco"]:
+            control, state = rec["power_throttling"]
+            native.set_power_throttling(p.pid, [control | 1, state | 1])
         if rec["mem"] is not None:
             native.set_memory_priority(p.pid, native.MEMORY_PRIORITY_VERY_LOW)
         if rec["io"] is not None:
             _try(p.ionice, psutil.IOPRIO_LOW)
-        auto = self.light and self._noise(p, name)
-        if (name.lower() in self.suspend or auto) and name.lower() not in NEVER_SUSPEND:
-            rec["suspended"] = _try(p.suspend)  # NtSuspendProcess: 0 % CPU, 0 despertares, la RAM queda intacta
-            rec["auto"] = auto and rec["suspended"]
-        if self.light:
-            self._trim(p)
-        self._act("frozen" if rec["suspended"] else "app", name)
+
+    def _reapply(self, p: psutil.Process, rec: dict) -> None:
+        """Vuelve a apartar algo que se liberó al usarlo, sin releer su estado (rec guarda el original)."""
+        if self.bg_cpus != self.all_cpus:
+            if not (rec.get("cpusets") is not None and self.set_ids and native.set_cpu_sets(p.pid, self.set_ids)):
+                _try(p.cpu_affinity, self.bg_cpus)
+        if not rec.get("confined"):
+            self._lower(p, rec)
+
+    def _game_in_front(self, table: dict) -> bool:
+        """¿Estás jugando? La ventana delante es del juego (o de un proceso suyo: mismo ejecutable o hijo). Sin
+        ventana en primer plano (transición, bloqueo) se mantiene lo último que se vio."""
+        fg = native.foreground_pid()
+        if fg:
+            q = table.get(fg)
+            self.front = fg == self.game.pid or (q is not None and (
+                q.ppid == self.game.pid or q.name.lower() == self.game_name.lower()))
+        return True if self.front is None else self.front
+
+    def _release_front(self, table: dict) -> None:
+        """La app que tienes delante (y sus procesos: mismo ejecutable o hijos) recupera su estado original."""
+        fg = native.foreground_pid()
+        q = table.get(fg)
+        if not fg or q is None or fg == self.game.pid or q.name.lower() == self.game_name.lower():
+            return
+        group, name = {fg}, q.name.lower()
+        kids: dict[int, list[int]] = {}
+        for c in table.values():
+            kids.setdefault(c.ppid, []).append(c.pid)
+        todo = [fg]
+        while todo:
+            for c in kids.get(todo.pop(), []):
+                if c not in group and c != self.game.pid:
+                    group.add(c)
+                    todo.append(c)
+        freed = []
+        for pid, rec in list(self.touched.items()):
+            if pid in self.released or rec["suspended"] or (pid not in group and rec["name"].lower() != name):
+                continue
+            if restore_state({pid: {**rec, "suspended": False}}):
+                self.released.add(pid)
+                self.to_trim.discard(pid)
+                freed.append(rec["name"])
+        if freed:
+            self._act("released", q.name, n=len(freed))
+
+    def _reisolate(self, table: dict) -> None:
+        """De vuelta al juego: se aparta otra vez lo liberado y lo que arrancó mientras estabas fuera."""
+        for pid in list(self.released):
+            rec = self.touched.get(pid)
+            with contextlib.suppress(psutil.Error, OSError):
+                if rec and (p := _open(pid, rec["ctime"], table)) is not None:
+                    self._reapply(p, rec)
+                    if self.light and not rec.get("confined"):
+                        self.to_trim.add(pid)
+        self.released.clear()
+        deferred, self.deferred = self.deferred, {}
+        for (pid, ctime), kind in deferred.items():
+            with contextlib.suppress(psutil.Error, OSError):
+                if (p := _open(pid, ctime, table)) is not None:
+                    self._isolate(p) if kind == "isolate" else self._confine(p)
+
+    def _trim_if_low(self) -> None:
+        """Modo ligero: vacía la RAM de lo apartado solo cuando el juego la necesita."""
+        if not self.to_trim:
+            return
+        vm = psutil.virtual_memory()
+        if vm.available >= max(TRIM_LOW_MIN_MB * 2**20, vm.total * TRIM_LOW_FRACTION):
+            return
+        n0 = self.trimmed_n
+        table = native.procs()
+        for pid in sorted(self.to_trim):
+            rec = self.touched.get(pid)
+            with contextlib.suppress(psutil.Error, OSError):
+                if rec and (p := _open(pid, rec["ctime"], table)) is not None:
+                    self._trim(p)
+        self.to_trim.clear()
+        if self.trimmed_n > n0:
+            self._act("trim", n=self.trimmed_n, mb=self.trimmed_mb)
+
+    def _wake_for(self, q, table: dict) -> None:
+        """Abriste una app cuyo servicio se pausó (o se iba a pausar): el servicio vuelve y ya no se toca."""
+        if not self.svc_dirs:
+            return
+        exe = native.image_path(q.pid).lower()
+        if not exe:
+            return
+        parent = table.get(q.ppid)
+        if parent is not None and parent.name.lower() == "services.exe":
+            return  # es el propio servicio (Windows lo arrancó): no es que hayas abierto su app
+        for name, folder in list(self.svc_dirs.items()):
+            if exe.startswith(folder):
+                del self.svc_dirs[name]
+                if name in self.hibernate:
+                    self.hibernate.remove(name)
+                if audit.wake_one(self.svc_path, name):
+                    self._act("svc_back", name)
 
     def _noise(self, p: psutil.Process, name: str) -> bool:
         """¿Actualizador, gestor de cierres o widget que se puede pausar sin que nada lo eche de menos?"""
@@ -399,9 +582,12 @@ class Session:
                 hay = hay.replace(g, " ")
             if any(k in hay for k in LIGHT_KEEP):
                 return False  # el actualizador de Steam, Epic, Riot, los drivers... se deja
-            for parent in p.parents():  # el gestor de cierres del juego (o de su launcher) nunca
-                if parent.pid == self.game.pid:
+            table, pid, seen = native.procs(), p.pid, set()
+            while (q := table.get(pid)) is not None and q.ppid and q.ppid not in seen:
+                seen.add(q.ppid)  # el gestor de cierres del juego (o de su launcher) nunca; sin abrir a los padres
+                if q.ppid == self.game.pid:
                     return False
+                pid = q.ppid
         except psutil.Error:
             return False
         return True
@@ -449,7 +635,7 @@ class Session:
         log = self.data_dir / "ifeo.json"
         mine = set(json.loads(log.read_text(encoding="utf-8"))) if log.exists() else set()
         if native.ifeo_get(exe) is not None:
-            if exe in mine and self.game.nice() == ABOVE:
+            if exe in mine and self.game.base_priority() == 10:  # ABOVE_NORMAL, leída del sistema
                 self._act("prio_launch", self.game_name)
             return  # ya estaba (nuestra o puesta por quien juega): no se cambia
         if native.ifeo_priority(exe, native.IFEO_ABOVE_NORMAL):
@@ -492,7 +678,7 @@ class Session:
             return
         path = self.data_dir / "power_mode.json"
         with contextlib.suppress(OSError):
-            path.write_text(json.dumps({"prev": prev}), encoding="utf-8")  # antes de tocar: se revierte aunque caiga
+            paths.atomic_json(path, {"prev": prev})
             if native.set_power_mode(native.BEST_PERFORMANCE):
                 self._act("power")
             else:
@@ -502,22 +688,28 @@ class Session:
         """La lista de "Pausar mientras juegas" cambió en plena partida: reanuda lo quitado y pausa lo añadido."""
         self.suspend = {s.lower() for s in names}
         resumed = paused = 0
+        attempted = False
         for pid, r in self.touched.items():
             want = (r["name"].lower() in self.suspend or r.get("auto")) and r["name"].lower() not in NEVER_SUSPEND
             if bool(r["suspended"]) == want:
                 continue
             with contextlib.suppress(psutil.Error):
-                p = psutil.Process(int(pid))
-                if abs(p.create_time() - r["ctime"]) > 0.01:  # el pid ya es de otro proceso
+                p = _open(pid, r["ctime"])
+                if p is None:  # el pid ya es de otro proceso
                     continue
-                if want and _try(p.suspend):
-                    r["suspended"], paused = True, paused + 1
-                    self._act("frozen", r["name"])
+                if want:
+                    attempted = True
+                    r["suspended"] = True
+                    self._save()
+                    r["suspended"] = _try(p.suspend)
+                    if r["suspended"]:
+                        paused += 1
+                        self._act("frozen", r["name"], pid=pid)
                 elif not want and _try(p.resume):
                     r["suspended"], resumed = False, resumed + 1
                     self._act("resumed", r["name"])
-        if resumed or paused:
-            self._save()
+        if attempted or resumed:
+            self._save()  # persist failed suspension attempts too
         return resumed, paused
 
     def unfreeze(self) -> int:
@@ -526,16 +718,15 @@ class Session:
         for pid, r in self.touched.items():
             if r["suspended"]:
                 with contextlib.suppress(psutil.Error):
-                    p = psutil.Process(int(pid))
-                    if abs(p.create_time() - r["ctime"]) <= 0.01 and _try(p.resume):
+                    p = _open(pid, r["ctime"])
+                    if p is not None and _try(p.resume):
                         n += 1
-                r["suspended"] = False
+                        r["suspended"] = False
         self._save()
         return n
 
     def _save(self) -> None:
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps({str(k): v for k, v in self.touched.items()}), encoding="utf-8")
+        paths.atomic_json(self.state_path, {str(k): v for k, v in self.touched.items()})
         self._status()
 
     def _status(self) -> None:
@@ -548,18 +739,34 @@ class Session:
 
     def refresh(self) -> None:
         before = len(self.touched)
-        for p in psutil.process_iter():
-            try:
-                key = (p.pid, p.create_time())
-            except psutil.Error:
+        table = native.procs()  # una llamada al sistema; antes, un OpenProcess por cada proceso nuevo (juego incluido)
+        front = self._game_in_front(table)
+        for q in table.values():
+            key = (q.pid, q.ctime)
+            if key in self.seen:
                 continue
-            if key not in self.seen:
-                self.seen.add(key)
-                kind = self._kind(p)
+            self.seen.add(key)
+            self._wake_for(q, table)
+            kind = self._kind(q)
+            if kind is None:
+                continue
+            if not front:
+                self.deferred[key] = kind  # arrancó mientras usas otra cosa: se aparta al volver al juego
+                continue
+            with contextlib.suppress(psutil.Error, OSError):
+                if (p := _open(q.pid, q.ctime, table)) is None:
+                    continue
                 if kind == "isolate":
                     self._isolate(p)
-                elif kind == "confine":
+                else:
                     self._confine(p)
+        if front:
+            if self.released or self.deferred:
+                self._reisolate(table)
+        else:
+            self._release_front(table)
+        if self.light:
+            self._trim_if_low()
         if len(self.touched) != before:
             self._save()
         if native.is_admin():
@@ -616,7 +823,10 @@ class Session:
                     self.react_alone[(name, pid)] = len(audit.service_pids().get(pid, [])) <= 1
                 if not self.react_alone[(name, pid)]:
                     continue
-                cpu = sum(psutil.Process(pid).cpu_times()[:2])
+                q = native.procs().get(pid)
+                if q is None:
+                    continue
+                cpu = q.cpu
             except (psutil.Error, OSError):
                 continue
             t0, cpu0, hot = self.react.get(name, (now, cpu, 0.0))
@@ -634,9 +844,23 @@ class Session:
         exe = bench.find_presentmon(paths.tool_dirs())
         if not exe:
             return
+        self.pm_exe = exe[-1]
         self.pm_csv = self.report_dir / time.strftime("frames-%Y%m%d-%H%M%S.csv")
         self.pm_csv.parent.mkdir(parents=True, exist_ok=True)
         self.pm_t0 = time.perf_counter()
+        if not self.touch:
+            # Con antitrampas, PresentMon en vivo no: abre cada proceso que presenta para saber su nombre. Se graba un
+            # .etl (ETW, nadie abre el juego) y PresentMon lo lee sin conexión al terminar la partida.
+            etl = self.pm_csv.with_suffix(".etl")
+            with contextlib.suppress(OSError):
+                paths.atomic_json(self.trace_journal, {"etl": str(etl), "pid": self.game.pid})  # antes de grabar
+                cap = frametrace.Capture(etl)
+                if cap.start():
+                    self.etw = cap
+                    return
+            self.trace_journal.unlink(missing_ok=True)
+            self.pm_csv = None
+            return
         self.pm = subprocess.Popen([exe[-1], "--process_id", str(self.game.pid), "--output_file", str(self.pm_csv),
                                     "--qpc_time_ms", "--terminate_on_proc_exit", "--stop_existing_session", "--session_name", "zdge",
                                     "--no_console_stats"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -646,8 +870,8 @@ class Session:
     def _remember_path(self) -> None:
         """data/app_paths.json: dónde está el .exe del juego, para que la interfaz enseñe su icono aunque esté cerrado."""
         path = self.data_dir / "app_paths.json"
-        with contextlib.suppress(OSError, ValueError, psutil.Error):
-            exe = self.game.exe()
+        with contextlib.suppress(OSError, ValueError):
+            exe = self.game_exe
             known = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
             if exe and known.get(self.game_name.lower()) != exe:
                 known[self.game_name.lower()] = exe
@@ -655,6 +879,7 @@ class Session:
 
     def start(self) -> None:
         self._act("start", self.game_name)
+        self._card()
         if self.light and self.light != ["all"]:  # en un PC potente no hay nada que explicar
             self._act("light", reasons=self.light, ram_gb=self.hw.get("ram_gb"), cores=self.hw.get("cores"))
         self._remember_path()
@@ -670,8 +895,11 @@ class Session:
         prio = False
         if self.touch:
             with contextlib.suppress(psutil.Error):
-                self.game_nice = self.game.nice()
-                prio = _try(self.game.nice, ABOVE)
+                h = psutil.Process(self.game.pid)  # touch_game: juego sin antitrampas, se puede abrir
+                if abs(h.create_time() - self.game.create_time()) > 0.01:
+                    raise psutil.NoSuchProcess(self.game.pid)
+                self.game_nice = h.nice()
+                prio = _try(h.nice, ABOVE)
                 native.set_high_qos(self.game.pid)  # que Windows no lo frene por ahorro de energía
             self._act("prio" if prio else "prio_denied", self.game_name)
         else:
@@ -680,15 +908,13 @@ class Session:
         with contextlib.suppress(OSError):
             self.perf = native.PerfCounters(PERF_LIMIT)
         self._start_presentmon()
-        if self.pm:
+        if self.pm or self.etw:
             self._act("measure")
         self.culprit = culprit.Sampler({self.game.pid} | ({self.pm.pid} if self.pm else set()))
         self.culprit.start()
         self.cpu0 = _cpu_snapshot()
         self._kernel_start()
         self.refresh()  # para los servicios ya, o cuando el antitrampas lleve ANTICHEAT_GRACE_S arrancado
-        if self.trimmed_n:
-            self._act("trim", n=self.trimmed_n, mb=self.trimmed_mb)
         self._status()
         if native.is_admin() and not self.hibernated:
             self._act("svc_wait", seconds=max(0, round(self.ready_at - time.time())), n=len(self.hibernate))
@@ -702,41 +928,80 @@ class Session:
               f"{('prioridad subida' if prio else 'prioridad DENEGADA') if self.touch else 'juego sin tocar (por si usa antitrampas)'}"
               f" · {len(self.touched) - conf} procesos -> CPUs {self.bg_cpus} + EcoQoS + memoria/E-S bajas, {susp} congelados"
               f" · {conf} de voz solo movidos a CPUs {self.bg_cpus}"
-              f" · PresentMon {'capturando' if self.pm else 'no encontrado en tools/'}")
+              f" · PresentMon {'capturando' if self.pm else 'grabando .etl (sin abrir el juego)' if self.etw else 'sin captura'}")
         if tip := games.TIPS.get(self.game_name.lower()):
             print(f"    Consejo: {tip}")
+
+    def _card(self) -> None:
+        """La tarjeta de unos segundos (ZDGE.exe --card): enseña lo que se va haciendo, leyendo activity.jsonl. Si ZDGE
+        trabaja y no lo enseña, parece que no hace nada. No roba el foco al juego y se cierra sola."""
+        app = Path(__file__).resolve().parent / "ZDGE.exe"
+        if os.environ.get("ZDGE_NO_CARD") or not app.is_file():
+            return
+        with contextlib.suppress(OSError):
+            # el pid del juego: la tarjeta se coloca arriba al centro de SU ventana (o de su monitor si se minimiza)
+            subprocess.Popen([str(app), "--card", str(self.activity_path), f"{time.time() - 1:.3f}", str(self.game.pid)],
+                             cwd=str(app.parent), close_fds=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(self) -> str:
         if self.culprit:
             self.culprit.stop()
         (self.data_dir / "status.json").unlink(missing_ok=True)
-        n = restore_state(self.touched)
-        woke = audit.wake(self.svc_path)
+        pending = {}
+        n = restore_state(self.touched, pending)
+        if pending:
+            paths.atomic_json(self.state_path, pending)
+        else:
+            self.state_path.unlink(missing_ok=True)
         restore_power(self.data_dir)
         native.restore_access_hotkeys(self.access_keys)
         if getattr(self, "timer_ms", None):
             native.set_timer_resolution(None)
-        self._act("restore", processes=n, services=len(woke))
-        if self.game_nice is not None and self.game.is_running():  # Ctrl+C con el juego todavía abierto
-            _try(self.game.nice, self.game_nice)
+        # sin juego abierto el análisis va a toda velocidad; luego, discreto otra vez
+        boost = (lambda: None) if self.game.is_running() else _analysis_boost()
+        try:
+            return self._finish(n, pending)
+        finally:
+            boost()
+
+    def _finish(self, n: int, pending: dict) -> str:
+        """Lo que va tras restaurar: primero lo que hace aparecer la sesión (los FPS) y se guarda; después, lo lento
+        (servicios, DPC con tracerpt, interrupciones de la GPU), que completa la sesión ya guardada."""
+        if self.game_nice is not None and self.touch and self.game.is_running():  # Ctrl+C con el juego abierto
             with contextlib.suppress(OSError, ValueError, psutil.Error):
-                native.set_eco_qos(self.game.pid, False)
-        self.state_path.unlink(missing_ok=True)
+                if (h := _open(self.game.pid, self.game.create_time())) is not None:
+                    _try(h.nice, self.game_nice)
+                    native.set_eco_qos(self.game.pid, False)
         report, m = self._report(), None
-        if self.pm:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.pm.wait(timeout=15)  # --terminate_on_proc_exit: tarda unos segundos en notar el cierre
-            if self.pm.poll() is None:
-                self.pm.terminate()
+        etw_ok = False
+        if self.etw:
+            self.etw_stats = self.etw.stop()
+            etl = self.etw.etl
+            self._act("frames_analyze")
+            etw_ok = frametrace.analyze(self.pm_exe, etl, self.game.pid, self.pm_csv)
+            if etw_ok or not etl.exists():
+                etl.unlink(missing_ok=True)
+                self.trace_journal.unlink(missing_ok=True)
+            else:
+                report += f"\nFRAMES · PresentMon no pudo leer {etl.name} (se conserva para revisarlo)"
+            lost = (self.etw_stats or {}).get("events_lost", 0) + (self.etw_stats or {}).get("log_buffers_lost", 0)
+            if lost:
+                report += f"\nFRAMES · ETW perdió {lost} eventos/búferes: la captura puede tener huecos"
+        if self.pm or etw_ok:
+            if self.pm:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    self.pm.wait(timeout=10)  # hasta que muere, el CSV sigue bloqueado
+                    self.pm.wait(timeout=15)  # --terminate_on_proc_exit: tarda unos segundos en notar el cierre
+                if self.pm.poll() is None:
+                    self.pm.terminate()
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        self.pm.wait(timeout=10)  # hasta que muere, el CSV sigue bloqueado
             try:
                 ft, modes, busy = bench.load_frames(self.pm_csv)
                 neck = pacing.bottleneck(busy)
                 segs = bench.match_segments(self.game_name, self.game_exe, self.pm_csv.name, ft)  # log del juego
                 m, total = bench.analyze(ft, self.game_name, segs)
-                play = ([x for g in bench.by_segments(ft, segs) for x in g] if segs
-                        else bench.gameplay(ft, bench.caps_for(self.game_name)))
+                play = ([x for g in bench.by_segments(ft, segs) for x in g] if segs else ft)
                 pace = pacing.analyze(play, native.refresh_rate(), self.game_name)
                 m["pacing"] = {k: v for k, v in pace.items() if k != "where"} | {"bottleneck": neck}
                 report += (f"\nFRAMES (partida{' según el log del juego' if segs else ''}, {m['seconds'] / 60:.1f} min) · avg {m['avg_fps']} FPS · 1 % low {m['p1_low']}"
@@ -750,15 +1015,13 @@ class Session:
                 if self.culprit:
                     spans = culprit.stutter_spans(bench.load_timeline(self.pm_csv, self.pm_t0))
                     res = culprit.analyze(self.culprit.samples, spans)
-                    irq = culprit.irq_summary(self.culprit.irq_cpu, time.time() - self.t0, self.game_cpus)
-                    m["culprits"], m["irq"] = res["culprits"], irq
-                    if txt := culprit.render(res, irq, self.game_cpus, self.bg_cpus != self.all_cpus):
+                    # no llamarlo `irq`: taparía el módulo irq y irq.tune_on_session() fallaba más abajo
+                    irq_sum = culprit.irq_summary(self.culprit.irq_cpu, time.time() - self.t0, self.game_cpus)
+                    m["culprits"], m["irq"] = res["culprits"], irq_sum
+                    if txt := culprit.render(res, irq_sum, self.game_cpus, self.bg_cpus != self.all_cpus):
                         report += "\n" + txt
             except (OSError, ValueError) as e:
                 report += f"\nFRAMES · sin datos ({e})"
-        dpc_rows = self._dpc_finish()
-        if dpc_rows:
-            report += "\n" + dpc.render(dpc_rows)
         report += f"\nCPU · límite de rendimiento mínimo {self.perf_min:.0f} % {'<- THROTTLING' if self.perf_min < 100 else ''}"
         if self.restopped:
             report += "\nSERVICIOS que Windows volvió a arrancar durante la partida (parados otra vez): " + ", ".join(
@@ -769,14 +1032,28 @@ class Session:
             report += "\nSERVICIOS hibernados porque gastaban CPU durante la partida: " + ", ".join(self.reacted)
         if self.svc_skipped:
             report += "\nSERVICIOS sin tocar a propósito: " + " · ".join(f"{k} ({v})" for k, v in self.svc_skipped.items())
-        report += (f"\n[-] Sistema restaurado: {n} procesos devueltos a su estado original"
-                   f"{', servicios reanudados: ' + ', '.join(woke) if woke else ''}.")
         entry = {
             "ts": bench.now(), "game": self.game_name, "minutes": round((time.time() - self.t0) / 60, 1),
             "metrics": m, "perf_limit_min": round(self.perf_min), "csv": self.pm_csv.name if self.pm_csv else None,
             "provenance": bench.provenance(bench.game_version(self.game_name, self.game_exe)),
-            "dpc": (dpc_rows or [])[:8]}
-        bench.record(self.data_dir / "sessions.jsonl", entry)
+            "dpc": [], "capture": "etl" if self.etw else "live" if self.pm else None,
+            "etw": self.etw_stats}
+        sessions = self.data_dir / "sessions.jsonl"
+        bench.record(sessions, entry)  # desde aquí la partida ya sale en la interfaz
+        self._act("saved", self.game_name)
+        with contextlib.suppress(Exception):  # el resumen te llega solo: mientras juegas no abres ZDGE
+            if getattr(self, "notify", True):
+                summary.notify_session(entry, sessions, Path(__file__).resolve().parent)
+        woke = audit.wake(self.svc_path)
+        self._act("restore", processes=n, services=len(woke), pending_processes=len(pending))
+        report += (f"\n[-] Sistema restaurado: {n} procesos devueltos a su estado original"
+                   f"{', servicios reanudados: ' + ', '.join(woke) if woke else ''}.")
+        dpc_rows = self._dpc_finish()
+        if dpc_rows:
+            report += "\n" + dpc.render(dpc_rows)
+            entry["dpc"] = dpc_rows[:8]
+            with contextlib.suppress(OSError, ValueError):
+                bench.update_session(sessions, entry)
         if native.is_admin():  # `zdge irq --tune-gpu`: esta partida cuenta como benchmark de la opción a prueba
             with contextlib.suppress(OSError, ValueError, KeyError):
                 if msg := irq.tune_on_session(self.data_dir / "irq_tune.json", self.data_dir / "irq_backup.json",
@@ -835,8 +1112,7 @@ class Session:
                 elif pid in svc:
                     flag = "  <- candidato a 'hibernate_services'"
                 else:  # solo lo que se puede congelar sin romper Windows (System, dwm, csrss: nunca)
-                    with contextlib.suppress(psutil.Error):
-                        exe = psutil.Process(pid).exe()
+                    if exe := native.image_path(pid):  # sin abrir el proceso
                         if is_third_party(exe):
                             base = os.path.basename(exe).lower()
                             flag = ("  <- protegido (launcher/voz/antitrampas)" if any(s in base for s in self.never)
@@ -845,26 +1121,21 @@ class Session:
         return "\n".join(L + self._kernel_lines(dur))
 
 
-def _minecraft(p: psutil.Process, lib: games.Library) -> bool:
-    """Java de Minecraft (Lunar, launcher oficial, Prism, Forge/Fabric...), con o sin la ventana en primer plano."""
-    try:
-        key = (p.pid, p.create_time())
-        if key not in lib.java:
-            try:
-                exe = p.exe()
-            except psutil.Error:
-                exe = ""
-            try:
-                cmd = p.cmdline()
-            except psutil.Error:
-                cmd = []
-            lib.java[key] = games.is_minecraft(p.name(), cmd, exe)
-        return lib.java[key]
-    except psutil.Error:
-        return False
+def _minecraft(p: native.Ref, lib: games.Library) -> bool:
+    """Java de Minecraft (Lunar, launcher oficial, Prism, Forge/Fabric...), con o sin la ventana en primer plano.
+    Única excepción a "no abrir el juego": la línea de comandos de un java.exe solo se lee abriéndolo, y Minecraft
+    Java no lleva antitrampas de cliente (y la línea distingue un servidor, que no se prioriza)."""
+    key = (p.pid, p.create_time())
+    if key not in lib.java:
+        exe, cmd = p.exe(), []
+        with contextlib.suppress(psutil.Error, OSError):
+            if (h := _open(p.pid, p.create_time())) is not None:
+                cmd = h.cmdline()
+        lib.java[key] = games.is_minecraft(p.name(), cmd, exe)
+    return lib.java[key]
 
 
-def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | None = None) -> psutil.Process | None:
+def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | None = None) -> native.Ref | None:
     """Por nombre (conocidos, elegidos, los que Windows reconoce y los aprendidos), Minecraft (Java), la ventana en
     primer plano si vive en una carpeta de juegos, o, en Automático, cualquier programa a pantalla completa que dibuja
     con la GPU en 3D (un juego que nadie conoce): ese se aprende y la próxima vez va por su nombre."""
@@ -874,16 +1145,14 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
     # Solo el juego que está delante. Un juego abierto de fondo (Roblox se queda abierto minimizado) no activa nada:
     # con él delante, Game Mode habría apartado al juego al que de verdad se está jugando.
     fg = native.foreground_pid()
-    for p in psutil.process_iter(["name"]):
-        if p.pid != fg:
-            continue
-        name = (p.info["name"] or "").lower()
+    table = native.procs()  # sin OpenProcess: ni el juego ni su antitrampas se abren para reconocerlos
+    if fg and (q := table.get(fg)) is not None:
+        name = q.name.lower()
         if name in ("java.exe", "javaw.exe"):  # Java es Minecraft solo si su línea lo dice (no cualquier app Java)
             if not only_mine or name in lib.targets:
-                java.append(p)
-            continue
-        if name in names:
-            return p if stable.see(p.pid) else None
+                java.append(native.Ref(fg, table))
+        elif name in names:
+            return native.Ref(fg, table) if stable.see(fg) else None
     for p in java:
         if _minecraft(p, lib):
             return p if stable.see(p.pid) else None
@@ -893,27 +1162,43 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
     found, generic = None, False
     usage = gpu.read() if gpu and not only_mine else {}  # media desde el sondeo anterior (~2 s)
     try:
-        if pid := native.foreground_pid():
-            p = psutil.Process(pid)
+        if (pid := fg) and pid in table:
+            p = native.Ref(pid, table)
             name = p.name()
             if name.lower() not in ("java.exe", "javaw.exe"):
-                try:
-                    exe = p.exe()
-                except psutil.Error:
-                    exe = name
+                exe = p.exe() or name
                 if lib.is_game(exe):
                     found = p
                 elif (not only_mine and usage.get(pid, 0.0) >= games.GPU_MIN and native.fullscreen_pid() == pid
                       and lib.looks_like_game(name) and (is_third_party(exe) or exe == name)):
                     found, generic = p, True
-    except (psutil.Error, OSError):
+    except (ProcessLookupError, OSError):
         pass
     ok = stable.see(found.pid if found else None)
     if ok and generic:
-        with contextlib.suppress(psutil.Error):
+        with contextlib.suppress(OSError):
             lib.learn(found.exe())
             print(f"[detección] {found.name()} reconocido como juego: pantalla completa y GPU en 3D")
     return found if ok else None
+
+
+def _analysis_boost():
+    """El motor vive con prioridad baja, EcoQoS y en los núcleos de fondo para no molestar al juego. Al cerrarlo ya no
+    hay a quién molestar: el análisis (y PresentMon/tracerpt, que heredan la afinidad) usa todo el PC. Devuelve la
+    función que lo deja como estaba."""
+    me = psutil.Process()
+    with contextlib.suppress(psutil.Error, OSError):
+        prev = me.cpu_affinity(), me.nice()
+        _try(me.cpu_affinity, list(range(psutil.cpu_count())))
+        _try(me.nice, NORMAL)
+        native.set_eco_qos(me.pid, False)
+
+        def undo() -> None:
+            _try(me.cpu_affinity, prev[0])
+            _try(me.nice, prev[1])
+            native.set_eco_qos(me.pid, True)
+        return undo
+    return lambda: None
 
 
 def _close(session: Session) -> None:
@@ -965,8 +1250,13 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
     cfg_mtime = 0.0
     with contextlib.suppress(OSError):
         cfg_mtime = cfg_path.stat().st_mtime if cfg_path else 0.0
-    restore_file(data_dir / "session_state.json")  # si la sesión anterior se cerró a la fuerza
+    with contextlib.suppress(OSError, ValueError):  # un respaldo ilegible lo aparta unblock(): nunca un bucle de errores
+        restore_file(data_dir / "session_state.json")  # si la sesión anterior se cerró a la fuerza
     restore_power(data_dir)
+    unblock(data_dir)
+    frametrace.recover(data_dir / "frames_trace.json")  # una grabación .etl que quedó abierta al morir el motor
+    if (data_dir / "session_state.json").exists() or (data_dir / "power_mode.json").exists():
+        raise RuntimeError("Restauración pendiente: se conserva el respaldo y no se inicia otra sesión.")
     if woke := audit.wake(data_dir / "hibernated_services.json"):
         print(f"[restore] Servicios reanudados de una sesión interrumpida: {', '.join(woke)}")
     if native.is_admin():  # para aislar el mantenimiento de Windows (procesos de SYSTEM) y ver los hilos del kernel
@@ -1012,13 +1302,13 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
                 unfreeze_flag.unlink(missing_ok=True)
                 if session:
                     session.unfreeze()
-            if skip_pid and not psutil.pid_exists(skip_pid):
+            if skip_pid and skip_pid not in native.procs():  # pid_exists() abriría el juego
                 skip_pid = None
             if session is None:
                 if (game := find_game(lib, stable, gpu)) and game.pid == skip_pid:
                     game = None
                 if game:
-                    with contextlib.suppress(psutil.Error):  # murió al instante
+                    with contextlib.suppress(psutil.Error, ProcessLookupError):  # murió al instante
                         session = Session(game, cfg, bg_cpus, data_dir)
                     if session:
                         session.start()
@@ -1031,7 +1321,7 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
                 print(f"[detección] Cambio de juego: {session.game_name} -> {other.name()}")
                 _close(session)
                 session = None
-                with contextlib.suppress(psutil.Error):
+                with contextlib.suppress(psutil.Error, ProcessLookupError):
                     session = Session(other, cfg, bg_cpus, data_dir)
                 if session:
                     session.start()

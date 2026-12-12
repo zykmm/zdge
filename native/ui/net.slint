@@ -1,0 +1,178 @@
+// Red: una prueba que dice DÓNDE está el problema (tu casa o tu proveedor) y los ajustes de red que sí sirven, con
+// copia de seguridad y un botón que lo deja todo como estaba. GPL-3.0-only.
+import { Theme, L, Icon, CutPanel, Soft, Tag, SectionTitle, Small, Lead, PageTitle, SolidButton, SmallGhost, Spinner,
+         Loading, Warn } from "theme.slint";
+
+export struct NetItem { title: string, why: string }
+export struct NetProbe { label: string, sub: string, avg: string, jitter: string, worst: string, loss: string, bad: bool }
+
+export global NetData {
+    in property <string> state: "loading"; // loading | error | ok
+    in property <string> error;
+    in property <string> conn;            // «Cable · 1 Gbps · Realtek PCIe GbE»
+    in property <[NetItem]> items;        // lo que se puede mejorar ahora
+    in property <[NetItem]> applied;      // lo que ZDGE ya cambió (se puede deshacer)
+    in property <string> during;          // lo que Game Mode hace con la conexión en cada partida
+    in property <bool> during-seen;       // con datos de una partida real (no solo la explicación)
+    in property <bool> busy;
+    in property <string> busy-text;
+    in property <string> result;
+    in property <bool> result-ok: true;
+    in property <bool> testing;
+    in property <[NetProbe]> probes;
+    in property <string> verdict;
+    in property <bool> verdict-ok: true;
+    callback apply();
+    callback undo();
+    callback test();
+}
+
+component ItemRow inherits Rectangle {
+    in property <NetItem> item;
+    in property <bool> first;
+    in property <bool> done;
+    if !root.first: Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+    HorizontalLayout {
+        padding-left: 24px; padding-right: 24px; padding-top: 14px; padding-bottom: 14px; spacing: 14px;
+        VerticalLayout { alignment: start; padding-top: 1px;
+            Icon { source: root.done ? @image-url("icons/circle-check.svg") : @image-url("icons/zap.svg");
+                   tint: root.done ? Theme.volt : Theme.ash; width: 18px; height: 18px; } }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 4px; min-width: 0px;
+            Text { text: root.item.title; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+            Text { text: root.item.why; color: Theme.ash; font-size: 12.5px; wrap: word-wrap; }
+        }
+    }
+}
+
+component ProbeCell inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> bad;
+    spacing: 4px; horizontal-stretch: 1;
+    Text { text: root.label; color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+    Text { text: root.value; color: root.bad ? Theme.amber : Theme.paper; font-size: 20px; font-weight: 800; }
+}
+
+export component NetPage inherits VerticalLayout {
+    spacing: 0;
+    PageTitle { text: L.t("Network", "Red"); }
+    Rectangle { height: 16px; }
+    Lead {
+        text: L.t("First find out where the problem is: your home network (Wi-Fi, cable, router) or your provider. Then apply only the settings that really change something on this PC, with a backup: one button puts everything back.",
+                  "Primero mira dónde está el problema: tu red de casa (Wi-Fi, cable, router) o tu proveedor. Después aplica solo los ajustes que de verdad cambian algo en este PC, con copia de seguridad: un botón lo deja todo como estaba.");
+    }
+    if NetData.state == "loading": VerticalLayout { padding-top: 32px; Loading { text: L.t("Reading your network…", "Leyendo tu red…"); } }
+    if NetData.state == "error": VerticalLayout { padding-top: 24px; Warn { text: NetData.error; } }
+    if NetData.state == "ok": VerticalLayout {
+        padding-top: 32px; spacing: 24px;
+        // 1. prueba
+        CutPanel {
+            VerticalLayout {
+                padding: 24px; spacing: 18px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 6px; alignment: center;
+                        SectionTitle { text: L.t("Your connection", "Tu conexión"); }
+                        Small { text: NetData.conn; }
+                    }
+                    VerticalLayout { alignment: center;
+                        SolidButton { text: NetData.probes.length > 0 ? L.t("Test again", "Probar otra vez") : L.t("Test my connection", "Probar mi conexión");
+                                      busy: NetData.testing; clicked => { NetData.test(); } } }
+                }
+                if NetData.testing && NetData.probes.length == 0: Small { text: L.t("4 seconds: 20 pings to your router and 20 to the Internet…", "4 segundos: 20 pings a tu router y 20 a Internet…"); }
+                for p in NetData.probes: Soft {
+                    HorizontalLayout {
+                        padding: 16px; spacing: 16px;
+                        VerticalLayout {
+                            width: 190px; spacing: 4px; alignment: center;
+                            Text { text: p.label; color: Theme.paper; font-size: 14px; font-weight: 700; wrap: word-wrap; }
+                            Text { text: p.sub; color: Theme.ash; font-size: 12px; wrap: word-wrap; }
+                        }
+                        ProbeCell { label: L.t("AVERAGE", "MEDIA"); value: p.avg; bad: p.bad; }
+                        ProbeCell { label: L.t("JITTER", "VARIACIÓN"); value: p.jitter; bad: p.bad; }
+                        ProbeCell { label: L.t("WORST", "PEOR"); value: p.worst; bad: p.bad; }
+                        ProbeCell { label: L.t("LOST", "PERDIDOS"); value: p.loss; bad: p.bad; }
+                    }
+                }
+                if NetData.verdict != "": HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout { alignment: start; padding-top: 1px;
+                        Icon { source: NetData.verdict-ok ? @image-url("icons/circle-check.svg") : @image-url("icons/warn.svg");
+                               tint: NetData.verdict-ok ? Theme.volt : Theme.amber; width: 18px; height: 18px; } }
+                    Text { text: NetData.verdict; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+            }
+        }
+        // 2. ajustes
+        CutPanel {
+            VerticalLayout {
+                padding-top: 24px; padding-bottom: 8px; spacing: 0;
+                HorizontalLayout {
+                    padding-left: 24px; padding-right: 24px; padding-bottom: 16px; spacing: 16px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 6px;
+                        SectionTitle { text: L.t("Network settings", "Ajustes de red"); }
+                        Small { text: L.t("Only power saving that causes ping spikes, and priority for your games' packets. Nothing that ZDGE can't undo.",
+                                          "Solo el ahorro de energía que provoca picos de ping y la prioridad para los paquetes de tus juegos. Nada que ZDGE no pueda deshacer."); }
+                    }
+                }
+                if NetData.items.length == 0 && NetData.applied.length == 0: HorizontalLayout {
+                    padding-left: 24px; padding-right: 24px; padding-bottom: 16px; spacing: 10px;
+                    VerticalLayout { alignment: center; Icon { source: @image-url("icons/circle-check.svg"); tint: Theme.volt; width: 18px; height: 18px; } }
+                    Text { text: L.t("Nothing to improve on this PC: your network settings are already right.", "Nada que mejorar en este PC: tus ajustes de red ya están bien."); color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+                for it[i] in NetData.items: ItemRow { item: it; first: i == 0; done: false; }
+                if NetData.applied.length > 0: VerticalLayout {
+                    padding-left: 24px; padding-right: 24px; padding-top: 12px; padding-bottom: 4px;
+                    Text { text: L.t("ALREADY APPLIED BY ZDGE", "YA APLICADO POR ZDGE"); color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                }
+                for it[i] in NetData.applied: ItemRow { item: it; first: true; done: true; }
+                if NetData.busy: HorizontalLayout {
+                    padding: 24px; spacing: 10px;
+                    VerticalLayout { alignment: center; Spinner { tint: Theme.volt; } }
+                    Text { text: NetData.busy-text; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+                if NetData.result != "" && !NetData.busy: HorizontalLayout {
+                    padding-left: 24px; padding-right: 24px; padding-top: 16px; spacing: 10px;
+                    VerticalLayout { alignment: start; padding-top: 1px;
+                        Icon { source: NetData.result-ok ? @image-url("icons/circle-check.svg") : @image-url("icons/warn.svg");
+                               tint: NetData.result-ok ? Theme.volt : Theme.amber; width: 18px; height: 18px; } }
+                    Text { text: NetData.result; color: NetData.result-ok ? Theme.paper : Theme.amber; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    padding: 24px; spacing: 12px; alignment: start;
+                    if NetData.items.length > 0: SolidButton {
+                        text: L.t("Optimize network", "Optimizar red"); busy: NetData.busy;
+                        enabled: !NetData.busy; clicked => { NetData.apply(); }
+                    }
+                    if NetData.applied.length > 0: SmallGhost {
+                        text: L.t("Restore network as it was", "Restablecer red como estaba"); has-icon: true;
+                        icon: @image-url("icons/refresh.svg"); enabled: !NetData.busy; clicked => { NetData.undo(); }
+                    }
+                }
+            }
+        }
+        // 3. lo que ya pasa solo en cada partida
+        CutPanel {
+            VerticalLayout {
+                padding: 24px; spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    SectionTitle { text: L.t("During your matches", "Durante tus partidas"); }
+                    VerticalLayout { alignment: center; Tag { text: L.t("AUTOMATIC", "AUTOMÁTICO"); } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout { alignment: start; padding-top: 1px;
+                        Icon { source: NetData.during-seen ? @image-url("icons/circle-check.svg") : @image-url("icons/pause.svg");
+                               tint: Theme.volt; width: 18px; height: 18px; } }
+                    Text { text: NetData.during; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+            }
+        }
+        Small { text: L.t("Windows asks for permission once each time. Changing a network card setting reconnects it for a few seconds; if the Internet doesn't come back, ZDGE undoes everything by itself.",
+                          "Windows pide permiso una vez cada vez. Cambiar un ajuste de la tarjeta la reconecta unos segundos; si Internet no vuelve, ZDGE lo deshace todo solo."); }
+    }
+}

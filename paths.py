@@ -11,7 +11,9 @@ ZDGE_HOME fuerza otra carpeta de datos (tests, varias instalaciones).
 from __future__ import annotations
 
 import os
+import json
 import shutil
+import tempfile
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
@@ -37,6 +39,25 @@ HOME = _home()
 DATA = HOME / "data"
 CONFIG = HOME / "config.json"
 DEFAULT_CONFIG = APP / "config.default.json"
+
+
+def atomic_json(path: Path, value) -> None:
+    """Publish a complete journal only after its contents have been flushed.
+
+    A failed write/replace leaves the previous journal intact. Call before the
+    system change; errors must propagate so an unrecorded change cannot proceed.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def ensure_config() -> Path:

@@ -5,10 +5,11 @@
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, thread};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -17,7 +18,37 @@ const DETACHED: u32 = 0x0000_0008;
 static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zip"));
 const PAYLOAD_BYTES: &str = env!("ZDGE_PAYLOAD_BYTES");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZDGE";
+
+#[link(name = "shell32")]
+extern "system" {
+    fn IsUserAnAdmin() -> i32;
+}
+
+/// ¿Corre como administrador? Quien no tiene la contraseña (PC del trabajo, de la escuela, de otro) también puede
+/// instalar: el manifiesto pide «highestAvailable», así que sin permisos no sale ningún aviso de contraseña y ZDGE se
+/// instala solo para ese usuario.
+fn elevated() -> bool {
+    // SAFETY: sin argumentos.
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// La entrada de «Aplicaciones instaladas»: de todo el PC (administrador) o solo de este usuario.
+fn uninstall_key() -> &'static str {
+    if elevated() {
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZDGE"
+    } else {
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZDGE"
+    }
+}
+
+/// El menú Inicio de todos (administrador) o el de este usuario.
+fn start_menu_ps() -> &'static str {
+    if elevated() {
+        "(Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\ZDGE.lnk')"
+    } else {
+        "(Join-Path ([Environment]::GetFolderPath('Programs')) 'ZDGE.lnk')"
+    }
+}
 
 fn arg(name: &str) -> bool {
     env::args().any(|a| a == name)
@@ -48,10 +79,16 @@ fn mode() -> &'static str {
     }
 }
 
-/// Siempre Program Files: solo un administrador puede cambiar lo que el motor (que corre elevado) ejecuta.
+/// Con administrador, Program Files: solo un administrador puede cambiar lo que el motor (que corre elevado) ejecuta.
+/// Sin él, %LOCALAPPDATA%\Programs\ZDGE, como cualquier app por usuario: el motor corre con sus mismos permisos.
 fn install_dir() -> PathBuf {
     if let Some(d) = arg_value("--dir") {
         return PathBuf::from(d);
+    }
+    if !elevated() {
+        if let Ok(d) = env::var("LOCALAPPDATA") {
+            return PathBuf::from(d).join("Programs").join("ZDGE");
+        }
     }
     let pf = env::var("ProgramW6432").or_else(|_| env::var("ProgramFiles")).unwrap_or_else(|_| r"C:\Program Files".into());
     PathBuf::from(pf).join("ZDGE")
@@ -66,13 +103,158 @@ fn sys32(exe: &str) -> PathBuf {
     PathBuf::from(root).join("System32").join(exe)
 }
 
-fn run_hidden(exe: impl AsRef<Path>, args: &[&str], cwd: Option<&Path>) -> Result<i32, String> {
-    let mut c = Command::new(exe.as_ref());
-    c.args(args).creation_flags(NO_WINDOW);
+/// Registro de la instalación en %TEMP%\ZDGE-setup.log: si algo falla en otro PC, ahí está el porqué (comando, código
+/// de salida y lo que escribió).
+fn log_path() -> PathBuf {
+    env::temp_dir().join("ZDGE-setup.log")
+}
+
+fn log_file() -> Option<fs::File> {
+    fs::OpenOptions::new().create(true).append(true).open(log_path()).ok()
+}
+
+fn log(msg: &str) {
+    if let Some(mut f) = log_file() {
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "[{t}] {msg}");
+    }
+}
+
+/// Lanza sin ventana, con lo que escriba al registro y con un tiempo máximo: un paso colgado no deja el instalador
+/// parado para siempre.
+fn run_hidden_for(exe: impl AsRef<Path>, args: &[&str], cwd: Option<&Path>, limit: Duration) -> Result<i32, String> {
+    let exe = exe.as_ref();
+    let shown: Vec<&str> = args.iter().map(|a| if a.len() > 160 { "<script>" } else { a }).collect();
+    log(&format!("> {} {}", exe.display(), shown.join(" ")));
+    let mut c = Command::new(exe);
+    c.args(args).creation_flags(NO_WINDOW).stdin(Stdio::null()).env("PYTHONIOENCODING", "utf-8");
+    match (log_file(), log_file()) {
+        (Some(a), Some(b)) => c.stdout(a).stderr(b),
+        _ => c.stdout(Stdio::null()).stderr(Stdio::null()),
+    };
     if let Some(d) = cwd {
         c.current_dir(d);
     }
-    c.status().map(|s| s.code().unwrap_or(-1)).map_err(|e| format!("{}: {e}", exe.as_ref().display()))
+    let mut child = c.spawn().map_err(|e| {
+        log(&format!("  no arrancó: {e}"));
+        format!("{}: {e}", exe.display())
+    })?;
+    let t0 = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let code = st.code().unwrap_or(-1);
+                log(&format!("  código {code} ({:.1} s)", t0.elapsed().as_secs_f32()));
+                return Ok(code);
+            }
+            Ok(None) if t0.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                log(&format!("  sin respuesta en {} s: cancelado", limit.as_secs()));
+                return Ok(-2);
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+fn run_hidden(exe: impl AsRef<Path>, args: &[&str], cwd: Option<&Path>) -> Result<i32, String> {
+    run_hidden_for(exe, args, cwd, Duration::from_secs(120))
+}
+
+/// Repite un paso que puede fallar por casualidad (el antivirus revisando un archivo recién escrito, el Programador
+/// de tareas ocupado...). Devuelve el último resultado.
+fn retry<T>(what: &str, tries: u32, mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut last = Err(String::new());
+    for i in 1..=tries {
+        last = f();
+        match &last {
+            Ok(_) => return last,
+            Err(e) => log(&format!("{what}: intento {i}/{tries} falló: {e}")),
+        }
+        if i < tries {
+            thread::sleep(Duration::from_millis(800 * i as u64));
+        }
+    }
+    last
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+}
+
+/// Que Windows lo borre al reiniciar (lo que hacen los instaladores con archivos en uso).
+fn delete_on_reboot(p: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    // MOVEFILE_DELAY_UNTIL_REBOOT
+    let ok = unsafe { MoveFileExW(w.as_ptr(), std::ptr::null(), 0x4) } != 0;
+    log(&format!("borrar al reiniciar {}: {}", p.display(), if ok { "ok" } else { "no" }));
+}
+
+/// Un archivo que no se deja borrar (lo tiene abierto un programa o el antivirus) sí se deja mover dentro del mismo
+/// disco, aunque esté en uso: se aparta a «ZDGE.old» junto a la carpeta y se borra al reiniciar. Así la carpeta queda
+/// libre y la instalación o desinstalación no fallan por un archivo retenido.
+fn evict(file: &Path, dir: &Path) -> bool {
+    if fs::remove_file(file).is_ok() || !file.exists() {
+        return true;
+    }
+    let trash = dir.with_file_name("ZDGE.old");
+    let _ = fs::create_dir_all(&trash);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let to = trash.join(format!("{nanos}-{name}"));
+    match fs::rename(file, &to) {
+        Ok(()) => {
+            log(&format!("en uso, apartado: {} -> {}", file.display(), to.display()));
+            delete_on_reboot(&to);
+            delete_on_reboot(&trash);
+            true
+        }
+        Err(e) => {
+            log(&format!("no se pudo apartar {}: {e}", file.display()));
+            false
+        }
+    }
+}
+
+/// Lo que ni se borra ni se aparta: Windows lo quita al reiniciar (primero los archivos, después las carpetas).
+fn delete_tree_on_reboot(dir: &Path) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                delete_tree_on_reboot(&p);
+            } else {
+                delete_on_reboot(&p);
+            }
+        }
+    }
+    delete_on_reboot(dir);
+}
+
+/// Vacía la carpeta archivo por archivo, apartando los que estén en uso. true si no queda ningún archivo.
+fn empty_dir(dir: &Path, root: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return true };
+    let mut ok = true;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            ok &= empty_dir(&p, root);
+            let _ = fs::remove_dir(&p);
+        } else {
+            if let Ok(m) = p.metadata() {  // un archivo de solo lectura tampoco se deja borrar
+                let mut perm = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perm.set_readonly(false);
+                let _ = fs::set_permissions(&p, perm);
+            }
+            ok &= evict(&p, root);
+        }
+    }
+    ok
 }
 
 fn ps(script: &str) -> Result<i32, String> {
@@ -129,7 +311,7 @@ fn stop_previous(dir: &Path) {
     let py = dir.join("runtime").join("python.exe");
     if py.is_file() && dir.join("zdge.py").is_file() {
         // el motor anterior devuelve procesos y servicios a su estado antes de cambiar los archivos
-        let _ = run_hidden(&py, &["-B", "zdge.py", "stop"], Some(dir));
+        let _ = run_hidden_for(&py, &["-B", "zdge.py", "stop"], Some(dir), Duration::from_secs(90));
     }
     let _ = run_hidden(sys32("taskkill.exe"), &["/F", "/T", "/IM", "ZDGE.exe"], None);
     kill_from_dir(dir);
@@ -156,7 +338,9 @@ fn remove_dir_later(dir: &Path) {
     let _ = Command::new(sys32("cmd.exe"))
         .raw_arg(&cmd)
         .current_dir(env::temp_dir())
-        .creation_flags(NO_WINDOW | DETACHED)
+        // solo CREATE_NO_WINDOW: con DETACHED_PROCESS Windows lo ignora, cmd queda sin consola y el ping.exe que lanza
+        // abre una ventana negra nueva (la que se veía unos segundos al desinstalar)
+        .creation_flags(NO_WINDOW)
         .spawn();
 }
 
@@ -178,27 +362,30 @@ fn clear_dir(dir: &Path) -> Result<(), String> {
     if remove_dir_retry(dir).is_ok() {
         return Ok(());
     }
-    for i in 0..10 {
-        if let Ok(it) = fs::read_dir(dir) {
-            for e in it.flatten() {
-                let p = e.path();
-                let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
-            }
-        }
-        if !has_files(dir) {
+    for i in 0..6 {
+        if empty_dir(dir, dir) && !has_files(dir) {
             return Ok(());
         }
-        if i < 9 {
-            kill_from_dir(dir);
-            thread::sleep(Duration::from_millis(500));
-        }
+        kill_from_dir(dir);
+        thread::sleep(Duration::from_millis(300 + 200 * i));
     }
-    Err(format!("{}: hay un programa usando archivos de esta carpeta. Reinicia el PC y vuelve a instalar.", dir.display()))
+    log(&format!("{} sigue con archivos bloqueados", dir.display()));
+    Err("locked".into())
 }
 
 fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
+    let res = install_steps(r, desktop);
+    match &res {
+        Ok(_) => log("instalación completa"),
+        Err(e) => log(&format!("instalación fallida: {e}")),
+    }
+    res
+}
+
+fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
     leave_dir();
     let dir = install_dir();
+    log(&format!("=== ZDGE {VERSION}: instalar en {}", dir.display()));
     r.step("prepare", 2.0);
     // con un juego abierto también: `zdge stop`/`uninstall` devuelven apps y servicios antes de tocar nada
     stop_previous(&dir);
@@ -206,9 +393,9 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
 
     // 1. archivos
     let tmp = env::temp_dir().join(format!("zdge-payload-{}.zip", std::process::id()));
-    fs::write(&tmp, PAYLOAD).map_err(|e| e.to_string())?;
+    retry("paquete", 3, || fs::write(&tmp, PAYLOAD).map_err(|e| format!("space:{e}")))?;
     clear_dir(&dir)?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    retry("carpeta", 3, || fs::create_dir_all(&dir).map_err(|e| e.to_string()))?;
     let total: u64 = PAYLOAD_BYTES.parse().unwrap_or(0).max(1);
     let done = Arc::new(AtomicBool::new(false));
     let watcher = {
@@ -224,20 +411,30 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
         })
     };
     let tar = sys32("tar.exe");
-    let rc = run_hidden(&tar, &["-xf", &tmp.to_string_lossy(), "-C", &dir.to_string_lossy()], None);
+    // si el antivirus retiene un archivo recién escrito, tar falla: se vacía la carpeta y se vuelve a descomprimir
+    let mut first = true;
+    let rc = retry("descomprimir", 3, || {
+        if !first {
+            kill_from_dir(&dir);
+            clear_dir(&dir)?;
+            let _ = fs::create_dir_all(&dir);
+        }
+        first = false;
+        match run_hidden_for(&tar, &["-xf", &tmp.to_string_lossy(), "-C", &dir.to_string_lossy()], None, Duration::from_secs(300)) {
+            Ok(0) => Ok(()),
+            Ok(c) => Err(format!("extract:{c}")),
+            Err(e) => Err(format!("extract:{e}")),
+        }
+    });
     done.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     let _ = fs::remove_file(&tmp);
-    match rc {
-        Ok(0) => {}
-        Ok(c) => return Err(format!("tar.exe: {c}")),
-        Err(e) => return Err(e),
-    }
+    rc?;
     r.step("files", 72.0);
 
     // 2. desinstalador y entrada en Aplicaciones instaladas
     let me = env::current_exe().map_err(|e| e.to_string())?;
-    fs::copy(&me, dir.join("uninstall.exe")).map_err(|e| e.to_string())?;
+    retry("uninstall.exe", 4, || fs::copy(&me, dir.join("uninstall.exe")).map(|_| ()).map_err(|e| e.to_string()))?;
     let exe = dir.join("ZDGE.exe");
     let kb = (dir_size(&dir) / 1024).to_string();
     let uninst = format!("\"{}\" --uninstall", dir.join("uninstall.exe").display());
@@ -254,15 +451,21 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
         ("NoRepair", "REG_DWORD", "1".to_string()),
         ("EstimatedSize", "REG_DWORD", kb),
     ] {
-        run_hidden(sys32("reg.exe"), &["add", UNINSTALL_KEY, "/v", name, "/t", kind, "/d", &value, "/f"], None)?;
+        // la entrada de «Aplicaciones instaladas» no impide usar ZDGE: si falla se anota y se sigue (queda uninstall.exe)
+        let _ = retry("registro", 3, || match run_hidden(sys32("reg.exe"), &["add", uninstall_key(), "/v", name, "/t", kind, "/d", &value, "/f"], None) {
+            Ok(0) => Ok(()),
+            Ok(c) => Err(format!("reg {name}: {c}")),
+            Err(e) => Err(e),
+        });
     }
     r.step("shortcuts", 80.0);
 
     // 3. accesos directos
     let mut script = format!(
         "$w = New-Object -ComObject WScript.Shell; \
-         $l = $w.CreateShortcut((Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\ZDGE.lnk')); \
+         $l = $w.CreateShortcut({menu}); \
          $l.TargetPath = {exe}; $l.WorkingDirectory = {dir}; $l.IconLocation = {exe}; $l.Save();",
+        menu = start_menu_ps(),
         exe = q(&exe.display().to_string()),
         dir = q(&dir.display().to_string()),
     );
@@ -277,48 +480,62 @@ fn do_install(r: &Reporter, desktop: bool) -> Result<String, String> {
     let _ = ps(&script);
     r.step("engine", 86.0);
 
-    // 4. motor: tarea programada + arranque con Windows. Ya somos administrador: no sale otro aviso de UAC.
+    // 4. motor: tarea programada + arranque con Windows. Con administrador, ya aceptado: no sale otro aviso de UAC.
+    // Sin él, la tarea corre con los permisos del usuario (zdge.py install lo decide).
     let py = dir.join("runtime").join("python.exe");
     if !py.is_file() {
         return Err("runtime".into());
     }
-    let code = run_hidden(&py, &["-B", "zdge.py", "install"], Some(&dir))?;
-    if code != 0 {
-        return Err(format!("engine:{code}"));
-    }
+    // el Programador de tareas a veces está ocupado (actualizaciones de Windows, otro instalador): se reintenta
+    retry("motor", 3, || match run_hidden_for(&py, &["-B", "zdge.py", "install"], Some(&dir), Duration::from_secs(90))? {
+        0 => Ok(()),
+        c => Err(format!("engine:{c}")),
+    })?;
     r.step("done", 100.0);
     Ok(dir.display().to_string())
 }
 
 fn do_uninstall(r: &Reporter, keep_data: bool) -> Result<String, String> {
+    let res = uninstall_steps(r, keep_data);
+    match &res {
+        Ok(_) => log("desinstalación completa"),
+        Err(e) => log(&format!("desinstalación fallida: {e}")),
+    }
+    res
+}
+
+fn uninstall_steps(r: &Reporter, keep_data: bool) -> Result<String, String> {
     leave_dir();
     let dir = install_dir();
+    log(&format!("=== ZDGE {VERSION}: desinstalar {}", dir.display()));
     r.step("restore", 5.0);
     // con un juego abierto también: `zdge stop`/`uninstall` devuelven apps y servicios antes de tocar nada
     let py = dir.join("runtime").join("python.exe");
     if py.is_file() {
         // quita la tarea y el arranque y restaura cualquier sesión que hubiera quedado a medias
-        let _ = run_hidden(&py, &["-B", "zdge.py", "uninstall"], Some(&dir));
+        let _ = run_hidden_for(&py, &["-B", "zdge.py", "uninstall"], Some(&dir), Duration::from_secs(90));
     }
     r.step("stop", 35.0);
     let _ = run_hidden(sys32("taskkill.exe"), &["/F", "/T", "/IM", "ZDGE.exe"], None);
     kill_from_dir(&dir);
     thread::sleep(Duration::from_millis(500));
     r.step("files", 50.0);
-    if let Err(e) = remove_dir_retry(&dir) {
-        if has_files(&dir) {
-            return Err(e);
+    if remove_dir_retry(&dir).is_err() {
+        // lo que siga en uso se aparta y se borra al reiniciar: la desinstalación termina igual
+        if clear_dir(&dir).is_err() {
+            delete_tree_on_reboot(&dir);
         }
         // todo lo de ZDGE ya se borró y solo queda la carpeta vacía, retenida por otro programa: se termina de
         // desinstalar (accesos directos y registro) y la carpeta se va sola en cuanto la suelte
         remove_dir_later(&dir);
     }
-    let _ = ps(
-        "Remove-Item -LiteralPath (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\ZDGE.lnk') -ErrorAction SilentlyContinue; \
+    let _ = ps(&format!(
+        "Remove-Item -LiteralPath {} -ErrorAction SilentlyContinue; \
          Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ZDGE.lnk') -ErrorAction SilentlyContinue",
-    );
+        start_menu_ps()
+    ));
     r.step("registry", 80.0);
-    let _ = run_hidden(sys32("reg.exe"), &["delete", UNINSTALL_KEY, "/f"], None);
+    let _ = run_hidden(sys32("reg.exe"), &["delete", uninstall_key(), "/f"], None);
     if !keep_data {
         if let Some(d) = data_dir() {
             let _ = remove_dir_retry(&d);
@@ -367,6 +584,7 @@ fn info() -> Value {
         // solo para capturas del modo demostración: abre directamente una pantalla y un idioma
         "view": if mode() == "demo" { arg_value("--view") } else { None },
         "lang": arg_value("--lang"),
+        "log": log_path().display().to_string(),
     })
 }
 
@@ -429,7 +647,7 @@ fn relaunch_from_temp() -> bool {
 fn schedule_self_delete() {
     if let Ok(me) = env::current_exe() {
         let cmd = format!("ping 127.0.0.1 -n 3 > nul & del /f /q \"{}\"", me.display());
-        let _ = Command::new(sys32("cmd.exe")).args(["/c", &cmd]).creation_flags(NO_WINDOW | DETACHED).spawn();
+        let _ = Command::new(sys32("cmd.exe")).args(["/c", &cmd]).creation_flags(NO_WINDOW).spawn(); // ver remove_dir_later
     }
 }
 

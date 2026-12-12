@@ -48,6 +48,7 @@ import dpc
 import games
 import gamemode
 import native
+import netopt
 import noise
 import pacing
 import paths
@@ -207,7 +208,7 @@ def cmd_blame(a) -> None:
     gamemode.restore_file(state)
     game_cpus, _ = gamemode.resolve_cpus(cfg)
     never, lib = gamemode.never_list(cfg), games.Library(cfg)
-    if any((p.info["name"] or "").lower() in lib.names for p in psutil.process_iter(["name"])):
+    if any(q.name.lower() in lib.names for q in native.procs().values()):  # sin abrir el juego
         sys.exit("Hay un juego abierto: `blame` congela programas y no debe usarse con un antitrampas activo.")
     ancestors = {pp.pid for pp in psutil.Process().parents()}  # nunca congelar la terminal que nos ejecuta
     apps = noise.noisy_apps(lambda p: gamemode.eligible(p, never, ancestors, lib), top=a.top)
@@ -241,9 +242,9 @@ def cmd_blame(a) -> None:
 
 
 def _frames(path: str) -> list[float]:
-    """Frametimes de la partida (sin pausas ni ventanas del limitador de Fortnite), como en el informe de sesión."""
+    """Captura íntegra: el benchmark no elimina tirones ni adivina menús por FPS."""
     p = Path(path)
-    return bench.gameplay(bench.load_frametimes(p), bench.caps_for(bench.csv_app(p)))
+    return bench.load_frametimes(p)
 
 
 TIMER_FILE = DATA / "timer.json"
@@ -360,11 +361,11 @@ def cmd_pacing(a) -> None:
               else _recent_csvs(a.game or "", a.sessions))
     if not groups:
         sys.exit("No hay sesiones válidas con CSV de PresentMon. Juega una partida con ZDGE activo.")
-    for game, paths in groups.items():
+    for game, files in groups.items():
         ft, modes, busy = [], {}, {"cpu": [], "gpu": []}
-        for p in paths:
+        for p in files:
             f, m, b = bench.load_frames(p)
-            ft += bench.gameplay(f, bench.caps_for(game))
+            ft += f  # no inferir menús ni eliminar tirones por duración/FPS
             for k, v in m.items():
                 modes[k] = modes.get(k, 0) + v
             busy["cpu"] += b["cpu"]
@@ -372,7 +373,7 @@ def cmd_pacing(a) -> None:
         if len(ft) < 1000:
             continue
         p = pacing.analyze(ft, hz, game)
-        print(f"\n{game} · {len(paths)} sesión(es), {sum(ft) / 60000:.0f} min de partida · "
+        print(f"\n{game} · {len(files)} sesión(es), {sum(ft) / 60000:.0f} min de partida · "
               f"avg {1000 * len(ft) / sum(ft):.0f} FPS")
         print(pacing.render(p, modes))
         if neck := pacing.render_bottleneck(pacing.bottleneck(busy)):
@@ -387,6 +388,7 @@ def cmd_pacing(a) -> None:
 
 
 FIX_BACKUP = DATA / "fixes_backup.json"
+NET_BACKUP, NET_RESULT = DATA / "net_backup.json", DATA / "net_result.json"
 
 
 def cmd_ui(a) -> None:
@@ -505,6 +507,28 @@ def cmd_fix(a) -> None:
     print(f"Copia en {FIX_BACKUP}. Reinicia Windows para que surta efecto en todos los procesos.")
 
 
+def cmd_net(a) -> None:
+    """Red: ver lo que se puede mejorar, aplicarlo (con copia) o dejarlo todo como estaba. La interfaz lo lanza
+    elevado y lee el resultado de data/net_result.json."""
+    if a.undo:
+        need_admin()
+        res = {"action": "undo", **netopt.undo(NET_BACKUP)}
+    elif a.apply:
+        need_admin()
+        items = netopt.plan(netopt.scan(), netopt.played_games(DATA / "sessions.jsonl"))
+        res = {"action": "apply", **(netopt.apply(items, NET_BACKUP) if items else
+                                     {"ok": True, "reverted": False, "done": [], "errors": []})}
+    else:
+        items = netopt.plan(netopt.scan(), netopt.played_games(DATA / "sessions.jsonl"))
+        print("Nada que mejorar en la red de este PC." if not items else
+              "Se puede mejorar:\n  " + "\n  ".join(f"{i['title']}: {i['why']}" for i in items) +
+              "\n\nAplicar (con copia): python zdge.py net --apply  · deshacer: python zdge.py net --undo")
+        return
+    res["ts"] = time.time()
+    paths.atomic_json(NET_RESULT, res)
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+
+
 def cmd_auto(a) -> None:
     """Un clic: prepara todo lo que falte, diagnostica, y deja el modo juego esperando cualquier juego."""
     if not native.is_admin():
@@ -533,9 +557,14 @@ TASK = "ZDGE"
 LOG = DATA / "zdge.log"
 
 
-def _ps(script: str) -> int:
-    return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-                          creationflags=subprocess.CREATE_NO_WINDOW).returncode
+def _ps(script: str, timeout: float = 60) -> int:
+    """PowerShell sin ventana. El módulo de tareas usa WMI, que a veces no contesta: tras `timeout` s cuenta como
+    fallo (cmd_install pasa entonces a schtasks.exe)."""
+    try:
+        return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                               script], creationflags=subprocess.CREATE_NO_WINDOW, timeout=timeout).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
 
 
 def _q(s) -> str:
@@ -576,8 +605,9 @@ def cmd_service(a) -> None:
             if why == UPDATED:
                 if parent:
                     sys.exit(EXIT_UPDATED)  # ZDGE.exe --engine lo vuelve a lanzar
+                # solo CREATE_NO_WINDOW: junto a DETACHED_PROCESS Windows lo ignora y lo que lance sin consola abre una
                 subprocess.Popen([sys.executable, str(ROOT / "zdge.py"), "service"], cwd=ROOT,
-                                 creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS)
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
             return
         except SystemExit as e:
             if e.code == EXIT_UPDATED:
@@ -601,8 +631,10 @@ def _alive(pid: int, ctime: float) -> bool:
 
 def cmd_install(a) -> None:
     """Deja ZDGE activo ya y en cada inicio de sesión, sin ventanas. Lo único que se ve es el aviso de UAC de quien
-    lo instala. Se apaga en Administrador de tareas › Aplicaciones de arranque › ZDGE."""
-    need_admin()
+    lo instala. Se apaga en Administrador de tareas › Aplicaciones de arranque › ZDGE.
+    Sin administrador (un PC del trabajo o de la escuela, sin la contraseña) también: la tarea corre con los permisos
+    del usuario y el motor se salta solo lo que necesita administrador."""
+    level = "Highest" if native.is_admin() else "Limited"
     app = ROOT / "ZDGE.exe"
     pyw = Path(sys.executable).with_name("pythonw.exe")
     pyw = pyw if pyw.exists() else Path(sys.executable)
@@ -614,12 +646,15 @@ def cmd_install(a) -> None:
 $u = "$env:USERDOMAIN\\$env:USERNAME"
 Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue
 $a = New-ScheduledTaskAction -Execute {_q(exe)} -Argument {_q(arg)} -WorkingDirectory {_q(ROOT)}
-$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest
+$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel {level}
 $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
      -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
 Register-ScheduledTask -TaskName {_q(TASK)} -Action $a -Principal $p -Settings $s -Force | Out-Null""")
-    if rc:
-        sys.exit("No se pudo registrar la tarea programada.")
+    if rc and _schtasks_create(exe, arg, native.is_admin()) != 0:
+        if native.is_admin():
+            sys.exit("No se pudo registrar la tarea programada.")
+        # sin permisos para el Programador de tareas (política del equipo): ZDGE.exe --start lanza el motor él mismo
+        print("Sin tarea programada: el motor arrancará desde la entrada de inicio.", file=sys.stderr)
     autostart.register(app, fresh=True)
     time.sleep(1)  # el motor anterior (si lo había) acaba de cerrarse; el nuevo deja todo en orden al arrancar
     autostart.start_task()
@@ -627,13 +662,44 @@ Register-ScheduledTask -TaskName {_q(TASK)} -Action $a -Principal $p -Settings $
           f"Apagar: Administrador de tareas › Aplicaciones de arranque › ZDGE › Deshabilitar.")
 
 
+def task_xml(exe, arg: str, user: str, admin: bool = True) -> str:
+    """La misma tarea que registra cmd_install, en el XML del Programador de tareas."""
+    from xml.sax.saxutils import escape as e
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals><Principal id="Author"><UserId>{e(user)}</UserId><LogonType>InteractiveToken</LogonType>
+    <RunLevel>{"HighestAvailable" if admin else "LeastPrivilege"}</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>
+  <Actions Context="Author"><Exec><Command>{e(str(exe))}</Command><Arguments>{e(arg)}</Arguments>
+    <WorkingDirectory>{e(str(ROOT))}</WorkingDirectory></Exec></Actions>
+</Task>
+"""
+
+
+def _schtasks_create(exe, arg: str, admin: bool = True) -> int:
+    """Plan B de cmd_install: en algunos PCs el módulo ScheduledTasks de PowerShell falla (WMI/CIM dañado o
+    bloqueado) aunque el Programador de tareas funciona. schtasks.exe no depende de él."""
+    import tempfile
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip("\\")
+    with tempfile.TemporaryDirectory() as d:
+        xml = Path(d) / "zdge-task.xml"
+        xml.write_text(task_xml(exe, arg, user, admin), encoding="utf-16")
+        try:
+            rc = subprocess.run(["schtasks", "/Create", "/TN", TASK, "/XML", str(xml), "/F"], capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=60).returncode
+        except (OSError, subprocess.SubprocessError):
+            rc = 1
+    print(f"schtasks /Create: {rc}", file=sys.stderr)
+    return rc
+
+
 def cmd_start(a) -> None:
-    need_admin()
     sys.exit(_ps(f"Start-ScheduledTask -TaskName {_q(TASK)}"))
 
 
 def cmd_stop(a) -> None:
-    need_admin()
     _ps(f"Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue")
     time.sleep(1)
     cmd_restore(a)  # la tarea muere sin limpiar: se devuelven procesos y servicios a su estado
@@ -641,7 +707,6 @@ def cmd_stop(a) -> None:
 
 
 def cmd_uninstall(a) -> None:
-    need_admin()
     _ps(f"Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue; "
         f"Unregister-ScheduledTask -TaskName {_q(TASK)} -Confirm:$false -ErrorAction SilentlyContinue")
     autostart.unregister()
@@ -705,6 +770,9 @@ def main() -> None:
     ip.add_argument("--tune-status", action="store_true")
     ip.add_argument("--tune-stop", action="store_true")
     sub.add_parser("dpc").add_argument("--seconds", type=float, default=10)
+    np2 = sub.add_parser("net")
+    np2.add_argument("--apply", action="store_true")
+    np2.add_argument("--undo", action="store_true")
     fp = sub.add_parser("fix")
     fp.add_argument("--apply", action="store_true")
     fp.add_argument("--undo", action="store_true")
@@ -714,7 +782,7 @@ def main() -> None:
     a = ap.parse_args()
     {"baseline": cmd_baseline, "audit": cmd_audit, "clean": cmd_clean, "watch": cmd_watch,
      "restore": cmd_restore, "doctor": cmd_doctor, "noise": cmd_noise, "blame": cmd_blame,
-     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "irq": cmd_irq, "dpc": cmd_dpc, "ui": cmd_ui, "service": cmd_service,
+     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "net": cmd_net, "irq": cmd_irq, "dpc": cmd_dpc, "ui": cmd_ui, "service": cmd_service,
      "install": cmd_install, "uninstall": cmd_uninstall, "start": cmd_start, "stop": cmd_stop}[a.cmd](a)
 
 

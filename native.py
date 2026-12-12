@@ -58,6 +58,18 @@ def set_eco_qos(pid: int, on: bool) -> bool:
     return _proc_info(pid, _ProcessPowerThrottling, _PPT(1, 0x1 if on else 0, 0x1 if on else 0), True)
 
 
+def get_power_throttling(pid: int) -> list[int] | None:
+    """Exact control/state masks; unavailable on some Windows builds."""
+    state = _PPT(1, 0, 0)
+    if not _proc_info(pid, _ProcessPowerThrottling, state, False):
+        return None
+    return [state.ControlMask, state.StateMask]
+
+
+def set_power_throttling(pid: int, state: list[int]) -> bool:
+    return _proc_info(pid, _ProcessPowerThrottling, _PPT(1, *state), True)
+
+
 def get_memory_priority(pid: int) -> int | None:
     v = wintypes.ULONG()
     return v.value if _proc_info(pid, _ProcessMemoryPriority, v, False) else None
@@ -686,6 +698,141 @@ class ProcSampler:
         if len(self.names) > 4 * len(seen):
             self.names = {k: v for k, v in self.names.items() if k in seen}
         return out
+
+
+# --- Procesos SIN abrir handles. psutil.Process(pid), process_iter(), pid_exists(), create_time() y cpu_times()
+# llaman a OpenProcess sobre cada proceso (también el juego y su antitrampas). Esto lee lo mismo del kernel con
+# NtQuerySystemInformation, que no abre ningún proceso: es lo que ven el Administrador de tareas y los antitrampas
+# como "lectura del sistema", no como acceso a su proceso.
+_EPOCH_100NS = 116444736000000000  # 1601-01-01 -> 1970-01-01
+
+
+class Proc(tuple):
+    """(pid, ppid, ctime, name, cpu_s, ctx, wset, prio). ctime en segundos Unix, como psutil.create_time(); prio es
+    la prioridad base (8 = normal, 10 = por encima de lo normal, 13 = alta)."""
+    __slots__ = ()
+    pid = property(lambda s: s[0])
+    ppid = property(lambda s: s[1])
+    ctime = property(lambda s: s[2])
+    name = property(lambda s: s[3])
+    cpu = property(lambda s: s[4])
+    ctx = property(lambda s: s[5])
+    wset = property(lambda s: s[6])
+    prio = property(lambda s: s[7])
+
+
+_proc_buf = [1 << 20, None]
+
+
+def procs() -> dict[int, Proc]:
+    """{pid: Proc} de todo el sistema en una sola llamada (SystemProcessInformation), sin tocar ningún proceso."""
+    n, buf = _proc_buf
+    ret = wintypes.ULONG()
+    while True:
+        if buf is None or len(buf) < n:
+            buf = ctypes.create_string_buffer(n)
+        st = _nt.NtQuerySystemInformation(5, buf, n, ctypes.byref(ret))
+        if st == -1073741820:  # STATUS_INFO_LENGTH_MISMATCH
+            n = max(n * 2, ret.value + 65536)
+            continue
+        if st:
+            raise OSError(f"NtQuerySystemInformation(5) = {st & 0xFFFFFFFF:#x}")
+        break
+    _proc_buf[:] = [n, buf]
+    raw, base, off, out = buf.raw, ctypes.addressof(buf), 0, {}
+    while True:
+        nxt, nthreads = struct.unpack_from("<II", raw, off)
+        ct, ut, kt = struct.unpack_from("<qqq", raw, off + 0x20)
+        pid, ppid = struct.unpack_from("<QQ", raw, off + 0x50)
+        wset, prio = struct.unpack_from("<Q", raw, off + 0x90)[0], struct.unpack_from("<i", raw, off + 0x48)[0]
+        ln, ptr = struct.unpack_from("<H", raw, off + 0x38)[0], struct.unpack_from("<Q", raw, off + 0x40)[0]
+        name = raw[ptr - base:ptr - base + ln].decode("utf-16-le", "replace") if ptr and ln else (
+            "System Idle Process" if pid == 0 else "System")
+        # SYSTEM_THREAD_INFORMATION (0x50 bytes) justo después de los 0x100 del proceso; ContextSwitches @0x40
+        ctx = sum(struct.unpack_from("<I", raw, off + 0x100 + 0x50 * i + 0x40)[0] for i in range(nthreads))
+        out[pid] = Proc((pid, ppid, (ct - _EPOCH_100NS) / 1e7 if ct else 0.0, name, (ut + kt) / 1e7, ctx, wset, prio))
+        if not nxt:
+            break
+        off += nxt
+    return out
+
+
+class _SPII(ctypes.Structure):  # SYSTEM_PROCESS_ID_INFORMATION
+    _fields_ = [("ProcessId", ctypes.c_void_p), ("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT),
+                ("Buffer", ctypes.c_void_p)]
+
+
+def image_path(pid: int) -> str:
+    """Ruta del .exe (C:\\...) sin abrir el proceso (SystemProcessIdInformation, la que usa el Administrador de
+    tareas). "" si no existe o no se puede leer."""
+    if pid in (0, 4):
+        return ""
+    size = 1024
+    for _ in range(3):
+        name = ctypes.create_unicode_buffer(size // 2)
+        info = _SPII(pid, 0, size, ctypes.cast(name, ctypes.c_void_p))
+        st = _nt.NtQuerySystemInformation(88, ctypes.byref(info), ctypes.sizeof(info), None)
+        if st == -1073741820 and info.MaximumLength > size:
+            size = info.MaximumLength
+            continue
+        if st:
+            return ""
+        return _dos_path(name.value[:info.Length // 2])
+    return ""
+
+
+_dos_map: dict[str, str] = {}
+
+
+def _dos_path(nt: str) -> str:
+    r"""\Device\HarddiskVolume3\x.exe -> C:\x.exe."""
+    if not nt.startswith("\\Device\\"):
+        return nt
+    if not _dos_map:
+        buf = ctypes.create_unicode_buffer(1024)
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            if _k32.QueryDosDeviceW(f"{letter}:", buf, 1024):
+                _dos_map[buf.value] = f"{letter}:"
+    for dev, drive in _dos_map.items():
+        if nt.startswith(dev + "\\"):
+            return drive + nt[len(dev):]
+    return nt
+
+
+_k32.QueryDosDeviceW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+
+
+class Ref:
+    """Un proceso identificado por (pid, hora de creación) que NUNCA se abre: lo que ZDGE guarda del juego.
+    Responde a lo mismo que se le pedía a psutil.Process (pid, name, exe, create_time, is_running)."""
+
+    def __init__(self, pid: int, table: dict[int, Proc] | None = None):
+        p = (table if table is not None else procs()).get(pid)
+        if p is None or not pid:
+            raise ProcessLookupError(pid)
+        self.pid, self._ctime, self._name, self._exe = pid, p.ctime, p.name, None
+
+    def name(self) -> str:
+        return self._name
+
+    def exe(self) -> str:
+        if self._exe is None:
+            self._exe = image_path(self.pid)
+        return self._exe
+
+    def create_time(self) -> float:
+        return self._ctime
+
+    def base_priority(self) -> int | None:
+        p = procs().get(self.pid)
+        return p.prio if p is not None and abs(p.ctime - self._ctime) < 0.01 else None
+
+    def is_running(self, table: dict[int, Proc] | None = None) -> bool:
+        p = (table if table is not None else procs()).get(self.pid)
+        return p is not None and abs(p.ctime - self._ctime) < 0.01
+
+    def __repr__(self) -> str:
+        return f"Ref(pid={self.pid}, name={self._name!r})"
 
 
 # ---------------------------------------------------------------- ¿hay un juego en pantalla? (detección genérica)
