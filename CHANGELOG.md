@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-12
+
+### Added
+
+- Overview: "Your games", with a Play button on each installed game. It opens straight from its store, without the
+  store's library: Steam (`steam://rungameid`), Epic (silent launch), Riot Client (`--launch-product=valorant`),
+  Battle.net, Ubisoft Connect and Xbox; other games open their own .exe. Games open with your normal rights, never
+  as administrator. If the store asks you to sign in (Riot without "Stay signed in"), the card says so: ZDGE never
+  stores passwords. A game that is already open says so instead of opening twice.
+
+### Fixed
+
+- Matches showed a single match: it opened filtered to the game of your last match. It now opens on all games.
+- Installs without administrator kept the match history inside the program folder, and every update wiped it. Data
+  now lives in `%LOCALAPPDATA%\ZDGE`; the installer saves any history it finds before emptying a folder, and the
+  engine merges matches recorded by other ZDGE copies (source folder, portable, older installs) without duplicates.
+- Game detection: launchers that ship next to the game (`dowser.exe`, `PlayGTAV.exe`, `start_protected_game.exe`,
+  `ffxivboot.exe`), error reporters and the Epic overlay are no longer taken for games. A program recognised only by
+  its folder must also draw with the GPU. An unknown full-screen program needs about 16 seconds (was 6) and is
+  remembered as a game only after a 3-minute session with measured FPS. Titles such as "Apparition" or "Galaxy on
+  Fire" are no longer discarded as apps.
+
 ## [1.2.8] - 2026-12-12
 
 ### Fixed
