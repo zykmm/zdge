@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-13
+
+### Fixed
+
+- Ctrl+Shift+O did nothing in a match unless the overlay was already on in the Monitor: it only hid a visible
+  overlay. It now turns the overlay on and off during the match, instantly, and the Monitor switch follows. ZDGE
+  registers the shortcut only while a game runs, so other apps keep it the rest of the time.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
