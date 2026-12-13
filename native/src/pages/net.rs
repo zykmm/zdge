@@ -20,6 +20,8 @@ pub struct NetState {
     pub testing: bool,
     pub test: Option<Value>,
     pub test_err: String,
+    pub checking: bool, // «Volver a revisar» en curso
+    pub rechecked: bool, // ya se revisó a mano: se dice el resultado
 }
 
 pub fn enter(app: &App) {
@@ -38,6 +40,7 @@ fn refresh(app: &App) {
     });
     app.call("net_status", json!({}), |st, r| {
         st.net.loading = false;
+        st.net.checking = false;
         match r {
             Ok(v) => st.net.data = Some(v),
             Err(e) => st.net.error = e,
@@ -136,7 +139,7 @@ fn item(en: bool, i: &Value) -> NetItem {
         ),
         _ => (s(i, "title").to_string(), String::new()),
     };
-    NetItem { title: title.into(), why: why.into() }
+    NetItem { title: title.into(), why: why.into(), drift: b(i, "drift") }
 }
 
 /// Una fila por ajuste, salvo la prioridad de los juegos: una sola fila con todos.
@@ -151,6 +154,7 @@ fn rows(en: bool, items: &[Value]) -> Vec<NetItem> {
         let mut first = item(en, items.iter().find(|i| s(i, "kind") == "qos").unwrap());
         first.title = t(en, &format!("Network priority for your games ({})", games.join(", ")),
                         &format!("Prioridad de red para tus juegos ({})", games.join(", "))).into();
+        first.drift = items.iter().any(|i| s(i, "kind") == "qos" && b(i, "drift"));
         out.push(first);
     }
     out
@@ -267,9 +271,35 @@ pub fn render(ui: &AppWindow, st: &State) {
         }
         .into(),
     );
-    let (res, ok) = n.result.as_ref().map(|r| result_text(en, r)).unwrap_or_default();
+    let drift = data.map(|v| numz(v, "drift") as usize).unwrap_or(0);
+    let applied_n = data.map(|v| arr(v, "applied").len()).unwrap_or(0);
+    d.set_checking(n.checking);
+    d.set_checked(match data.map(|v| numz(v, "checked")).filter(|c| *c > 0.0) {
+        Some(c) => {
+            let ago = (crate::fmt::now() - c).max(0.0);
+            if ago < 60.0 {
+                t(en, "Checked just now", "Revisado ahora mismo")
+            } else {
+                let m = (ago / 60.0).round() as i64;
+                t(en, &format!("Checked {m} min ago"), &format!("Revisado hace {m} min"))
+            }
+        }
+        None => String::new(),
+    }.into());
+    let (res, ok) = if n.busy.is_none() && n.result.is_none() && drift > 0 {
+        (t(en, &format!("{drift} setting(s) changed outside ZDGE (by hand, a driver or a Windows update). Press «Optimize network» to apply them again."),
+           &format!("{drift} ajuste(s) se cambiaron fuera de ZDGE (a mano, un driver o una actualización de Windows). Pulsa «Optimizar red» para volver a aplicarlos.")), false)
+    } else if n.busy.is_none() && n.result.is_none() && n.rechecked {
+        if applied_n > 0 {
+            (t(en, "Checked: everything is still as ZDGE left it.", "Revisado: todo sigue como lo dejó ZDGE."), true)
+        } else {
+            (t(en, "Checked: nothing has changed.", "Revisado: no ha cambiado nada."), true)
+        }
+    } else {
+        n.result.as_ref().map(|r| result_text(en, r)).unwrap_or_default()
+    };
+    d.set_result_ok(ok || res.is_empty());
     d.set_result(res.into());
-    d.set_result_ok(ok || n.result.is_none());
     d.set_testing(n.testing);
     let router = n.test.as_ref().and_then(|v| v.get("router"));
     let net = n.test.as_ref().and_then(|v| v.get("internet"));
@@ -304,4 +334,21 @@ pub fn bind(ui: &AppWindow, app: &App) {
     d.on_undo(move || request(&a, "undo"));
     let a = app.clone();
     d.on_test(move || test(&a));
+    let a = app.clone();
+    d.on_recheck(move || {
+        let busy = {
+            let mut st = a.st.lock().unwrap();
+            let busy = st.net.checking || st.net.busy.is_some();
+            if !busy {
+                st.net.checking = true;
+                st.net.rechecked = true;
+                st.net.result = None;
+            }
+            busy
+        };
+        if !busy {
+            a.repaint();
+            refresh(&a);
+        }
+    });
 }

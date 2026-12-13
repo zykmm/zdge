@@ -153,6 +153,8 @@ fn remove_app(app: &App, list: &str, k: usize) {
 }
 
 /// Las apps que se pueden añadir ahora mismo (filtradas por la búsqueda).
+const PICK_MAX: usize = 18;
+
 fn picker_list(st: &State) -> Vec<&Value> {
     let c = settings(st);
     let (fk, gk) = (keys(&c, "freeze_apps"), keys(&c, "games"));
@@ -318,14 +320,18 @@ pub fn render(ui: &AppWindow, st: &State) {
         let n = s(p, "name").to_lowercase();
         !b(p, "protected") && !b(p, "has_window") && !fk.contains(&n) && !gk.contains(&n) && !anticheat(&n)
     }).count();
-    d.set_picker_more(if !q.is_empty() || hidden == 0 {
+    let over = list.len().saturating_sub(PICK_MAX);
+    d.set_picker_more(if over > 0 {
+        t(en, &format!("{over} more: type in the search box to find them"), &format!("{over} más: escribe en el buscador para encontrarlas"))
+    } else if !q.is_empty() || hidden == 0 {
         String::new()
     } else if g.all {
         t(en, "Show only apps with a window", "Ver solo apps con ventana")
     } else {
         t(en, &format!("Also show {hidden} processes without a window"), &format!("Ver también {hidden} procesos sin ventana"))
     }.into());
-    d.set_picker(model(list.iter().map(|p| {
+    // sin lista con scroll propio dentro de la página (se queda con la rueda del ratón): los primeros, y el buscador
+    d.set_picker(model(list.iter().take(PICK_MAX).map(|p| {
         let n = s(p, "name");
         let title = if s(p, "title").is_empty() { n.to_string() } else { s(p, "title").to_string() };
         chip(st, n, title, format!("{n} · {}", mem(numz(p, "memory"), en)))

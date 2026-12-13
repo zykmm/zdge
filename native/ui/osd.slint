@@ -1,0 +1,82 @@
+// El overlay en el juego (como el de MSI Afterburner/RivaTuner, sin inyectar nada): «Columna precisa». Etiqueta a la
+// izquierda, cifra alineada a la derecha (el borde derecho no se mueve cuando cambian los números), separadores finos
+// entre grupos y los FPS en lima. Ancho fijo: el panel no salta. Ventana por capas que no recibe clics ni se activa
+// (card.rs). Solo se redibuja cuando cambia un dato (dos veces por segundo). GPL-3.0-only.
+import { Theme } from "theme.slint";
+
+// big: la fila de los FPS; sep: separador fino encima (empieza otro grupo); graph: aquí va la línea de fotogramas
+export struct OsdLine { label: string, value: string, unit: string, warn: bool, big: bool, sep: bool, live: bool }
+
+export component OsdPanel inherits Window {
+    in property <[OsdLine]> lines;
+    in property <bool> show-graph;
+    in property <string> graph;           // tiempo de fotograma de los últimos 3 s, viewbox 1000 × 100
+    in property <string> spikes;
+    in property <string> note;            // por qué aún no hay FPS («Esperando fotogramas…», sin administrador)
+    in property <string> corner: "tl";
+    in property <bool> hidden;
+    in property <string> keys;            // el atajo: se enseña al aparecer y se desvanece
+    in property <bool> hint;
+    title: "ZDGE";
+    no-frame: true;
+    always-on-top: true;
+    width: 280px; height: 460px;
+    background: transparent;
+    default-font-family: "Archivo";
+
+    panel := Rectangle {
+        width: 178px; height: lay.preferred-height;
+        x: root.corner == "tr" || root.corner == "br" ? parent.width - self.width : 0px;
+        y: root.corner == "bl" || root.corner == "br" ? parent.height - self.height : 0px;
+        border-radius: 6px;
+        background: #000000ba;
+        opacity: root.hidden ? 0 : 1;
+        animate opacity { duration: 160ms; }
+        lay := VerticalLayout {
+            padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 3px;
+            for l in root.lines: VerticalLayout {
+                spacing: 3px;
+                if l.sep: Rectangle { height: 1px; background: #ffffff1a; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: l.label; width: 50px;
+                        color: #b0b0b0; font-size: 9.5px; font-weight: 800; letter-spacing: 1px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: l.value; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center;
+                        color: l.big ? (l.live ? Theme.volt : #ffffff4d) : l.warn ? Theme.amber : #ffffff;
+                        font-family: l.big ? "Archivo Display" : "Archivo";
+                        font-size: l.big ? 26px : 14px; font-weight: l.big ? 900 : 700;
+                    }
+                    // ancho fijo: todas las cifras comparten el mismo borde derecho, sea cual sea la unidad
+                    Text {
+                        text: l.unit; width: l.big ? 0px : 22px; color: #bdbdbd; font-size: 10.5px; vertical-alignment: center;
+                    }
+                }
+            }
+            if root.note != "": Text { text: root.note; color: #ffffff99; font-size: 10.5px; wrap: word-wrap; }
+            if root.show-graph && root.graph != "": Rectangle {
+                height: 16px;
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 1000; viewbox-height: 100; fit: fill;
+                    commands: root.graph; stroke: #d4ff3dcc; stroke-width: 1px;
+                }
+                if root.spikes != "": Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 1000; viewbox-height: 100; fit: fill;
+                    commands: root.spikes; stroke: Theme.amber; stroke-width: 1.4px;
+                }
+            }
+            if root.keys != "": Text {
+                text: root.keys; color: #ffffff66; font-size: 9px;
+                opacity: root.hint ? 1 : 0;
+                animate opacity { duration: 900ms; }
+                height: root.hint ? 12px : 0px;
+                animate height { duration: 600ms; easing: ease-in-out; }
+            }
+        }
+    }
+}

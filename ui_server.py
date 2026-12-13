@@ -177,6 +177,19 @@ def _cpu_loop() -> None:
         CPU["pct"] = psutil.cpu_percent(None)
 
 
+_MONITOR = None
+
+
+def mon_sample(a=None):
+    """Monitor: las muestras desde `since` (una por segundo; sensors.Monitor guarda 15 min y sigue grabando la
+    partida aunque la ventana esté tapada por el juego)."""
+    global _MONITOR
+    if _MONITOR is None:
+        import sensors
+        _MONITOR = sensors.Monitor(DATA / "live.json", DATA / "live.want", ping=lambda: PING["ms"])
+    return _MONITOR.latest(float((a or {}).get("since") or 0))
+
+
 def system_stats(_a):
     vm, disk = psutil.virtual_memory(), psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
     gpu, gpu_temp = NVML.read()
@@ -206,8 +219,8 @@ def _settings() -> dict:
     s = json.loads(UI_SETTINGS.read_text(encoding="utf-8")) if UI_SETTINGS.exists() else {}
     games = [{"name": n, "path": ""} for n in cfg.get("targets", [])]
     return {
-        # siempre activo; solo se apaga en Administrador de tareas › Aplicaciones de arranque › ZDGE
-        "enabled": autostart.enabled(),
+        # el botón de encender/apagar de la app y de la bandeja (autostart.is_off)
+        "enabled": not autostart.is_off(),
         "trigger": s.get("trigger", "any_fullscreen"),
         "games": s.get("games", games),
         "profiles": s.get("profiles", []),
@@ -292,7 +305,7 @@ def _runas(args: list[str]) -> bool:
 def _keep_engine() -> None:
     """Lo que hace ZDGE.exe mientras está abierto: Game Mode instalado, al día y en marcha.
     - Primera vez (o versión vieja de la tarea): se instala; único aviso de UAC, y ya queda activo para siempre.
-    - Al abrir la app, o al volver a habilitarlo en el Administrador de tareas: se arranca si no está en marcha.
+    - Al abrir la app, o al encenderlo con el botón: se arranca si no está en marcha. Apagado con el botón, no.
       Si lo cierras con «Finalizar tarea» con la app abierta, no se vuelve a lanzar hasta que la abras de nuevo.
     - Deshabilitado y con una partida a medias sin restaurar: se lanza un momento para dejarlo todo como estaba."""
     app, asked, was_on, fixed = ROOT / "ZDGE.exe", False, None, False
@@ -302,14 +315,14 @@ def _keep_engine() -> None:
                 pass  # First installation is an explicit action in the original UI.
             elif not autostart.task_current():
                 # instalado sin permiso para el Programador de tareas (PC con políticas): se lanza el motor directo
-                if not autostart.task_xml() and autostart.enabled() and not _service_running() and app.exists() \
+                if not autostart.task_xml() and not autostart.is_off() and not _service_running() and app.exists() \
                         and was_on is None:
                     subprocess.Popen([str(app), "--engine"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
                     was_on = True
             else:
                 if app.exists():
                     autostart.register(app)  # corrige la ruta si moviste la carpeta; respeta «Deshabilitado»
-                on, running = autostart.enabled(), _service_running()
+                on, running = not autostart.is_off(), _service_running()
                 if not running and (on and was_on is not True or not on and was_on is None and _leftovers()):
                     autostart.start_task()
                 elif on and running and not fixed:
@@ -377,7 +390,8 @@ def gm_status(_a=None):
             if now and now["since"] >= st.get("started", 0) - 60:  # del log de ESTA sesión
                 phase = now["state"]
     installed = autostart.registered() is not None
-    return {"installed": installed, "enabled": installed and autostart.enabled(), "running": running,
+    return {"installed": installed, "enabled": installed and not autostart.is_off(), "running": running,
+            "autostart": autostart.enabled(),
             "outdated": _engine_outdated(running, svc), "active": active,
             "game": st.get("game") if active else None, "phase": phase,
             "game_name": _pretty(st["game"]) if active else None,
@@ -399,10 +413,26 @@ def gm_state(_a=None):
 
 
 def gm_apply(a):
-    """Guarda los ajustes. Encender/apagar no se hace desde aquí: Game Mode está siempre activo y solo se apaga en
-    Administrador de tareas › Aplicaciones de arranque."""
+    """Guarda los ajustes. Encender/apagar va aparte: gm_power (interruptor de la app y de la bandeja)."""
     _apply_settings(a.get("settings") or {})
     return {"settings": _settings(), "status": gm_status(), "warning": None}
+
+
+def gm_power(a=None):
+    """El botón de encender/apagar Game Mode (app y bandeja). Apagado: el motor lo deja todo como estaba y se cierra
+    en unos segundos (zdge.py stop_when). Encendido: se arranca ya, sin esperar a _keep_engine."""
+    on = bool((a or {}).get("on"))
+    autostart.set_off(not on)
+    if on:
+        if autostart.registered() is None:
+            return gm_install()
+        if not _service_running():
+            app = ROOT / "ZDGE.exe"
+            if autostart.task_current() or autostart.task_xml():
+                autostart.start_task()
+            elif app.exists():  # instalado sin el Programador de tareas (PC con políticas): el motor directo
+                subprocess.Popen([str(app), "--engine"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+    return gm_status()
 
 
 def gm_install(_a=None):
@@ -437,11 +467,19 @@ def net_status(_a=None):
         applied = json.loads(backup.read_text(encoding="utf-8")) if backup.exists() else []
     except ValueError:
         applied = []
-    # lo que ZDGE ya cambió no vuelve a salir como pendiente (sin administrador Windows no siempre deja leerlo)
+    # lo que ZDGE cambió y sigue así sale como aplicado. Si vuelve a hacer falta (lo cambió alguien a mano, el driver
+    # se reinstaló o Windows lo restableció con una actualización), sale otra vez como pendiente, marcado: «Optimizar
+    # red» lo vuelve a aplicar y la copia guarda el valor de antes de la primera vez. Todo esto se lee sin
+    # administrador (propiedades de la tarjeta, registro, plan de energía y QoS); si la lectura falla, el plan sale
+    # vacío y nada se marca por error.
+    fresh = {i["id"]: i for i in items}
     done_ids = {i.get("id") for i in applied}
-    items = [i for i in items if i["id"] not in done_ids]
+    drift = [dict(fresh[i["id"]], drift=True) for i in applied if i.get("id") in fresh]
+    items = [i for i in items if i["id"] not in done_ids] + drift
+    applied = [i for i in applied if i.get("id") not in fresh]
     return {"adapters": d["adapters"], "gateway": d.get("gateway") or None,
             "items": [_net_item(i) for i in items], "applied": [_net_item(i) for i in applied],
+            "drift": len(drift), "checked": time.time(),
             "last": _read_json(DATA / "net_result.json"), "in_game": net_in_game()}
 
 
@@ -472,6 +510,7 @@ def net_in_game(path: Path | None = None) -> dict | None:
 def _net_item(i: dict) -> dict:
     """Los datos, sin frases: la ventana escribe el texto en el idioma elegido."""
     out = {k: i.get(k) for k in ("id", "kind", "adapter", "exe", "name", "title")}
+    out["drift"] = bool(i.get("drift"))
     if i.get("exe"):
         out["game"] = _pretty(i["exe"])
     return out
@@ -994,7 +1033,9 @@ def _scan_step(key: str) -> dict:
             return {"tone": "ok", "text": _b("Activo y vigilando tus juegos", "On and watching for your games")}
         if autostart.registered() is None:
             return {"tone": "warn", "action": "install", "text": _b("Sin activar: actívalo en Inicio", "Not active: turn it on in Overview")}
-        return {"tone": "warn", "text": _b("Apagado en Administrador de tareas › Inicio", "Off in Task Manager › Startup apps")}
+        if autostart.is_off():
+            return {"tone": "warn", "text": _b("Apagado: enciéndelo con el interruptor", "Off: turn it on with the switch")}
+        return {"tone": "warn", "text": _b("Parado: enciéndelo con el interruptor", "Stopped: turn it on with the switch")}
     return {"tone": "info", "text": _b("", "")}
 
 
@@ -1528,6 +1569,8 @@ COMMANDS = {
     "gm_get_status": gm_status,
     "gm_apply": gm_apply,
     "gm_install": gm_install,
+    "gm_power": gm_power,
+    "mon_sample": mon_sample,
     "net_status": net_status,
     "net_apply": net_apply,
     "net_undo": net_undo,

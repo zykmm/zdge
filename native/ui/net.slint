@@ -3,7 +3,7 @@
 import { Theme, L, Icon, CutPanel, Soft, Tag, SectionTitle, Small, Lead, PageTitle, SolidButton, SmallGhost, Spinner,
          Loading, Warn } from "theme.slint";
 
-export struct NetItem { title: string, why: string }
+export struct NetItem { title: string, why: string, drift: bool }
 export struct NetProbe { label: string, sub: string, avg: string, jitter: string, worst: string, loss: string, bad: bool }
 
 export global NetData {
@@ -22,7 +22,10 @@ export global NetData {
     in property <[NetProbe]> probes;
     in property <string> verdict;
     in property <bool> verdict-ok: true;
+    in property <bool> checking;          // «Volver a revisar» en curso
+    in property <string> checked;         // «Revisado hace 3 min»
     callback apply();
+    callback recheck();
     callback undo();
     callback test();
 }
@@ -39,7 +42,11 @@ component ItemRow inherits Rectangle {
                    tint: root.done ? Theme.volt : Theme.ash; width: 18px; height: 18px; } }
         VerticalLayout {
             horizontal-stretch: 1; spacing: 4px; min-width: 0px;
-            Text { text: root.item.title; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: root.item.title; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; horizontal-stretch: 1; }
+                if root.item.drift: VerticalLayout { alignment: start; Tag { text: L.t("CHANGED OUTSIDE ZDGE", "CAMBIADO FUERA DE ZDGE"); kind: "heat"; } }
+            }
             Text { text: root.item.why; color: Theme.ash; font-size: 12.5px; wrap: word-wrap; }
         }
     }
@@ -115,6 +122,17 @@ export component NetPage inherits VerticalLayout {
                         SectionTitle { text: L.t("Network settings", "Ajustes de red"); }
                         Small { text: L.t("Only power saving that causes ping spikes, and priority for your games' packets. Nothing that ZDGE can't undo.",
                                           "Solo el ahorro de energía que provoca picos de ping y la prioridad para los paquetes de tus juegos. Nada que ZDGE no pueda deshacer."); }
+                    }
+                    VerticalLayout {
+                        alignment: start; spacing: 6px;
+                        HorizontalLayout { alignment: end;
+                            SmallGhost {
+                                text: NetData.checking ? L.t("Checking…", "Revisando…") : L.t("Check again", "Volver a revisar");
+                                has-icon: true; icon: @image-url("icons/refresh.svg");
+                                enabled: !NetData.checking && !NetData.busy; clicked => { NetData.recheck(); }
+                            }
+                        }
+                        if NetData.checked != "": Text { text: NetData.checked; color: Theme.graphite; font-size: 12px; horizontal-alignment: right; }
                     }
                 }
                 if NetData.items.length == 0 && NetData.applied.length == 0: HorizontalLayout {

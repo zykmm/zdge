@@ -201,22 +201,35 @@ export component BoostButton inherits Rectangle {
 
 /// La marca de ZDGE: tres carriles; el del juego (lima) cruza en diagonal (logo.jsx).
 export component Mark inherits Rectangle {
+    in property <bool> dim: false; // Game Mode apagado: el logo entero en gris
     in property <color> ink: Theme.paper;
-    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; commands: "M8 8H44L36 20H8Z"; }
-    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; opacity: 0.55; commands: "M48 8H56V20H40Z"; }
-    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: Theme.volt; commands: "M16 26H56L48 38H8Z"; }
-    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; opacity: 0.55; commands: "M8 44H24L16 56H8Z"; }
-    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.ink; commands: "M28 44H56V56H20Z"; }
+    property <color> fg: root.dim ? #6b6b6b : root.ink;
+    property <color> accent: root.dim ? #8a8a8a : Theme.volt;
+    animate fg, accent { duration: 400ms; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.fg; commands: "M8 8H44L36 20H8Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.fg; opacity: 0.55; commands: "M48 8H56V20H40Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.accent; commands: "M16 26H56L48 38H8Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.fg; opacity: 0.55; commands: "M8 44H24L16 56H8Z"; }
+    Path { width: root.width; height: root.height; viewbox-width: 64; viewbox-height: 64; fill: root.fg; commands: "M28 44H56V56H20Z"; }
 }
 
-/// El rotor del instalador. mode: active (rápido), ready (lento), off (quieto), warn (rojo, lento).
+/// El rotor del instalador. mode: active (rápido), ready (lento), spinup (encendiéndose: gira deprisa en verde, como
+/// el instalador mientras instala), off (gris y quieto), warn (rojo, lento).
 /// Solo pide fotogramas mientras gira; quieto («off») no redibuja nada.
 export component Rotor inherits Rectangle {
     in property <string> mode: "ready";
-    property <duration> spin: root.mode == "active" ? 1.8s : root.mode == "warn" ? 20s : 9s;
+    property <duration> spin: root.mode == "spinup" ? 0.8s : root.mode == "active" ? 1.8s : root.mode == "warn" ? 20s : 9s;
     property <float> turns: root.mode == "off" || !Motion.on ? 0 : animation-tick() / root.spin;
     property <string> tone: root.mode == "warn" ? "heat" : "volt";
     width: 160px; height: 160px;
+    // encendiéndose: halo lima que late, como el instalador mientras trabaja
+    Rectangle {
+        width: root.width * 1.5; height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, #d4ff3d40 0%, #d4ff3d14 45%, #d4ff3d00 70%);
+        opacity: root.mode == "spinup" ? 0.55 + 0.45 * Math.sin(root.turns * 0.9 * 360deg) : 0;
+        animate opacity { duration: 300ms; }
+    }
     Image {
         width: root.width; height: root.height; source: @image-url("img/rotor-outer.svg");
         transform-rotation: -root.turns / 1.8 * 360deg;
@@ -231,6 +244,8 @@ export component Rotor inherits Rectangle {
     Image {
         width: root.width; height: root.height; source: @image-url("img/rotor-fast.svg");
         transform-rotation: root.turns * 3 * 360deg;
+        opacity: root.mode == "off" ? 0.25 : 1;
+        animate opacity { duration: 400ms; }
     }
     Image {
         width: root.width; height: root.height;
@@ -334,6 +349,7 @@ export component HeroCopy inherits VerticalLayout {
     in property <bool> show-outdated;
     callback run(string);
     callback go(string);
+    callback scan();
     alignment: start;
     spacing: 0;
     HorizontalLayout { alignment: start; Tag { text: root.badge-text; kind: root.badge-kind; dot: true; pulse: root.live; } }
@@ -354,14 +370,22 @@ export component HeroCopy inherits VerticalLayout {
             busy: root.busy;
             clicked => { root.run("gm_install"); }
         }
-        if root.mode == "off": GhostButton {
-            text: L.t("Open Task Manager", "Abrir Administrador de tareas"); icon: @image-url("icons/power.svg");
-            pad-x: 24px;
-            clicked => { root.run("gm_open_taskmgr"); }
+        if root.mode == "off": BoostButton {
+            text: L.t("Turn Game Mode on", "Encender Game Mode");
+            busy: root.busy;
+            clicked => { root.run("gm_power_on"); }
+        }
+        if root.mode == "ready" || root.mode == "active" || root.mode == "starting": GhostButton {
+            text: L.t("Turn off", "Apagar"); icon: @image-url("icons/power.svg");
+            clicked => { root.run("gm_power_off"); }
         }
         GhostButton {
             text: L.t("Game Mode settings", "Ajustes de Game Mode"); icon: @image-url("icons/sliders.svg");
             clicked => { root.go("game-mode"); }
+        }
+        if root.mode != "active": GhostButton {
+            text: L.t("Check my PC", "Revisar mi PC"); icon: @image-url("icons/scan-search.svg");
+            clicked => { root.scan(); }
         }
     }
     if root.show-outdated: Rectangle { height: 20px; }

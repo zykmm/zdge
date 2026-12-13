@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use slint::ComponentHandle;
 
-use crate::{BoostCard, CardLine};
+use crate::{BoostCard, CardLine, OsdLine, OsdPanel};
 
 const STEPS: f32 = 5.0; // prioridad, RAM, procesos apartados, medición de FPS, servicios
 const QUIET: Duration = Duration::from_millis(4500); // sin pasos nuevos tanto tiempo: ya está todo
@@ -201,6 +201,8 @@ extern "system" {
     fn UnhookWinEvent(h: Hwnd) -> i32;
     fn ShowWindowAsync(h: Hwnd, cmd: i32) -> i32;
     fn ReleaseDC(h: Hwnd, dc: Hwnd) -> i32;
+    fn RegisterHotKey(h: Hwnd, id: i32, mods: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(h: Hwnd, id: i32) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -674,6 +676,320 @@ pub fn run(activity: Option<String>, since: Option<String>, game_pid: Option<Str
         unsafe { CloseHandle(frame_timer) };
     }
     // la ventana la cierra su propio hilo
+    win_quit.store(true, Ordering::Relaxed);
+    let _ = win_thread.join();
+    0
+}
+
+// ---------------------------------------------------------------- overlay en el juego
+
+const OSD_W: f64 = 280.0; // tamaño lógico de osd.slint
+const OSD_H: f64 = 460.0;
+const OSD_MARGIN: f64 = 14.0;
+
+/// Dónde va el overlay: la esquina elegida de la ventana del juego (o de su monitor si está minimizado).
+fn osd_place(game: Option<Hwnd>, last_mon: &mut Hwnd, corner: &str, scale: f64) -> (i32, i32) {
+    let (w, h, m) = ((OSD_W * scale) as i32, (OSD_H * scale) as i32, (OSD_MARGIN * scale) as i32);
+    let at = |l: i32, t: i32, r: i32, b: i32| -> (i32, i32) {
+        let x = if corner.ends_with('r') { r - w - m } else { l + m };
+        let y = if corner.starts_with('b') { b - h - m } else { t + m };
+        (x, y)
+    };
+    // SAFETY: consultas sobre ventanas y monitores que da el sistema; búferes propios.
+    unsafe {
+        if let Some(g) = game {
+            *last_mon = MonitorFromWindow(g, 2);
+            if IsIconic(g) == 0 {
+                let mut c = Rect::default();
+                let mut o = Point { x: 0, y: 0 };
+                if GetClientRect(g, &mut c) != 0 && ClientToScreen(g, &mut o) != 0 && c.r > 320 && c.b > 240 {
+                    return at(o.x, o.y, o.x + c.r, o.y + c.b);
+                }
+            }
+        }
+        if last_mon.is_null() {
+            *last_mon = MonitorFromPoint(Point { x: 0, y: 0 }, 1);
+        }
+        let r = work_area(*last_mon).unwrap_or(Rect { l: 0, t: 0, r: 1920, b: 1040 });
+        at(r.l, r.t, r.r, r.b)
+    }
+}
+
+fn osd_num(v: f64, digits: usize, en: bool) -> String {
+    let s = format!("{v:.digits$}");
+    if en { s } else { s.replace('.', ",") }
+}
+
+/// Lo que se ve en el overlay a partir de data/osd.json (sensors.Feed en el motor): «Columna precisa», una fila por
+/// dato elegido, por grupos (partida, gráfica, procesador, memoria, red) con un separador fino entre ellos.
+fn osd_apply(ui: &OsdPanel, doc: &Value, en: bool) {
+    let m = doc.get("m").cloned().unwrap_or(Value::Null);
+    let info = doc.get("info").cloned().unwrap_or(Value::Null);
+    let get = |k: &str| m.get(k).and_then(Value::as_f64);
+    let items: Vec<String> = doc.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let has = |k: &str| items.iter().any(|x| x == k);
+    let t = |e: &str, s: &str| if en { e.to_string() } else { s.to_string() };
+    ui.set_corner(doc.get("corner").and_then(Value::as_str).unwrap_or("tl").into());
+    let fps = get("fps");
+    let vram_total = info.get("vram_total").and_then(Value::as_f64);
+    // (grupo, id, etiqueta, decimales, unidad)
+    let rows: [(u8, &str, String, usize, &str); 13] = [
+        (0, "fps", "FPS".into(), 0, ""),
+        (0, "p1", "1 %".into(), 0, "fps"),
+        (0, "ft", t("FRAME", "TIEMPO"), 1, "ms"),
+        (1, "gpu_util", "GPU".into(), 0, "%"),
+        (1, "gpu_temp", "TEMP".into(), 0, "°C"),
+        (1, "gpu_clock", t("CLOCK", "RELOJ"), 0, "MHz"),
+        (1, "gpu_power", t("POWER", "WATTS"), 0, "W"),
+        (2, "cpu_util", "CPU".into(), 0, "%"),
+        (2, "cpu_core_max", t("THREAD", "HILO"), 0, "%"),
+        (2, "cpu_clock", t("CLOCK", "RELOJ"), 0, "MHz"),
+        (3, "vram", "VRAM".into(), 1, "GB"),
+        (3, "ram", "RAM".into(), 1, "GB"),
+        (4, "ping", "PING".into(), 0, "ms"),
+    ];
+    let mut lines = Vec::new();
+    let mut last_group: Option<u8> = None;
+    let extra = [(4u8, "net_down", t("DOWN", "BAJADA"), 1usize, "Mb/s")];
+    for (group, id, label, digits, unit) in rows.into_iter().chain(extra) {
+        if !has(id) {
+            continue;
+        }
+        let v = if id == "vram" { get(id).map(|x| x / 1024.0) } else { get(id) };
+        let warn = match id {
+            "gpu_temp" => v.unwrap_or(0.0) >= 83.0,
+            "cpu_core_max" => v.unwrap_or(0.0) >= 95.0,
+            "ping" => v.unwrap_or(0.0) >= 80.0,
+            "vram" => vram_total.is_some_and(|tot| get("vram").unwrap_or(0.0) >= 0.92 * tot),
+            _ => false,
+        };
+        lines.push(OsdLine {
+            label: label.into(),
+            value: v.map(|x| if id == "fps" { format!("{}", x.round() as i64) } else { osd_num(x, digits, en) }).unwrap_or("–".into()).into(),
+            unit: unit.into(),
+            warn: v.is_some() && warn,
+            big: id == "fps",
+            sep: last_group.is_some_and(|g| g != group),
+            live: fps.is_some(),
+        });
+        last_group = Some(group);
+    }
+    ui.set_lines(super::pages::model(lines));
+    ui.set_note(if fps.is_none() && has("fps") {
+        if doc.get("why").and_then(Value::as_str) == Some("admin") {
+            t("Live FPS need Game Mode with admin rights", "Los FPS en directo necesitan administrador")
+        } else {
+            t("Waiting for frames…", "Esperando fotogramas…")
+        }
+    } else {
+        String::new()
+    }.into());
+    // tiempo de fotograma de los últimos 3 s
+    let frames: Vec<f64> = doc.get("frames").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+    ui.set_show_graph(has("ft_graph"));
+    if frames.len() >= 2 && has("ft_graph") {
+        let total: f64 = frames.iter().sum::<f64>().max(1.0);
+        let mut sorted = frames.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let median = sorted[sorted.len() / 2];
+        let top = (sorted[(sorted.len() * 99 / 100).min(sorted.len() - 1)] * 1.4).max(median * 2.2).max(8.0);
+        let (mut line, mut spikes, mut acc) = (String::new(), String::new(), 0.0);
+        for (i, ms) in frames.iter().enumerate() {
+            acc += ms;
+            let x = acc / total * 1000.0;
+            let y = 100.0 - (ms / top).clamp(0.0, 1.0) * 96.0;
+            line.push_str(&format!("{}{x:.0} {y:.0} ", if i == 0 { "M" } else { "L" }));
+            if *ms >= (median * 2.5).max(median + 8.0) {
+                spikes.push_str(&format!("M{x:.0} 100 L{x:.0} {y:.0} "));
+            }
+        }
+        ui.set_graph(line.into());
+        ui.set_spikes(spikes.into());
+    } else {
+        ui.set_graph("".into());
+        ui.set_spikes("".into());
+    }
+}
+
+/// `ZDGE.exe --osd <data> <pid>`: el overlay en el juego. Lo lanza el motor con el overlay encendido; se cierra solo
+/// cuando el motor deja de escribir data/osd.json (fin de la partida o overlay apagado).
+pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
+    let Some(doc_path) = data.map(|d| PathBuf::from(d).join("osd.json")) else { return 2 };
+    let name: Vec<u16> = "Local\\ZDGE-osd".encode_utf16().chain([0]).collect();
+    // SAFETY: nombre terminado en 0; el handle vive lo que el proceso.
+    unsafe {
+        let h = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+        if !h.is_null() && GetLastError() == 183 {
+            return 0; // ya hay uno
+        }
+        SetProcessDpiAwarenessContext(-4);
+        SetPriorityClass(GetCurrentProcess(), 0x4000); // BELOW_NORMAL: el juego primero
+    }
+    let pid: u32 = game_pid.and_then(|s| s.parse().ok()).unwrap_or(0);
+    let read = |p: &PathBuf| -> Option<Value> { std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()) };
+    let mut doc = read(&doc_path).unwrap_or(Value::Null);
+    let mut corner = doc.get("corner").and_then(Value::as_str).unwrap_or("tl").to_string();
+    let mut last_mon: Hwnd = std::ptr::null_mut();
+    // SAFETY: consulta sin argumentos.
+    let sys_scale = unsafe { GetDpiForSystem() }.max(96) as f64 / 96.0;
+    let (x, y) = osd_place(game_window(pid), &mut last_mon, &corner, sys_scale);
+    let size = |s: f64| ((OSD_W * s).round() as i32, (OSD_H * s).round() as i32);
+    let (pw, ph) = size(sys_scale);
+    let win_quit = std::sync::Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let win_thread = {
+        let q = win_quit.clone();
+        std::thread::spawn(move || window_thread(x, y, pw, ph, pid, q, tx))
+    };
+    let hwnd = rx.recv().unwrap_or(0) as Hwnd;
+    if hwnd.is_null() {
+        return 3;
+    }
+    // SAFETY: nuestra ventana.
+    let mut scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64 / 96.0;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    if slint::platform::set_platform(Box::new(CardPlatform { window: window.clone(), t0: Instant::now() })).is_err() {
+        return 3;
+    }
+    let Ok(ui) = OsdPanel::new() else { return 3 };
+    let en = lang_en();
+    ui.set_keys(if en { "Ctrl+Shift+O hides it" } else { "Ctrl+Mayús+O lo esconde" }.into());
+    ui.set_hint(true);
+    let hint_until = Instant::now() + Duration::from_secs(4); // el atajo se enseña al aparecer y se va
+    let set_scale = |s: f64| {
+        let (w, h) = size(s);
+        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: s as f32 });
+        window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
+        (Surface::new(w, h), vec![PremultipliedRgbaColor::default(); (w * h) as usize])
+    };
+    let (mut surface, mut buf) = set_scale(scale);
+    osd_apply(&ui, &doc, en);
+    let _ = ui.show();
+    // Ctrl+Mayús+O: esconder o enseñar (RegisterHotKey: un atajo global de Windows, sin hooks ni inyectar nada)
+    // SAFETY: atajo de este hilo; se quita al salir.
+    let hotkey = unsafe { RegisterHotKey(std::ptr::null_mut(), 1, 0x0002 | 0x0004 | 0x4000, 0x4F) } != 0;
+    if !hotkey {
+        ui.set_keys("".into()); // otro programa ya lo usa: no se enseña un atajo que no funciona
+    }
+    let mut hidden = false;
+    let mut pos = (x, y);
+    let mut last_doc_t = doc.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut stale_since: Option<Instant> = None;
+    let mut last_read = Instant::now();
+    let mut placed_at = Instant::now();
+    let mut shown = false;
+    let mut last_present = (0, 0, false);
+    // SAFETY: temporizador de alta resolución propio; se cierra al salir.
+    let tick = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003) };
+    let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0, wparam: 0, lparam: 0, time: 0, pt: Point { x: 0, y: 0 }, private: 0 };
+    loop {
+        // SAFETY: bombeo de mensajes de este hilo (aquí llega WM_HOTKEY).
+        unsafe {
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
+                if msg.message == 0x0312 {
+                    hidden = !hidden;
+                    ui.set_hidden(hidden);
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if last_read.elapsed() >= Duration::from_millis(250) {
+            last_read = Instant::now();
+            match read(&doc_path) {
+                Some(d) => {
+                    let tt = d.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+                    if tt > last_doc_t {
+                        last_doc_t = tt;
+                        stale_since = None;
+                        doc = d;
+                        corner = doc.get("corner").and_then(Value::as_str).unwrap_or("tl").to_string();
+                        osd_apply(&ui, &doc, en);
+                    } else if stale_since.is_none() {
+                        stale_since = Some(Instant::now());
+                    }
+                }
+                None if stale_since.is_none() => stale_since = Some(Instant::now()),
+                None => {}
+            }
+            // el motor dejó de escribir (fin de la partida, overlay apagado): fuera
+            if stale_since.is_some_and(|s| s.elapsed() > Duration::from_secs(4)) {
+                break;
+            }
+        }
+        if placed_at.elapsed() >= Duration::from_millis(500) {
+            placed_at = Instant::now();
+            // SAFETY: nuestra ventana, viva.
+            let s = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64 / 96.0;
+            if (s - scale).abs() > 0.01 {
+                scale = s;
+                (surface, buf) = set_scale(scale);
+            }
+            pos = osd_place(game_window(pid), &mut last_mon, &corner, scale);
+        }
+        if ui.get_hint() && Instant::now() >= hint_until {
+            ui.set_hint(false);
+        }
+        slint::platform::update_timers_and_animations();
+        let Some(surf) = surface.as_ref() else { break };
+        let drew = window.draw_if_needed(|r| {
+            buf.fill(PremultipliedRgbaColor::default());
+            r.render(&mut buf, surf.w as usize);
+        });
+        if drew {
+            surf.copy(&buf);
+            // solo desarrollo: ZDGE_OSD_SHOT=<archivo.bmp> guarda lo dibujado sobre gris (sin capturar la pantalla) y sale
+            if let Some(shot) = std::env::var_os("ZDGE_OSD_SHOT") {
+                let (w, h) = (surf.w as usize, surf.h as usize);
+                let mut out = Vec::with_capacity(54 + w * h * 4);
+                out.extend_from_slice(b"BM");
+                out.extend_from_slice(&((54 + w * h * 4) as u32).to_le_bytes());
+                out.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+                out.extend_from_slice(&(w as i32).to_le_bytes());
+                out.extend_from_slice(&(-(h as i32)).to_le_bytes());
+                out.extend_from_slice(&[1, 0, 32, 0]);
+                out.extend_from_slice(&[0; 24]);
+                let bg: u32 = std::env::var("ZDGE_OSD_BG").ok().and_then(|v| v.parse().ok()).unwrap_or(70);
+                for c in &buf {
+                    // fondo liso (ZDGE_OSD_BG, 0-255): así se ve la transparencia del panel sobre escenas oscuras y claras
+                    let mix = |v: u8| ((v as u32) + bg * (255 - c.alpha as u32) / 255).min(255) as u8;
+                    out.extend_from_slice(&[mix(c.blue), mix(c.green), mix(c.red), 255]);
+                }
+                let _ = std::fs::write(shot, out);
+                break;
+            }
+        }
+        if drew || last_present != (pos.0, pos.1, hidden) {
+            last_present = (pos.0, pos.1, hidden);
+            surf.present(hwnd, pos.0, pos.1, 255);
+            if !shown {
+                shown = true;
+                // SAFETY: SW_SHOWNOACTIVATE: se ve sin quitarle el foco al juego.
+                unsafe { ShowWindowAsync(hwnd, 4) };
+                CARD_SHOWN.store(true, Ordering::Relaxed);
+            }
+        }
+        // ~30 vueltas por segundo como mucho: solo hay que leer el archivo, mover la ventana y la animación de esconder
+        let due: i64 = -330_000;
+        // SAFETY: temporizador propio.
+        unsafe {
+            if tick.is_null() {
+                std::thread::sleep(Duration::from_millis(33));
+            } else {
+                SetWaitableTimer(tick, &due, 0, std::ptr::null(), std::ptr::null(), 0);
+                MsgWaitForMultipleObjects(1, &tick, 0, 50, 0x04FF);
+            }
+        }
+    }
+    // SAFETY: lo propio de este hilo.
+    unsafe {
+        if hotkey {
+            UnregisterHotKey(std::ptr::null_mut(), 1);
+        }
+        if !tick.is_null() {
+            CloseHandle(tick);
+        }
+    }
     win_quit.store(true, Ordering::Relaxed);
     let _ = win_thread.join();
     0

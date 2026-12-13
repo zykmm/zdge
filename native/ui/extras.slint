@@ -13,6 +13,13 @@ export global HistoryData {
 
 export component HistoryPage inherits VerticalLayout {
     spacing: 0;
+    HorizontalLayout {
+        alignment: start; padding-bottom: 12px;
+        back := Text {
+            text: L.t("← Matches", "← Partidas"); color: bta.has-hover ? Theme.paper : Theme.ash; font-size: 14px; font-weight: 600;
+            bta := TouchArea { mouse-cursor: pointer; clicked => { Api.go("stats"); } }
+        }
+    }
     PageTitle { text: L.t("History", "Historial"); }
     Rectangle { height: 16px; }
     Lead {
@@ -141,9 +148,9 @@ export component HelpPage inherits VerticalLayout {
         VerticalLayout {
             spacing: 12px;
             Faq {
-                q: L.t("Game Mode is off. How do I turn it on?", "Game Mode está apagado. ¿Cómo lo enciendo?");
-                a: L.t("Task Manager › Startup apps › ZDGE › Enable. Then open ZDGE.",
-                       "Administrador de tareas › Aplicaciones de arranque › ZDGE › Habilitar. Luego abre ZDGE.");
+                q: L.t("How do I turn Game Mode on or off?", "¿Cómo enciendo o apago Game Mode?");
+                a: L.t("With the switch under the menu, or by right-clicking the ZDGE icon next to the clock. Task Manager › Startup apps only decides whether ZDGE starts with the PC.",
+                       "Con el interruptor bajo el menú, o con clic derecho en el icono de ZDGE junto al reloj. Administrador de tareas › Aplicaciones de arranque solo decide si ZDGE arranca con el PC.");
             }
             Faq {
                 q: L.t("My game is not detected.", "Mi juego no se detecta.");

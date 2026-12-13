@@ -332,14 +332,28 @@ body[data-mode="uninstall"] .streaks i { background: linear-gradient(90deg, tran
 </div>
 
 <script>
+// Es un programa, no una página web: sin el menú del navegador (Guardar como, Imprimir, Inspeccionar) ni sus atajos
+// (Ctrl+S, Ctrl+P, Ctrl+U, F5, F12, zoom, atrás/adelante). Copiar y pegar en los campos de texto siguen funcionando.
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+document.addEventListener("keydown", (e) => {
+  const k = (e.key || "").toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  const blocked = ["f1", "f3", "f5", "f7", "f11", "f12", "browserback", "browserforward", "browserrefresh"].includes(k)
+    || (ctrl && ["s", "p", "u", "r", "f", "g", "j", "o", "n", "t", "w", "h", "d", "l", "+", "-", "=", "0"].includes(k))
+    || (ctrl && e.shiftKey && ["i", "j", "c", "s", "delete"].includes(k))
+    || (e.altKey && (k === "arrowleft" || k === "arrowright" || k === "home"));
+  if (blocked) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+for (const ev of ["dragstart", "dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
+document.addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+document.addEventListener("auxclick", (e) => e.preventDefault());
 const T = {
   es: {
     kicker: "Instalador · v{v}", h1a: "ZDGE", h1b: "Game booster", lead: "Detecta cada juego que abres, le da los núcleos rápidos y aparta el trabajo de fondo mientras juegas. Al cerrar el juego, Windows vuelve exactamente a como estaba.",
-    f1: ["Game Mode siempre activo", "sin botones, arranca con Windows"], f2: ["Medido con PresentMon", "FPS, 1 % bajo y tirones de verdad"], f3: ["100 % reversible", "nada permanente en tu sistema"],
+    f1: ["Game Mode siempre activo", "arranca con Windows; lo apagas con un clic"], f2: ["Medido con PresentMon", "FPS, 1 % bajo y tirones de verdad"], f3: ["100 % reversible", "nada permanente en tu sistema"],
     desktop: "Acceso directo en el escritorio", keep: "Conservar mis estadísticas", go: "Instalar", workKicker: "Instalando ZDGE",
     s_prepare: "Preparando el sistema", s_files: "Copiando el motor", s_shortcuts: "Accesos y registro", s_engine: "Activando Game Mode",
     s_restore: "Restaurando Windows", s_stop: "Parando el motor", s_registry: "Quitando el registro",
-    doneKicker: "Instalación completa", doneA: "Listo.", doneB: "A jugar", doneLead: "Game Mode ya está activo y arrancará con Windows. Abre cualquier juego: ZDGE entra en acción solo. Para apagarlo: Administrador de tareas › Aplicaciones de arranque.",
+    doneKicker: "Instalación completa", doneA: "Listo.", doneB: "A jugar", doneLead: "Game Mode ya está activo y arrancará con Windows. Abre cualquier juego: ZDGE entra en acción solo. Para apagarlo: el interruptor de la app o clic derecho en el icono junto al reloj.",
     st1: "Game Mode", st1v: "Activo", st2: "Arranque", st2v: "Con Windows", st3: "Ventanas extra", st3v: "Ninguna",
     open: "Abrir ZDGE", close: "Cerrar", errKicker: "Algo falló", errA: "No se instaló", u_errA: "No se desinstaló", retry: "Reintentar",
     e_locked: "Un programa sigue usando archivos de ZDGE y Windows no deja cambiarlos. Pulsa Reintentar; si vuelve a pasar, reinicia el PC y vuelve a abrir el instalador.",
@@ -362,11 +376,11 @@ const T = {
   },
   en: {
     kicker: "Installer · v{v}", h1a: "ZDGE", h1b: "Game booster", lead: "Detects every game you open, gives it the fast cores and sets background work aside while you play. Close the game and Windows is exactly how it was.",
-    f1: ["Game Mode always on", "no buttons, starts with Windows"], f2: ["Measured with PresentMon", "real FPS, 1% lows and stutters"], f3: ["100% reversible", "nothing permanent on your system"],
+    f1: ["Game Mode always on", "starts with Windows; one click turns it off"], f2: ["Measured with PresentMon", "real FPS, 1% lows and stutters"], f3: ["100% reversible", "nothing permanent on your system"],
     desktop: "Desktop shortcut", keep: "Keep my stats", go: "Install", workKicker: "Installing ZDGE",
     s_prepare: "Preparing the system", s_files: "Copying the engine", s_shortcuts: "Shortcuts and registry", s_engine: "Activating Game Mode",
     s_restore: "Restoring Windows", s_stop: "Stopping the engine", s_registry: "Removing the registry entry",
-    doneKicker: "Install complete", doneA: "Ready.", doneB: "Go play", doneLead: "Game Mode is on and starts with Windows. Open any game: ZDGE kicks in on its own. To turn it off: Task Manager › Startup apps.",
+    doneKicker: "Install complete", doneA: "Ready.", doneB: "Go play", doneLead: "Game Mode is on and starts with Windows. Open any game: ZDGE kicks in on its own. To turn it off: the switch in the app, or right-click the icon by the clock.",
     st1: "Game Mode", st1v: "On", st2: "Startup", st2v: "With Windows", st3: "Extra windows", st3v: "None",
     open: "Open ZDGE", close: "Close", errKicker: "Something failed", errA: "Install failed", u_errA: "Uninstall failed", retry: "Try again",
     e_locked: "A program is still using ZDGE files and Windows won't let them change. Press Try again; if it happens again, restart the PC and run the installer again.",
@@ -419,7 +433,7 @@ const bridge = TAURI
       };
       return {
         invoke: async (cmd) => {
-          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.2.9", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
+          if (cmd === "info") return { mode: params.get("mode") === "uninstall" ? "uninstall" : "demo", demo_of: params.get("mode") === "uninstall" ? "uninstall" : "install", version: "1.3.0", dir: "C:\\Program Files\\ZDGE", upgrade: false, size_mb: 61 };
           if (cmd === "install") return sim(INSTALL_STEPS);
           if (cmd === "uninstall") return sim(UNINSTALL_STEPS);
         },
@@ -430,7 +444,7 @@ const bridge = TAURI
 
 let lang = (navigator.language || "es").startsWith("es") ? "es" : "en";
 if (params.get("lang")) lang = params.get("lang");
-let info = { version: "1.2.9", dir: "" };
+let info = { version: "1.3.0", dir: "" };
 let uninstall = false;
 let current = "welcome";
 const $ = (id) => document.getElementById(id);

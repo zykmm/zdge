@@ -1,15 +1,17 @@
 // ZDGE: ventana nativa (Slint), sin WebView. Barra lateral, cabecera y las ocho pantallas de la interfaz web.
 // Monocromo + un acento lima, cortes en ángulo, bordes de luz y el rotor del instalador. GPL-3.0-only.
-import { Theme, L, Motion, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small } from "theme.slint";
+import { Theme, L, Motion, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small, Switch } from "theme.slint";
 import { HomePage, HomeData } from "home.slint";
 import { StatsPage, StatsData } from "stats.slint";
 import { GameModePage, GmData } from "gamemode.slint";
 import { HistoryPage, HelpPage, HistoryData } from "extras.slint";
 import { CleanupPage, AppsPage, CleanData, AppsData } from "tools.slint";
 import { NetPage, NetData } from "net.slint";
+import { MonitorPage, MonData } from "monitor.slint";
 import { BoostCard, CardLine } from "card.slint";
+import { OsdPanel, OsdLine } from "osd.slint";
 
-export { Theme, L, Motion, Api, HomeData, StatsData, GmData, HistoryData, CleanData, AppsData, NetData, BoostCard, CardLine }
+export { Theme, L, Motion, Api, HomeData, StatsData, GmData, HistoryData, CleanData, AppsData, NetData, MonData, BoostCard, CardLine, OsdPanel, OsdLine }
 
 export component AppWindow inherits Window {
     title: "ZDGE";
@@ -83,6 +85,7 @@ export component AppWindow inherits Window {
                 }
                 NavItem { icon: @image-url("icons/home.svg"); text: L.t("Overview", "Inicio"); current: root.route == "home"; clicked => { Api.go("home"); } }
                 NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Matches", "Partidas"); current: root.route == "stats" || root.route == "history"; clicked => { Api.go("stats"); } }
+                NavItem { icon: @image-url("icons/activity.svg"); text: "Monitor"; current: root.route == "monitor"; clicked => { Api.go("monitor"); } }
                 NavItem { icon: @image-url("icons/gamepad.svg"); text: "Game Mode"; current: root.route == "game-mode"; clicked => { Api.go("game-mode"); } }
                 NavItem { icon: @image-url("icons/wifi.svg"); text: L.t("Network", "Red"); current: root.route == "net"; clicked => { Api.go("net"); } }
                 NavItem { icon: @image-url("icons/brush.svg"); text: L.t("Cleanup", "Limpieza"); current: root.route == "clean"; clicked => { Api.go("clean"); } }
@@ -110,6 +113,7 @@ export component AppWindow inherits Window {
                 CutPanel {
                     cut: 10px;
                     height: 68px;
+                    TouchArea { mouse-cursor: pointer; clicked => { Api.go("home"); } }
                     HorizontalLayout {
                         padding: 12px; spacing: 12px;
                         Rotor {
@@ -127,8 +131,15 @@ export component AppWindow inherits Window {
                                 color: root.card-tone == "volt" ? Theme.volt : root.card-tone == "heat" ? #ffa08a : Theme.paper;
                             }
                         }
+                        // encender / apagar Game Mode desde cualquier pantalla
+                        if HomeData.mode != "setup" && HomeData.mode != "loading": VerticalLayout {
+                            alignment: center;
+                            Switch {
+                                on: HomeData.mode == "ready" || HomeData.mode == "active" || HomeData.mode == "starting";
+                                toggled(v) => { HomeData.run(v ? "gm_power_on" : "gm_power_off"); }
+                            }
+                        }
                     }
-                    TouchArea { mouse-cursor: pointer; clicked => { Api.go("home"); } }
                 }
                 HorizontalLayout {
                     padding-left: 8px; padding-right: 8px; padding-top: 16px;
@@ -231,6 +242,7 @@ export component AppWindow inherits Window {
                     if root.route == "stats": StatsPage { page-width: root.page-width; }
                     if root.route == "game-mode": GameModePage { }
                     if root.route == "net": NetPage { }
+                    if root.route == "monitor": MonitorPage { page-width: root.page-width; }
                     if root.route == "clean": CleanupPage { }
                     if root.route == "apps": AppsPage { }
                     if root.route == "history": HistoryPage { }

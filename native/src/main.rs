@@ -10,6 +10,7 @@ mod desktop;
 mod engine;
 mod fmt;
 mod launch;
+mod shots;
 mod pages;
 
 use std::process::Child;
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
-use app::{App, HISTORY};
+use app::App;
 use fmt::b;
 
 slint::include_modules!();
@@ -70,6 +71,11 @@ fn reveal() {
     });
 }
 
+/// Solo desarrollo (ZDGE_NATIVE_OFFSCREEN): la ventana vive fuera de la pantalla para capturas, y nunca se da por tapada.
+fn offscreen() -> bool {
+    std::env::var_os("ZDGE_NATIVE_OFFSCREEN").is_some() || std::env::var_os("ZDGE_NATIVE_SHOT").is_some()
+}
+
 fn set_visible(app: &App, v: bool) {
     let was = std::mem::replace(&mut app.st.lock().unwrap().visible, v);
     if v && !was {
@@ -86,6 +92,7 @@ fn main() -> Result<(), slint::PlatformError> {
         // lo que pide permiso de administrador: así el aviso de Windows dice «ZDGE», no «Python»
         Some("--zdge") => std::process::exit(desktop::run_zdge(&args[2..])),
         Some("--card") => std::process::exit(card::run(args.get(2).cloned(), args.get(3).cloned(), args.get(4).cloned())),
+        Some("--osd") => std::process::exit(card::run_osd(args.get(2).cloned(), args.get(3).cloned())),
         _ => {}
     }
     // `--start` es lo que ejecuta Windows al iniciar sesión (Administrador de tareas › Aplicaciones de arranque):
@@ -98,10 +105,20 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = std::process::Command::new(me).arg("--engine").creation_flags(0x0800_0000).spawn();
         }
     }
+    if offscreen() {
+        // solo desarrollo: capturas sin tapar la pantalla de nadie (fuera de la pantalla, sin activarse ni salir en
+        // la barra de tareas)
+        use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::WindowAttributesExtWindows};
+        let _ = slint::BackendSelector::new()
+            .with_winit_window_attributes_hook(|a| {
+                a.with_active(false).with_position(PhysicalPosition::new(-20000, -20000)).with_skip_taskbar(true)
+            })
+            .select();
+    }
     let ui = AppWindow::new()?;
     // ZDGE ya abierto: se le pide que se enseñe (si no es el arranque con Windows) y este proceso se va
     // ZDGE_NATIVE_ROUTE (solo desarrollo: abrir una pantalla para probarla) convive con el ZDGE instalado
-    if std::env::var_os("ZDGE_NATIVE_ROUTE").is_none() && !desktop::single_instance(reveal, background) {
+    if std::env::var_os("ZDGE_NATIVE_ROUTE").is_none() && !offscreen() && !desktop::single_instance(reveal, background) {
         return Ok(());
     }
     let app = App::new(&ui);
@@ -160,16 +177,32 @@ fn main() -> Result<(), slint::PlatformError> {
         let a = app.clone();
         ui.window().on_winit_window_event(move |_, e| {
             if let winit::event::WindowEvent::Occluded(hidden) = e {
-                set_visible(&a, !hidden);
+                if !offscreen() {
+                    set_visible(&a, !hidden);
+                }
             }
             EventResult::Propagate
         });
     }
-    let _tray = desktop::tray(reveal, || {
-        let _ = slint::invoke_from_event_loop(|| {
-            let _ = slint::quit_event_loop();
-        });
-    });
+    let a = app.clone();
+    let _tray = desktop::tray(
+        reveal,
+        || {
+            let _ = slint::invoke_from_event_loop(|| {
+                let _ = slint::quit_event_loop();
+            });
+        },
+        move || {
+            // el mismo interruptor que el de la ventana: Inicio y la barra lateral lo ven cambiar
+            let a = a.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = a.ui.upgrade() {
+                    let on = matches!(pages::home::engine_mode(&a.st.lock().unwrap()), "ready" | "active" | "starting");
+                    ui.global::<HomeData>().invoke_run(if on { "gm_power_off".into() } else { "gm_power_on".into() });
+                }
+            });
+        },
+    );
     let a = app.clone();
     ui.on_set_lang(move |en| {
         save_lang(en);
@@ -226,6 +259,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if !background {
         ui.show()?;
     }
+    shots::start(&ui, &app);
     slint::run_event_loop_until_quit()?;
     if let Some(mut c) = child.lock().unwrap().take() {
         let _ = c.kill();
@@ -292,7 +326,7 @@ fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
     let long_ago = Instant::now() - Duration::from_secs(3600);
     // ¿versión nueva en GitHub? a los pocos segundos de abrir y luego cada 30 min (el motor guarda 6 h de caché)
     let mut last_update = Instant::now() - Duration::from_secs(30 * 60 - 4);
-    let (mut last_status, mut last_live, mut last_act) = (long_ago, long_ago, long_ago);
+    let (mut last_status, mut last_act, mut last_mon) = (long_ago, long_ago, long_ago);
     let mut act_every = Duration::from_secs(5);
     let mut fails = 0;
     loop {
@@ -305,7 +339,7 @@ fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
             (st.route.clone(), st.visible, st.covered)
         };
         // jugando a pantalla completa con ZDGE abierto detrás: la ventana se queda quieta y callada
-        let covered = visible && desktop::other_fullscreen();
+        let covered = visible && !offscreen() && desktop::other_fullscreen();
         if covered != was_covered {
             app.update(|st| st.covered = covered);
         }
@@ -355,15 +389,12 @@ fn poll(app: App, e: engine::Engine, child: Arc<Mutex<Option<Child>>>) {
                 }
             });
         }
-        if route == "home" && last_live.elapsed() >= Duration::from_secs(2) {
-            last_live = Instant::now();
-            if let Ok(v) = e.poll("system_stats", json!({})) {
-                app.update(|st| {
-                    st.live.push_back(v);
-                    while st.live.len() > HISTORY {
-                        st.live.pop_front();
-                    }
-                });
+        // Monitor: una muestra por segundo; al volver de una partida llegan de golpe las que grabó el motor
+        if route == "monitor" && last_mon.elapsed() >= Duration::from_millis(1000) {
+            last_mon = Instant::now();
+            let since = app.st.lock().unwrap().mon.last_t;
+            if let Ok(v) = e.poll("mon_sample", json!({ "since": since })) {
+                app.update(|st| pages::monitor::merge(st, v));
             }
         }
         if route == "home" && last_act.elapsed() >= act_every {

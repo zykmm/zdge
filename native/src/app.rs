@@ -1,7 +1,7 @@
 //! Lo que comparten todas las pantallas: el estado que llega del motor, las llamadas al motor (siempre en un hilo
 //! aparte, para que la ventana no se congele nunca) y los iconos de juegos y apps.
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,6 @@ use crate::engine::Engine;
 use crate::pages;
 use crate::AppWindow;
 
-pub const HISTORY: usize = 40;
 
 #[derive(Default)]
 pub struct State {
@@ -32,7 +31,6 @@ pub struct State {
     pub status: Option<Value>,
     pub requested_at: Option<Instant>,
     // Inicio
-    pub live: VecDeque<Value>,
     pub sessions: Option<Vec<Value>>,
     pub sessions_err: String,
     pub activity: Option<Value>,
@@ -49,6 +47,7 @@ pub struct State {
     pub clean: pages::tools::CleanState,
     pub apps: pages::tools::AppsState,
     pub net: pages::net::NetState,
+    pub mon: pages::monitor::MonState,
     // iconos: nombre del ejecutable en minúsculas -> lo que dijo gm_app_meta (+ "png": ruta local del icono)
     pub meta: HashMap<String, Value>,
     pub meta_asked: HashSet<String>,

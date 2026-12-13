@@ -276,6 +276,74 @@ class History(unittest.TestCase):
             self.assertEqual(migrate.run(Path("X") / "data"), 0)
 
 
+class Monitor(unittest.TestCase):
+    """Monitor y overlay: datos honestos (sin dato, sin número), historial que sobrevive a la partida, preferencias."""
+
+    def test_frame_stats_use_the_worst_frames_and_never_invent_lows(self):
+        import livefps
+        s = livefps.stats([10.0] * 99 + [40.0])
+        self.assertEqual(s["fps"], round(1000 * 100 / (99 * 10 + 40), 1))
+        self.assertEqual(s["p1"], 25.0)  # el peor 1 % (1 fotograma de 40 ms) = 25 FPS
+        self.assertIsNone(s["p01"])      # con 100 fotogramas no hay 0,1 % que medir
+        self.assertIsNone(livefps.stats([])["fps"])
+
+    def test_sample_marks_what_is_missing_instead_of_zero(self):
+        import sensors
+        sp = sensors.Sampler(None, lambda: None)
+        sp.nv.h, sp.kmt.h = None, None  # un PC sin NVIDIA ni datos de la gráfica
+        r = sp.sample()
+        self.assertEqual(r["missing"]["cpu_temp"], "driver")
+        self.assertEqual(r["missing"]["fps"], "no_game")
+        self.assertIsNone(r["m"]["gpu_temp"])
+        self.assertIsNotNone(r["m"]["ram"])
+
+    def test_history_is_kept_and_returned_since_a_time(self):
+        import sensors
+        with tempfile.TemporaryDirectory() as d:
+            mon = sensors.Monitor(Path(d) / "live.json", Path(d) / "live.want")
+            mon.hist = [{"t": 1.0}, {"t": 2.0}, {"t": 3.0}]
+            with mock.patch.object(mon, "_loop"):
+                self.assertEqual([x["t"] for x in mon.latest(2.0)["samples"]], [3.0])
+                self.assertEqual(len(mon.latest()["samples"]), 3)
+            self.assertTrue((Path(d) / "live.want").exists())  # le pide al motor los FPS en directo
+
+    def test_osd_is_off_unless_turned_on_and_bad_values_fall_back(self):
+        import sensors
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "monitor.json"
+            self.assertFalse(sensors.osd_prefs(f)["on"])
+            f.write_text(json.dumps({"osd": {"on": True, "corner": "xx", "items": []}}), encoding="utf-8")
+            p = sensors.osd_prefs(f)
+            self.assertTrue(p["on"])
+            self.assertEqual(p["corner"], "tl")
+            self.assertEqual(p["items"], list(sensors.OSD_ITEMS))
+            f.write_text("{roto", encoding="utf-8")
+            self.assertFalse(sensors.osd_prefs(f)["on"])
+
+    def test_feed_writes_the_overlay_file_and_removes_it_at_the_end(self):
+        import sensors
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "osd.json"
+            feed = sensors.Feed(out, lambda: {"fps": 144.0, "span": [6.9, 7.0]}, lambda: sensors.osd_prefs(Path(d) / "no.json"))
+            with mock.patch.object(sensors, "Sampler") as S, mock.patch.object(sensors.time, "sleep", side_effect=lambda s: None):
+                S.return_value.sample.return_value = {"m": {"gpu_util": 50.0}, "info": {}}
+                feed.running = True
+                th = __import__("threading").Thread(target=feed._loop, daemon=True)
+                th.start()
+                for _ in range(200):
+                    if out.exists():
+                        break
+                    time.sleep(0.01)
+                feed.running = False
+                th.join(timeout=2)
+            doc = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(doc["m"]["fps"], 144.0)
+            self.assertEqual(doc["frames"], [6.9, 7.0])
+            feed.thread = None
+            feed.stop()
+            self.assertFalse(out.exists())  # sin archivo, el overlay se cierra solo
+
+
 class Icons(unittest.TestCase):
     def test_store_asset_prefers_largest_unplated(self):
         import appinfo

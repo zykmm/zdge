@@ -1495,6 +1495,29 @@ class NetOpt(unittest.TestCase):
         d.update(kw)
         return d
 
+    def test_status_flags_settings_changed_outside_zdge(self):
+        # ZDGE apagó el ahorro del Wi-Fi; alguien lo volvió a encender a mano: sale otra vez como pendiente, marcado
+        import ui_server
+        item = {"id": "wifi_power", "kind": "wifi_power", "scheme": "s", "prev": 2, "to": 0, "title": "Wi-Fi"}
+        data = Path(self.d.name)
+        (data / "net_backup.json").write_text(json.dumps([item]), encoding="utf-8")
+        with mock.patch.object(ui_server, "DATA", data), mock.patch.object(self.n, "scan", return_value=self.scan()), \
+                mock.patch.object(self.n, "played_games", return_value=[]), \
+                mock.patch.object(ui_server, "net_in_game", return_value=None):
+            st = ui_server.net_status()
+            self.assertEqual(st["drift"], 1)
+            self.assertEqual([(i["id"], i["drift"]) for i in st["items"]], [("wifi_power", True)])
+            self.assertEqual(st["applied"], [])
+            # sigue como lo dejó ZDGE: aplicado, sin aviso
+            with mock.patch.object(self.n, "scan", return_value=self.scan(wifi_power={"scheme": "s", "ac": 0})):
+                st = ui_server.net_status()
+            self.assertEqual(st["drift"], 0)
+            self.assertEqual([i["id"] for i in st["applied"]], ["wifi_power"])
+            self.assertEqual(st["items"], [])
+        # volver a aplicarlo conserva el valor de ANTES de la primera vez para «Restablecer»
+        self.n.apply([dict(item, prev=3)], data / "net_backup.json", check=lambda: False)
+        self.assertEqual(json.loads((data / "net_backup.json").read_text(encoding="utf-8"))[0]["prev"], 2)
+
     def test_plan_only_what_is_on_and_can_be_turned_off(self):
         d = self.scan(props=[
             {"adapter": "Wi-Fi", "keyword": "*EEE", "display": "EEE", "value": "1", "valid": ["0", "1"]},
@@ -1818,7 +1841,8 @@ class Timeline(unittest.TestCase):
 
 
 class AlwaysOn(unittest.TestCase):
-    """Siempre activo; se apaga solo en Administrador de tareas › Aplicaciones de arranque."""
+    """Encendido de serie. Se apaga con el botón (app y bandeja); el Administrador de tareas solo decide si arranca
+    con el PC."""
 
     def setUp(self):
         import autostart
@@ -1851,6 +1875,30 @@ class AlwaysOn(unittest.TestCase):
         self.a.unregister()
         self.assertIsNone(self.a.registered())
         self.assertFalse(self.a.enabled())
+
+    def test_off_button_survives_and_taskmgr_only_controls_startup(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(self.a.paths, "DATA", Path(d)):
+            self.assertFalse(self.a.is_off())
+            self.a.set_off(True)
+            self.assertTrue(self.a.is_off())
+            self.a.set_off(True)  # dos veces: sin error
+            self.a.set_off(False)
+            self.assertFalse(self.a.is_off())
+            self.a.set_off(False)
+
+    def test_power_button_turns_off_and_starts_the_engine(self):
+        import ui_server
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(self.a.paths, "DATA", Path(d)), \
+                mock.patch.object(ui_server.autostart, "registered", return_value='"C:\\ZDGE\\ZDGE.exe" --start'), \
+                mock.patch.object(ui_server, "_service_running", return_value=False), \
+                mock.patch.object(ui_server.autostart, "task_current", return_value=True), \
+                mock.patch.object(ui_server.autostart, "start_task", return_value=True) as start:
+            st = ui_server.gm_power({"on": False})
+            self.assertFalse(st["enabled"])
+            start.assert_not_called()
+            st = ui_server.gm_power({"on": True})
+            self.assertTrue(st["enabled"])
+            start.assert_called_once()
 
     def test_engine_stops_and_cleans_up_when_told(self):
         from unittest import mock

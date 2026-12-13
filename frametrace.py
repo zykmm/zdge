@@ -151,12 +151,27 @@ def _enable(handle: int, session_guid: GUID, guid: str, code: int, level: int, a
     return rc
 
 
-def stop_session() -> dict | None:
+def stop_session(name: str = SESSION) -> dict | None:
     """Para la sesión (también la que dejó un motor muerto). Devuelve sus contadores, o None si no existía."""
-    buf, p = _props()
-    if _adv.ControlTraceW(0, SESSION, ctypes.addressof(buf), CONTROL_STOP) != 0:
+    size = ctypes.sizeof(EVENT_TRACE_PROPERTIES)
+    buf = ctypes.create_string_buffer(size + 2 * (len(name) + 1) + 2048)
+    p = EVENT_TRACE_PROPERTIES.from_buffer(buf)
+    p.Wnode.BufferSize = len(buf)
+    p.LoggerNameOffset = size
+    if _adv.ControlTraceW(0, name, ctypes.addressof(buf), CONTROL_STOP) != 0:
         return None
     return {"events_lost": p.EventsLost, "buffers_written": p.BuffersWritten, "log_buffers_lost": p.LogBuffersLost}
+
+
+PRESENTMON_SESSION = "zdge"  # la sesión en vivo de PresentMon (--session_name zdge)
+
+
+def stop_orphans() -> dict | None:
+    """Para la sesión en vivo de PresentMon si sigue abierta sin nadie que la lea. Pasa cuando PresentMon muere a la
+    fuerza (terminate al acabar la partida, motor cerrado): la sesión ETW sobrevive al proceso, con los mismos
+    proveedores activados y los búferes llenos, y desde ahí TODAS las capturas de frames pierden sus eventos (medido:
+    157 millones perdidos; tras pararla, 0). Devuelve sus contadores, o None si no existía."""
+    return stop_session(PRESENTMON_SESSION)
 
 
 class Capture:
@@ -167,6 +182,7 @@ class Capture:
         self.etl, self.handle, self.failed, self.compressed = etl, None, [], False
 
     def start(self) -> bool:
+        stop_orphans()  # una sesión de PresentMon huérfana hace perder todos los eventos de esta
         self.etl.parent.mkdir(parents=True, exist_ok=True)
         self.etl.unlink(missing_ok=True)
         guid = GUID.of(str(uuid.uuid4()))

@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+### Added
+
+- Monitor (new tab): everything the PC does while you play, live, like MSI Afterburner but with no driver and nothing
+  injected. GPU usage, temperature, clocks, VRAM, power, power limit and fan (NVML on NVIDIA; the data Task Manager
+  uses on AMD and Intel), CPU usage, busiest thread and real effective clock (turbo included), RAM, committed memory,
+  disk, network and ping. Each item is a card with min/avg/max and a graph that glides smoothly; choose what you see,
+  1/5/15-minute range, per-thread CPU bars. CPU temperature is shown as unavailable and why: Windows only gives it
+  through a low-level driver that anti-cheats block.
+- Live FPS, frame time, 1 % and 0.1 % lows for any game, anti-cheat included: Windows' own presentation events (ETW
+  real-time session: DXGI, D3D9, and DxgKrnl for Vulkan/OpenGL). The game is never opened. Runs only while the monitor
+  or the overlay asks for it. The frame-time graph marks stutters, and a line says what limits your FPS (graphics card,
+  one CPU thread, a cap, temperature or power limit).
+- In-game overlay: FPS and the data you pick in a corner of the game, on top in borderless and windowed games (not in
+  true exclusive fullscreen). A precise column: label on the left, figure aligned on the right, thin separators between
+  GPU, CPU and memory, FPS in lime; fixed width, so it never jumps. Click-through, never takes focus, Ctrl+Shift+O hides
+  it (the hint shows for a few seconds, then fades). Redraws only when data changes.
+  While you play with the window hidden, the monitor keeps recording: back in the app you see the whole match.
+- Game Mode switch in the app (sidebar and Overview) and in the tray menu. Off turns the logo grey; on plays the
+  installer's green spin-up. Task Manager › Startup apps now only decides whether ZDGE starts with Windows.
+- Network: «Check again», the time of the last check, and settings changed outside ZDGE (by hand, a driver or a
+  Windows update) show up again as pending, marked, so «Optimize network» can reapply them.
+
+### Changed
+
+- Overview fits on one screen: «Your PC right now» moved to the Monitor, «Check my PC» is a button (its panel appears
+  when you run it), games in 4 columns with round play buttons, the recent steps list is shorter.
+- Game Mode: six equal cards in three columns (no empty space, no loose switch); «More thorough» and «Pause apps» are
+  cards of their own; the duplicate heading and the link to Matches are gone.
+- History has a «← Matches» link.
+- The installer, `zdge.py install` and the status texts no longer say Game Mode can only be turned off in Task
+  Manager: they point to the switch in the app and the tray menu.
+
+### Fixed
+
+- Matches played after a PresentMon live capture could end with no FPS at all (Fortnite and CS2 here: 9.4 and 3.8
+  million events lost). When PresentMon was killed at the end of a match its ETW session stayed open with nobody
+  reading it, and from then on every frame capture lost all its events. ZDGE now closes that session when the engine
+  starts, after every match and before each capture (measured: 157 million lost before, 0 after).
+- Mouse-wheel scrolling got stuck on Overview's step list (and on Game Mode's app picker): lists no longer scroll
+  inside the page.
+- The installer no longer offers the browser's context menu (Save as, Print, Inspect) or its shortcuts.
+
 ## [1.2.9] - 2026-12-12
 
 ### Added

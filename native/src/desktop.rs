@@ -160,19 +160,35 @@ pub fn single_instance(show: impl Fn() + Send + 'static, quiet: bool) -> bool {
 
 // ---------------------------------------------------------------- bandeja
 
-/// Icono junto al reloj: clic para abrir, menú con Abrir y Salir. Hay que guardarlo vivo mientras dure la app.
-pub fn tray(show: impl Fn() + Send + Sync + 'static, quit: impl Fn() + Send + Sync + 'static) -> Option<TrayIcon> {
+thread_local! {
+    // «Apagar/Encender Game Mode» del menú: su texto sigue al estado real (tray_power, desde el hilo de la ventana)
+    static POWER: std::cell::RefCell<Option<(MenuItem, Option<bool>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Icono junto al reloj: clic para abrir; menú con Abrir, Encender/Apagar Game Mode y Salir. Hay que guardarlo vivo
+/// mientras dure la app. toggle: se llama al elegir Encender/Apagar.
+pub fn tray(
+    show: impl Fn() + Send + Sync + 'static,
+    quit: impl Fn() + Send + Sync + 'static,
+    toggle: impl Fn() + Send + Sync + 'static,
+) -> Option<TrayIcon> {
     let open = MenuItem::new("Abrir ZDGE", true, None);
+    let power = MenuItem::new("Game Mode", false, None);
     let exit = MenuItem::new("Salir", true, None);
     let menu = Menu::new();
     menu.append(&open).ok()?;
+    menu.append(&power).ok()?;
+    menu.append(&tray_icon::menu::PredefinedMenuItem::separator()).ok()?;
     menu.append(&exit).ok()?;
-    let (open_id, exit_id) = (open.id().clone(), exit.id().clone());
+    let (open_id, power_id, exit_id) = (open.id().clone(), power.id().clone(), exit.id().clone());
+    POWER.with(|p| *p.borrow_mut() = Some((power, None)));
     let show = std::sync::Arc::new(show);
     let s2 = show.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
         if e.id == open_id {
             s2();
+        } else if e.id == power_id {
+            toggle();
         } else if e.id == exit_id {
             quit();
         }
@@ -189,6 +205,26 @@ pub fn tray(show: impl Fn() + Send + Sync + 'static, quit: impl Fn() + Send + Sy
         .with_icon(Icon::from_resource(1, Some((32, 32))).ok()?)
         .build()
         .ok()
+}
+
+/// El texto del interruptor del menú de la bandeja. on: None mientras no se sabe (conectando, sin instalar).
+pub fn tray_power(on: Option<bool>, en: bool) {
+    POWER.with(|p| {
+        if let Some((item, last)) = p.borrow_mut().as_mut() {
+            if *last == on {
+                return;
+            }
+            *last = on;
+            item.set_enabled(on.is_some());
+            item.set_text(match (on, en) {
+                (Some(true), false) => "Apagar Game Mode",
+                (Some(true), true) => "Turn Game Mode off",
+                (Some(false), false) => "Encender Game Mode",
+                (Some(false), true) => "Turn Game Mode on",
+                (None, _) => "Game Mode",
+            });
+        }
+    });
 }
 
 // ---------------------------------------------------------------- no estorbar al juego

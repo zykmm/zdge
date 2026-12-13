@@ -23,9 +23,11 @@ import dpc
 import frametrace
 import games
 import irq
+import livefps
 import migrate
 import native
 import pacing
+import sensors
 import summary
 import paths
 from audit import is_third_party
@@ -373,6 +375,8 @@ class Session:
         self.pm, self.pm_csv = None, None
         self.etw, self.etw_stats = None, None  # captura de frames por .etl (juegos con antitrampas)
         self.trace_journal = data_dir / "frames_trace.json"
+        self.live, self.live_retry = None, 0.0  # FPS en directo (livefps) mientras el monitor de la app lo pide
+        self.osd, self.osd_proc, self.osd_cfg, self.osd_read = None, None, {"on": False}, 0.0  # overlay en el juego
         self.perf, self.perf_min = None, 100.0
         self.culprit, self.pm_t0 = None, 0.0
         self.isolate = cfg.get("isolate", True)  # la interfaz puede apagar el aislamiento del fondo
@@ -740,6 +744,10 @@ class Session:
                 "services": self.hibernated}), encoding="utf-8")
 
     def refresh(self) -> None:
+        with contextlib.suppress(Exception):  # el monitor nunca puede tumbar la partida
+            self._osd_tick()
+        with contextlib.suppress(Exception):
+            self._live_tick()
         before = len(self.touched)
         table = native.procs()  # una llamada al sistema; antes, un OpenProcess por cada proceso nuevo (juego incluido)
         front = self._game_in_front(table)
@@ -946,7 +954,53 @@ class Session:
                              cwd=str(app.parent), close_fds=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _live_tick(self) -> None:
+        """FPS en directo solo mientras el monitor de la app los pide (data/live.want, renovado cada pocos segundos):
+        sin nadie mirando, ninguna sesión ETW ni coste. ETW no abre el juego: vale también con antitrampas."""
+        fresh = False
+        with contextlib.suppress(OSError):
+            fresh = time.time() - (self.data_dir / "live.want").stat().st_mtime < 15
+        fresh = fresh or self.osd_cfg.get("on", False)
+        if fresh and self.live is None and time.monotonic() >= self.live_retry and native.is_admin():
+            lv = livefps.Live(self.game.pid, self.data_dir / "live.json")
+            if lv.start():
+                self.live = lv
+            else:
+                self.live_retry = time.monotonic() + 30  # otra herramienta con 64 sesiones, un Windows sin ETW…
+        elif not fresh and self.live is not None:
+            self.live.stop()
+            self.live = None
+
+    def _osd_tick(self) -> None:
+        """El overlay (ZDGE.exe --osd) mientras lo tengas encendido en el monitor de la app: una ventana encima del
+        juego que no recibe clics ni se activa, como la tarjeta. Ctrl+Mayús+O lo esconde y lo vuelve a enseñar."""
+        if time.monotonic() - self.osd_read >= 3:
+            self.osd_read = time.monotonic()
+            self.osd_cfg = sensors.osd_prefs()
+        on = self.osd_cfg.get("on", False)
+        if on and self.osd is None:
+            self.osd = sensors.Feed(self.data_dir / "osd.json", lambda: self.live.snapshot() if self.live else None,
+                                    lambda: self.osd_cfg, lambda: None if native.is_admin() else "admin")
+            self.osd.start()
+        elif not on and self.osd is not None:
+            self.osd.stop()
+            self.osd = None
+        app = Path(__file__).resolve().parent / "ZDGE.exe"
+        if on and app.is_file() and not os.environ.get("ZDGE_NO_CARD") and (self.osd_proc is None or self.osd_proc.poll() is not None):
+            with contextlib.suppress(OSError):
+                self.osd_proc = subprocess.Popen([str(app), "--osd", str(self.data_dir), str(self.game.pid)],
+                                                 cwd=str(app.parent), close_fds=True, stdin=subprocess.DEVNULL,
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def stop(self) -> str:
+        if self.osd is not None:
+            with contextlib.suppress(Exception):
+                self.osd.stop()  # sin osd.json, el overlay se cierra solo
+            self.osd = None
+        if self.live is not None:
+            with contextlib.suppress(Exception):
+                self.live.stop()
+            self.live = None
         if self.culprit:
             self.culprit.stop()
         (self.data_dir / "status.json").unlink(missing_ok=True)
@@ -998,6 +1052,11 @@ class Session:
                     self.pm.terminate()
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         self.pm.wait(timeout=10)  # hasta que muere, el CSV sigue bloqueado
+                # PresentMon muerto a la fuerza deja su sesión ETW abierta: sin pararla, las siguientes capturas
+                # pierden todos sus eventos
+                with contextlib.suppress(Exception):
+                    if (left := frametrace.stop_orphans()) is not None:
+                        print(f"[frames] sesión de PresentMon que quedó abierta, parada ({left['events_lost']} eventos perdidos)")
             try:
                 ft, modes, busy = bench.load_frames(self.pm_csv)
                 neck = pacing.bottleneck(busy)
@@ -1286,6 +1345,10 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
     restore_power(data_dir)
     unblock(data_dir)
     frametrace.recover(data_dir / "frames_trace.json")  # una grabación .etl que quedó abierta al morir el motor
+    with contextlib.suppress(Exception):
+        frametrace.stop_orphans()  # la de PresentMon si murió a la fuerza: si no, ninguna captura recibe eventos
+        livefps.stop_session()  # la sesión de FPS en directo de un motor que murió
+        (data_dir / "live.json").unlink(missing_ok=True)
     if (data_dir / "session_state.json").exists() or (data_dir / "power_mode.json").exists():
         raise RuntimeError("Restauración pendiente: se conserva el respaldo y no se inicia otra sesión.")
     if woke := audit.wake(data_dir / "hibernated_services.json"):

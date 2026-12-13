@@ -1,18 +1,24 @@
-"""ZDGE siempre activo, y que se apague donde se apaga cualquier programa: Administrador de tareas › Aplicaciones de
-arranque.
+"""Game Mode encendido o apagado, y si ZDGE arranca con el PC.
+
+- Encender/apagar es el botón de la app y del menú de la bandeja: apagado deja `data/off.flag`. El motor lo mira cada
+  pocos segundos, deja todo como estaba y se cierra; encendido se borra y se arranca el motor al momento. Sobrevive
+  a reinicios: apagado sigue apagado hasta que lo enciendas.
+- Administrador de tareas › Aplicaciones de arranque solo decide si ZDGE arranca al iniciar sesión.
 
 - La entrada «ZDGE» de HKCU\\...\\Run es lo que sale en esa lista. Ejecuta `ZDGE.exe --start`, que solo pide a Windows
   lanzar la tarea programada «ZDGE».
 - La tarea programada no tiene disparadores propios: solo existe para arrancar el motor con permisos de administrador
   sin el aviso de UAC en cada inicio de sesión (se acepta una vez, al instalar).
-- Si en el Administrador de tareas pones ZDGE en «Deshabilitado», Windows lo apunta en StartupApproved\\Run. El motor
-  lo mira cada pocos segundos: deja todo como estaba y se cierra al momento, sin esperar al reinicio.
+- Si en el Administrador de tareas pones ZDGE en «Deshabilitado», Windows lo apunta en StartupApproved\\Run y no lo
+  arranca al iniciar sesión. Lo que ya está en marcha sigue: se apaga con el botón.
 """
 from __future__ import annotations
 
 import subprocess
 import winreg
 from pathlib import Path
+
+import paths
 
 NAME = "ZDGE"  # nombre de la tarea programada y de la entrada de arranque
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -44,7 +50,26 @@ def disabled_in_taskmgr() -> bool:
 
 
 def enabled() -> bool:
+    """Arranca con el PC: la entrada existe y no está deshabilitada en el Administrador de tareas."""
     return registered() is not None and not disabled_in_taskmgr()
+
+
+def off_flag() -> Path:
+    return paths.DATA / "off.flag"
+
+
+def is_off() -> bool:
+    """Game Mode apagado con el botón de la app o de la bandeja."""
+    return off_flag().exists()
+
+
+def set_off(off: bool) -> None:
+    f = off_flag()
+    if off:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("off", encoding="utf-8")
+    else:
+        f.unlink(missing_ok=True)
 
 
 def register(app: Path, fresh: bool = False) -> None:

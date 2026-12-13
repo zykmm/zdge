@@ -3,6 +3,7 @@
 pub mod extras;
 pub mod gamemode;
 pub mod home;
+pub mod monitor;
 pub mod net;
 pub mod stats;
 pub mod tools;
@@ -55,7 +56,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         "loading" => t(en, "Connecting", "Conectando"),
         "setup" => t(en, "Not active", "Sin activar"),
         "off" => t(en, "Off", "Apagado"),
-        "starting" => t(en, "Starting", "Arrancando"),
+        "starting" => t(en, "Turning on", "Encendiendo"),
         "stopped" => t(en, "Stopped", "Parado"),
         "ready" => t(en, "Armed", "Activo"),
         _ if !game.is_empty() => game.to_string(),
@@ -68,8 +69,8 @@ pub fn render(ui: &AppWindow, st: &State) {
     let (top, warn) = match mode {
         "loading" => (t(en, "Connecting…", "Conectando…"), false),
         "setup" => (t(en, "Game Mode is not installed", "Game Mode sin instalar"), true),
-        "off" => (t(en, "Game Mode off (Task Manager › Startup apps)", "Game Mode apagado (Administrador de tareas › Inicio)"), true),
-        "starting" => (t(en, "Game Mode starting…", "Game Mode arrancando…"), false),
+        "off" => (t(en, "Game Mode off", "Game Mode apagado"), true),
+        "starting" => (t(en, "Turning Game Mode on…", "Encendiendo Game Mode…"), false),
         "stopped" => (t(en, "Game Mode stopped", "Game Mode parado"), true),
         _ if outdated => (t(en, "Game Mode running an old version: restart the PC", "Game Mode con versión antigua: reinicia el PC"), true),
         _ if !elevated => (t(en, "Game Mode on, without administrator rights", "Game Mode activo, sin permisos de administrador"), true),
@@ -82,19 +83,28 @@ pub fn render(ui: &AppWindow, st: &State) {
     ui.set_card_label(card.into());
     ui.set_card_tone(
         match mode {
-            "active" | "ready" => "volt",
+            "active" | "ready" | "starting" => "volt",
             "setup" | "stopped" => "heat",
             _ => "paper",
         }
         .into(),
     );
     home::render_rotor(ui, mode);
+    crate::desktop::tray_power(
+        match mode {
+            "ready" | "active" | "starting" => Some(true),
+            "off" | "stopped" => Some(false),
+            _ => None,
+        },
+        en,
+    );
 
     match st.route.as_str() {
         "stats" => stats::render(ui, st),
         "game-mode" => gamemode::render(ui, st),
         "history" => extras::render_history(ui, st),
         "net" => net::render(ui, st),
+        "monitor" => monitor::render(ui, st),
         "clean" => tools::render_clean(ui, st),
         "apps" => tools::render_apps(ui, st),
         "help" => {}
@@ -109,6 +119,7 @@ pub fn enter(app: &App, route: &str) {
         "game-mode" => gamemode::enter(app),
         "history" => extras::enter_history(app),
         "net" => net::enter(app),
+        "monitor" => monitor::enter(app),
         "clean" => tools::enter_clean(app),
         "apps" => tools::enter_apps(app),
         "home" => home::enter(app),
@@ -122,4 +133,5 @@ pub fn bind(ui: &AppWindow, app: &App) {
     gamemode::bind(ui, app);
     tools::bind(ui, app);
     net::bind(ui, app);
+    monitor::bind(ui, app);
 }

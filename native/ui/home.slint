@@ -120,11 +120,9 @@ component Activity inherits CutPanel {
             Small { text: L.t("The step-by-step list of what ZDGE does will appear when you restart Game Mode after this session.",
                               "La lista paso a paso de lo que hace ZDGE aparecerá cuando reinicies Game Mode tras esta partida."); }
         }
-        if !HomeData.act-legacy && HomeData.act-items.length > 0: Flickable {
-            height: min(288px, HomeData.act-items.length * 40px) + 20px;
-            content-height: feed.preferred-height;
-            feed := VerticalLayout {
-                padding-top: 20px; spacing: 4px; width: parent.width - 4px;
+        if !HomeData.act-legacy && HomeData.act-items.length > 0: VerticalLayout {
+            VerticalLayout {
+                padding-top: 20px; spacing: 4px;
                 for it[i] in HomeData.act-items: Rectangle {
                     height: 36px; border-radius: 12px; background: i == 0 ? #ffffff0d : transparent;
                     HorizontalLayout {
@@ -248,15 +246,16 @@ export component HomePage inherits VerticalLayout {
         HorizontalLayout {
             VerticalLayout {
                 horizontal-stretch: 1.4; preferred-width: 0px;
-                padding: 40px; alignment: start;
+                padding: 32px; alignment: start;
                 if !root.wide: VerticalLayout {
-                    spacing: 32px;
+                    spacing: 24px;
                     HorizontalLayout {
                         alignment: start;
                         Rotor {
+                            width: 128px; height: 128px;
                             mode: HomeData.rotor-mode;
-                            if HomeData.mode == "loading" || HomeData.mode == "starting": Spinner { width: 28px; height: 28px; }
-                            if HomeData.mode != "loading" && HomeData.mode != "starting": Mark { width: 40px; height: 40px; }
+                            if HomeData.mode == "loading": Spinner { width: 28px; height: 28px; }
+                            if HomeData.mode != "loading": Mark { width: 40px; height: 40px; dim: HomeData.mode == "off"; }
                         }
                     }
                     HeroCopy {
@@ -265,6 +264,7 @@ export component HomePage inherits VerticalLayout {
                         mode: HomeData.mode; busy: HomeData.busy; note: HomeData.note; show-outdated: HomeData.show-outdated;
                         run(c) => { HomeData.run(c); }
                         go(r) => { Api.go(r); }
+                        scan => { HomeData.scan-start(); }
                     }
                 }
                 if root.wide: HorizontalLayout {
@@ -272,9 +272,10 @@ export component HomePage inherits VerticalLayout {
                     VerticalLayout {
                         alignment: center;
                         Rotor {
+                            width: 128px; height: 128px;
                             mode: HomeData.rotor-mode;
-                            if HomeData.mode == "loading" || HomeData.mode == "starting": Spinner { width: 28px; height: 28px; }
-                            if HomeData.mode != "loading" && HomeData.mode != "starting": Mark { width: 40px; height: 40px; }
+                            if HomeData.mode == "loading": Spinner { width: 28px; height: 28px; }
+                            if HomeData.mode != "loading": Mark { width: 40px; height: 40px; dim: HomeData.mode == "off"; }
                         }
                     }
                     HeroCopy {
@@ -284,6 +285,7 @@ export component HomePage inherits VerticalLayout {
                         mode: HomeData.mode; busy: HomeData.busy; note: HomeData.note; show-outdated: HomeData.show-outdated;
                         run(c) => { HomeData.run(c); }
                         go(r) => { Api.go(r); }
+                        scan => { HomeData.scan-start(); }
                     }
                 }
             }
@@ -292,7 +294,7 @@ export component HomePage inherits VerticalLayout {
                 horizontal-stretch: 1; preferred-width: 0px;
                 background: #ffffff05;
                 VerticalLayout {
-                    padding: 40px; alignment: start;
+                    padding: 32px; alignment: start;
                     Text { text: L.t("Last session", "Última partida"); color: Theme.ash; font-size: 14px; font-weight: 600; }
                     if !HomeData.has-last: Lead {
                         text: L.t("Play with Game Mode on and your FPS, stutters and smoothness show up here.", "Juega con Game Mode activo y aquí verás tus FPS, tirones y fluidez.");
@@ -322,16 +324,8 @@ export component HomePage inherits VerticalLayout {
                             Readout { label: L.t("1% low", "1 % bajo"); value: HomeData.last-p1; unit: "FPS"; }
                             Readout { label: L.t("Stutters", "Tirones"); value: HomeData.last-stutter; unit: "/min"; warn: HomeData.stutter-warn; }
                         }
-                        if HomeData.trend-n > 1: VerticalLayout {
-                            padding-top: 20px; spacing: 8px;
-                            Text {
-                                text: L.t("Average FPS, last " + HomeData.trend-n + " sessions", "FPS medio, últimas " + HomeData.trend-n + " partidas");
-                                color: Theme.ash; font-size: 12px;
-                            }
-                            Spark { height: 48px; vh: 48; line: HomeData.trend-line; area: HomeData.trend-area; }
-                        }
                         HorizontalLayout {
-                            alignment: start; padding-top: 24px;
+                            alignment: start; padding-top: 20px;
                             GhostButton {
                                 text: L.t("All sessions", "Todas las partidas"); icon: @image-url("icons/chart.svg");
                                 clicked => { Api.go("stats"); }
@@ -358,7 +352,7 @@ export component HomePage inherits VerticalLayout {
         }
         grid := Rectangle {
             property <length> gap: 12px;
-            property <int> cols: max(1, Math.floor((root.page-width + self.gap) / (300px + self.gap)));
+            property <int> cols: max(1, Math.floor((root.page-width + self.gap) / (258px + self.gap)));
             property <length> tile-w: (root.page-width - (self.cols - 1) * self.gap) / self.cols;
             property <length> tile-h: 76px;
             height: Math.ceil(HomeData.games.length / self.cols) * (self.tile-h + self.gap) - self.gap;
@@ -384,15 +378,22 @@ export component HomePage inherits VerticalLayout {
                     }
                     VerticalLayout {
                         alignment: center;
-                        if g.state == "opening": HorizontalLayout {
-                            spacing: 8px;
+                        // el botón redondo: deja sitio al nombre del juego (con el texto «Jugar» se cortaba a 4 columnas)
+                        if g.state == "opening": Rectangle {
+                            width: 40px; height: 40px; border-radius: 20px; background: #d4ff3d1f;
                             Spinner { tint: Theme.volt; }
-                            Text { text: g.button; color: Theme.volt; font-size: 13px; font-weight: 700; vertical-alignment: center; }
                         }
                         if g.state == "running": Tag { text: g.button; kind: "volt"; dot: true; pulse: true; }
-                        if g.state == "" || g.state == "error": SolidButton {
-                            text: g.button; icon: @image-url("icons/play.svg"); has-icon: true; pad-x: 16px; pad-y: 9px;
-                            clicked => { HomeData.play(i); }
+                        if g.state == "" || g.state == "error": Rectangle {
+                            width: 40px; height: 40px; border-radius: 20px;
+                            background: g.state == "error" ? Theme.amber : pta.has-hover ? #e4ff6e : Theme.volt;
+                            drop-shadow-color: #d4ff3d55; drop-shadow-blur: pta.has-hover ? 16px : 0px;
+                            animate background, drop-shadow-blur { duration: 160ms; }
+                            Icon {
+                                source: g.state == "error" ? @image-url("icons/refresh.svg") : @image-url("icons/play.svg");
+                                tint: #000; width: 18px; height: 18px; x: g.state == "error" ? 11px : 12px;
+                            }
+                            pta := TouchArea { mouse-cursor: pointer; clicked => { HomeData.play(i); } }
                         }
                     }
                 }
@@ -403,39 +404,6 @@ export component HomePage inherits VerticalLayout {
     if HomeData.act-show: Activity { }
     if HomeData.scan-show: Scan { wide: root.page-width >= 900px; }
 
-    // ------------------------------------------ tu PC ahora
-    HorizontalLayout {
-        padding-top: 24px;
-        Text {
-            text: L.t("Your PC right now", "Tu PC ahora"); color: Theme.paper;
-            font-family: "Archivo"; font-size: 22px; font-weight: 900; vertical-alignment: bottom;
-        }
-
-    }
-    CutPanel {
-        HorizontalLayout {
-            for tile[i] in HomeData.tiles: Rectangle {
-                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
-                if i > 0: Rectangle { x: 0; width: 1px; background: #ffffff0f; }
-                VerticalLayout {
-                    padding: 20px;
-                    HorizontalLayout {
-                        spacing: 8px; alignment: start;
-                        VerticalLayout { alignment: center; TileIcon { name: tile.icon; } }
-                        Text { text: tile.label; color: Theme.ash; font-size: 14px; }
-                    }
-                    HorizontalLayout {
-                        spacing: 4px; alignment: start; padding-top: 12px;
-                        Text { text: tile.value; color: Theme.paper; font-size: 30px; font-weight: 700; vertical-alignment: bottom; }
-                        if tile.value != "–": VerticalLayout { padding-bottom: 5px; Text { text: tile.unit; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
-                    }
-                    Text { text: tile.hint; color: Theme.ash; font-size: 12px; overflow: elide; }
-                    Rectangle { height: 16px; }
-                    Spark { height: 36px; vh: 36; line: tile.line; area: tile.area; tone: tile.amber ? #fbbf24 : #f5f5f2; }
-                }
-            }
-        }
-    }
     HorizontalLayout {
         padding-top: 8px; spacing: 8px; alignment: start;
         Icon { source: @image-url("icons/gamepad.svg"); }

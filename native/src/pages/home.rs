@@ -9,9 +9,12 @@ use slint::{ComponentHandle, SharedString};
 use super::model;
 use crate::app::{icon, App, State};
 use crate::fmt::{arr, b, fluidez, fluidez_label, fmt_date, fmt_date_time, fmt_num, fmt_time, lt, now, num, numz, s, spark, t};
-use crate::{AppWindow, FeedItem, GameTile, HomeData, ScanStep, Step, Tile};
+use crate::{AppWindow, FeedItem, GameTile, HomeData, ScanStep, Step};
 
-/// home.jsx engineMode(): sin registrar, apagado en el Administrador de tareas, arrancando, listo o jugando.
+/// home.jsx engineMode(): sin registrar, apagado con el botón, arrancando, listo o jugando.
+const FEED_ROWS: usize = 6;
+const SPINUP: Duration = Duration::from_millis(2600);
+
 pub fn engine_mode(st: &State) -> &'static str {
     let Some(s) = &st.status else { return "loading" };
     if b(s, "active") {
@@ -22,6 +25,10 @@ pub fn engine_mode(st: &State) -> &'static str {
     }
     if !b(s, "enabled") {
         return "off";
+    }
+    // recién encendido: el rotor gira deprisa en verde (como el instalador) aunque el motor arranque al instante
+    if st.requested_at.is_some_and(|t| t.elapsed() < SPINUP) {
+        return "starting";
     }
     if b(s, "running") {
         return "ready";
@@ -37,6 +44,7 @@ pub fn render_rotor(ui: &AppWindow, mode: &str) {
             "active" => "active",
             "ready" => "ready",
             "setup" | "stopped" => "warn",
+            "starting" => "spinup",
             _ => "off",
         }
         .into(),
@@ -55,9 +63,10 @@ pub fn enter(app: &App) {
             std::thread::spawn(move || a.store_meta(metas));
         }
     });
+    // una revisión en marcha (se lanzó y se cambió de pantalla): se sigue enseñando. Las de otro día no ocupan Inicio.
     app.call("pc_scan_status", json!({}), |st, r| {
         if let Ok(v) = r {
-            if !arr(&v, "steps").is_empty() {
+            if b(&v, "running") && !arr(&v, "steps").is_empty() {
                 st.scan = Some(v);
             }
         }
@@ -88,13 +97,42 @@ pub fn bind(ui: &AppWindow, app: &App) {
     let a = app.clone();
     h.on_run(move |cmd| {
         let cmd = cmd.to_string();
+        // el interruptor de Game Mode (Inicio y barra lateral): gm_power con on=true/false
+        let (call, args) = match cmd.as_str() {
+            "gm_power_on" => ("gm_power", json!({ "on": true })),
+            "gm_power_off" => ("gm_power", json!({ "on": false })),
+            c => (c, json!({})),
+        };
+        let call = call.to_string();
         a.update(|st| {
             st.home_busy = true;
             st.home_note.clear();
+            if cmd == "gm_power_on" {
+                st.requested_at = Some(Instant::now()); // el rotor gira deprisa en verde hasta que el motor arranca
+            }
+            if let (Some(s), Some(on)) = (st.status.as_mut(), args.get("on").and_then(Value::as_bool)) {
+                s["enabled"] = json!(on); // se ve al instante; gm_power devuelve el estado real
+                if !on {
+                    s["running"] = json!(false);
+                    s["active"] = json!(false);
+                }
+            }
         });
+        if cmd == "gm_power_on" {
+            let a3 = a.clone(); // al terminar el giro de encendido, se repinta en su estado real
+            std::thread::spawn(move || {
+                std::thread::sleep(SPINUP + Duration::from_millis(50));
+                a3.update(|_| {});
+            });
+        }
         let a2 = a.clone();
-        a.call(&cmd.clone(), json!({}), move |st, r| {
+        a.call(&call, args, move |st, r| {
             st.home_busy = false;
+            if let Ok(v) = &r {
+                if v.get("enabled").is_some() {
+                    st.status = Some(v.clone());
+                }
+            }
             match r {
                 Ok(_) if cmd == "gm_install" => {
                     st.requested_at = Some(Instant::now());
@@ -260,7 +298,11 @@ fn render_games(h: &HomeData, st: &State) {
         })
         .collect();
     h.set_games(model(tiles));
-    h.set_games_note(t(en, "They open straight from their store, with Game Mode ready", "Se abren directo desde su tienda, con Game Mode listo").into());
+    h.set_games_note(if engine_mode(st) == "off" {
+        t(en, "Game Mode is off: they open without ZDGE", "Game Mode está apagado: se abren sin ZDGE")
+    } else {
+        t(en, "They open straight from their store, with Game Mode ready", "Se abren directo desde su tienda, con Game Mode listo")
+    }.into());
 }
 
 /// Mientras la revisión corre, su estado cada 250 ms (como ScanCard).
@@ -299,10 +341,10 @@ pub fn render(ui: &AppWindow, st: &State) {
         ),
         "off" => (
             t(en, "Game Mode is off", "Game Mode apagado"),
-            t(en, "You turned it off in Task Manager. To turn it back on: Startup apps › ZDGE › Enable.",
-                "Lo apagaste en el Administrador de tareas. Para encenderlo: Aplicaciones de arranque › ZDGE › Habilitar."),
+            t(en, "Your games run without ZDGE. Turn it back on whenever you want: one click.",
+                "Tus juegos van sin ZDGE. Vuelve a encenderlo cuando quieras: un clic."),
         ),
-        "starting" => (t(en, "Starting engine", "Arrancando motor"), t(en, "A few seconds and it is ready.", "Unos segundos y estará listo.")),
+        "starting" => (t(en, "Turning Game Mode on", "Encendiendo Game Mode"), t(en, "A few seconds and it is ready.", "Unos segundos y estará listo.")),
         "stopped" => (
             t(en, "Engine stopped", "Motor parado"),
             t(en, "Start it again with one click.", "Vuelve a arrancarlo con un clic."),
@@ -320,7 +362,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         "loading" => ("dim", t(en, "Connecting", "Conectando")),
         "setup" => ("heat", t(en, "Not active", "Sin activar")),
         "off" => ("dim", t(en, "Off", "Apagado")),
-        "starting" => ("dim", t(en, "Starting", "Arrancando")),
+        "starting" => ("volt", t(en, "Turning on", "Encendiendo")),
         "stopped" => ("heat", t(en, "Stopped", "Parado")),
         "ready" => ("volt", t(en, "Armed", "Activo")),
         _ => (
@@ -458,15 +500,18 @@ pub fn render(ui: &AppWindow, st: &State) {
         ];
         h.set_act_steps(model(steps));
         h.set_act_legacy(b(a, "legacy"));
+        // los últimos pasos, sin lista con scroll propio dentro de la página (se quedaba con la rueda del ratón y no
+        // dejaba bajar al final de Inicio); el resto, en «Historial completo»
         let items: Vec<FeedItem> = arr(a, "items")
             .iter()
+            .take(if active { FEED_ROWS } else { 4 })
             .map(|it| FeedItem { text: lt(it.get("text"), en).into(), time: fmt_time(numz(it, "t"), en, true).into(), tone: s(it, "tone").into() })
             .collect();
         h.set_act_items(model(items));
     }
 
     // ---- revisar mi PC (effort.jsx ScanCard); durante la partida no se ofrece
-    h.set_scan_show(!active);
+    h.set_scan_show(!active && st.scan.is_some()); // el panel sale al pulsar «Revisar mi PC» (y si ya está en marcha)
     let sc = st.scan.as_ref();
     h.set_scan_started(sc.is_some());
     let running = sc.is_some_and(|x| b(x, "running"));
@@ -534,44 +579,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         }
     }
 
-    h.set_tiles(model(live_tiles(st)));
-}
 
-/// Las cinco fichas del PC en directo («Tu PC ahora» de Inicio).
-pub fn live_tiles(st: &State) -> Vec<Tile> {
-    let en = st.en;
-    let now = st.live.back();
-    let series = |f: &dyn Fn(&Value) -> f64| st.live.iter().map(f).collect::<Vec<f64>>();
-    let g = |k: &str| now.and_then(|n| num(n, k));
-    let pct = |v: &Value| (numz(v, "mem_used") / num(v, "mem_total").unwrap_or(1.0) * 100.0).round();
-    let val = |v: Option<f64>| v.map(|x| format!("{}", x.round() as i64)).unwrap_or("–".into());
-    let mk = |icon: &str, label: String, value: String, unit: &str, hint: String, values: Vec<f64>, max: Option<f64>, amber: bool| {
-        let (line, area) = spark(&values, max, 36.0);
-        Tile { icon: icon.into(), label: label.into(), value: value.into(), unit: unit.into(), hint: hint.into(), line: line.into(), area: area.into(), amber }
-    };
-    let txt = |k: &str| now.map(|n| s(n, k)).filter(|x| !x.is_empty()).map(String::from);
-    let gpu_temp = g("gpu_temp");
-    let hot = gpu_temp.unwrap_or(0.0) >= 80.0;
-    vec![
-        mk("cpu", t(en, "Processor", "Procesador"), val(g("cpu")), "%",
-           txt("cpu_name").unwrap_or(t(en, "Load across all cores", "Carga de todos los núcleos")),
-           series(&|v| numz(v, "cpu")), Some(100.0), false),
-        mk("gpu", t(en, "Graphics", "Gráfica"), val(g("gpu")), "%",
-           txt("gpu_name").unwrap_or(t(en, "No graphics data", "Sin datos de la gráfica")),
-           series(&|v| numz(v, "gpu")), Some(100.0), false),
-        mk("memory", "RAM".into(), now.map(|n| format!("{}", pct(n) as i64)).unwrap_or("–".into()), "%",
-           now.map(|n| {
-               let (u, tt) = (numz(n, "mem_used") / 1073741824.0, numz(n, "mem_total") / 1073741824.0);
-               t(en, &format!("{} of {} GB", fmt_num(u, 1, en), fmt_num(tt, 1, en)), &format!("{} de {} GB", fmt_num(u, 1, en), fmt_num(tt, 1, en)))
-           }).unwrap_or_default(),
-           series(&pct), Some(100.0), false),
-        mk("wifi", "Ping".into(), val(g("ping")), "ms",
-           txt("ping_host").map(|h| t(en, &format!("to {h}"), &format!("a {h}"))).unwrap_or_default(),
-           series(&|v| numz(v, "ping")), None, false),
-        mk("activity", t(en, "GPU temp.", "Temp. gráfica"), val(gpu_temp), "°C",
-           if hot { t(en, "Hot", "Caliente") } else { t(en, "Normal", "Normal") },
-           series(&|v| numz(v, "gpu_temp")), Some(100.0), hot),
-    ]
 }
 
 thread_local! {

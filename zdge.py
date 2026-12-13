@@ -3,8 +3,8 @@
   ZDGE.bat  (doble clic) = python zdge.py auto: PresentMon + línea base + diagnóstico + modo juego
   ZDGE-instalar.bat      = python zdge.py install: siempre activo, sin ventana, desde que inicias sesión
 
-  python zdge.py install | uninstall       siempre activo y sin ventanas (Administrador de tareas › Aplicaciones
-                                           de arranque › ZDGE lo apaga); lo hace solo ZDGE.exe la primera vez
+  python zdge.py install | uninstall       siempre activo y sin ventanas (se apaga con el interruptor de
+                                           la app o de la bandeja); lo hace solo ZDGE.exe la primera vez
   python zdge.py stop | start              para (y restaura todo) o vuelve a arrancar el ZDGE de segundo plano
   python zdge.py service                   lo que ejecuta la tarea: modo juego con registro en data/zdge.log
 
@@ -590,8 +590,8 @@ def cmd_service(a) -> None:
             parent = (pp.pid, pp.create_time())
 
     def stop_when(in_game: bool) -> str | None:
-        if autostart.registered() is not None and autostart.disabled_in_taskmgr():
-            return "off"  # deshabilitado en Aplicaciones de arranque: se deja todo como estaba y se sale ya
+        if autostart.is_off():
+            return "off"  # apagado con el botón de la app o de la bandeja: se deja todo como estaba y se sale ya
         if parent and not _alive(*parent):
             return "off"  # «Finalizar tarea» sobre ZDGE en el Administrador de tareas
         if not in_game and autostart.code_mtime(ROOT) > started:
@@ -631,7 +631,7 @@ def _alive(pid: int, ctime: float) -> bool:
 
 def cmd_install(a) -> None:
     """Deja ZDGE activo ya y en cada inicio de sesión, sin ventanas. Lo único que se ve es el aviso de UAC de quien
-    lo instala. Se apaga en Administrador de tareas › Aplicaciones de arranque › ZDGE.
+    lo instala. Se apaga con el interruptor de la app o de la bandeja (autostart.set_off).
     Sin administrador (un PC del trabajo o de la escuela, sin la contraseña) también: la tarea corre con los permisos
     del usuario y el motor se salta solo lo que necesita administrador."""
     level = "Highest" if native.is_admin() else "Limited"
@@ -659,7 +659,7 @@ Register-ScheduledTask -TaskName {_q(TASK)} -Action $a -Principal $p -Settings $
     time.sleep(1)  # el motor anterior (si lo había) acaba de cerrarse; el nuevo deja todo en orden al arrancar
     autostart.start_task()
     print(f"Instalado y activo: ZDGE arranca con Windows sin ninguna ventana.\nRegistro: {LOG}\n"
-          f"Apagar: Administrador de tareas › Aplicaciones de arranque › ZDGE › Deshabilitar.")
+          f"Apagar: el interruptor de la app o clic derecho en el icono de ZDGE junto al reloj.")
 
 
 def task_xml(exe, arg: str, user: str, admin: bool = True) -> str:
