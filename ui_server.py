@@ -184,10 +184,11 @@ def mon_sample(a=None):
     """Monitor: las muestras desde `since` (una por segundo; sensors.Monitor guarda 15 min y sigue grabando la
     partida aunque la ventana esté tapada por el juego)."""
     global _MONITOR
+    import sensors
     if _MONITOR is None:
-        import sensors
         _MONITOR = sensors.Monitor(DATA / "live.json", DATA / "live.want", ping=lambda: PING["ms"])
-    return _MONITOR.latest(float((a or {}).get("since") or 0))
+    # osd_on: el overlay puede encenderse o apagarse en partida con Ctrl+Mayús+O; el interruptor del monitor lo sigue
+    return dict(_MONITOR.latest(float((a or {}).get("since") or 0)), osd_on=sensors.osd_prefs()["on"])
 
 
 def system_stats(_a):

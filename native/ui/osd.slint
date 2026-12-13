@@ -14,7 +14,6 @@ export component OsdPanel inherits Window {
     in property <string> spikes;
     in property <string> note;            // por qué aún no hay FPS («Esperando fotogramas…», sin administrador)
     in property <string> corner: "tl";
-    in property <bool> hidden;
     in property <string> keys;            // el atajo: se enseña al aparecer y se desvanece
     in property <bool> hint;
     title: "ZDGE";
@@ -30,8 +29,6 @@ export component OsdPanel inherits Window {
         y: root.corner == "bl" || root.corner == "br" ? parent.height - self.height : 0px;
         border-radius: 6px;
         background: #000000ba;
-        opacity: root.hidden ? 0 : 1;
-        animate opacity { duration: 160ms; }
         lay := VerticalLayout {
             padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 3px;
             for l in root.lines: VerticalLayout {

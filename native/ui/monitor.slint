@@ -189,8 +189,8 @@ component OsdBar inherits HorizontalLayout {
         alignment: center; spacing: 2px; horizontal-stretch: 1;
         Text { text: L.t("Show over the game", "Ver encima del juego"); color: Theme.paper; font-size: 13.5px; font-weight: 700; }
         Text {
-            text: MonData.osd-on ? L.t("Ctrl+Shift+O hides it and shows it again while you play.", "Ctrl+Mayús+O lo esconde y lo vuelve a enseñar mientras juegas.")
-                                 : L.t("Like Afterburner: FPS and your data in a corner of the game. Nothing is injected.", "Como Afterburner: FPS y tus datos en una esquina del juego. Sin inyectar nada.");
+            text: MonData.osd-on ? L.t("In a match, Ctrl+Shift+O turns it off and on again.", "En partida, Ctrl+Mayús+O lo quita y lo vuelve a poner.")
+                                 : L.t("FPS and your data in a corner of the game, nothing injected. In a match: Ctrl+Shift+O.", "FPS y tus datos en una esquina del juego, sin inyectar nada. En partida: Ctrl+Mayús+O.");
             color: Theme.ash; font-size: 11.5px; overflow: elide;
         }
     }

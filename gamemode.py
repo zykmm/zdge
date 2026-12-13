@@ -320,6 +320,46 @@ def restore_file(path: Path) -> None:
         print(f"[restore] {n} procesos restaurados; {len(pending)} pendientes.")
 
 
+class OsdHotkey:
+    """Ctrl+Mayús+O mientras dura la partida: enciende o apaga el overlay sin salir del juego. RegisterHotKey es un
+    atajo de Windows: sin hooks de teclado ni nada dentro del juego (vale con antitrampas). Fuera de la partida no se
+    registra, así no le quita el atajo a otras apps."""
+
+    def __init__(self, on_press):
+        self.on_press, self.ok, self.tid, self.thread = on_press, False, None, None
+
+    def start(self) -> bool:
+        ready = threading.Event()
+
+        def run():
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.WinDLL("user32")
+            self.tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            self.ok = bool(u.RegisterHotKey(None, 1, 0x0002 | 0x0004 | 0x4000, 0x4F))  # Ctrl+Mayús+O, sin repetición
+            ready.set()
+            if not self.ok:
+                return  # otro programa ya lo usa
+            msg = wintypes.MSG()
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x0312:  # WM_HOTKEY
+                    with contextlib.suppress(Exception):
+                        self.on_press()
+            u.UnregisterHotKey(None, 1)
+
+        self.thread = threading.Thread(target=run, name="zdge-osd-hotkey", daemon=True)
+        self.thread.start()
+        ready.wait(2)
+        return self.ok
+
+    def stop(self) -> None:
+        if self.ok and self.tid:
+            import ctypes
+            ctypes.windll.user32.PostThreadMessageW(self.tid, 0x0012, 0, 0)  # WM_QUIT
+        if self.thread:
+            self.thread.join(timeout=2)
+
+
 class Session:
     def __init__(self, game: native.Ref, cfg: dict, bg_cpus, data_dir: Path):
         if any((data_dir / name).exists() for name in ("session_state.json", "power_mode.json")):
@@ -377,6 +417,7 @@ class Session:
         self.trace_journal = data_dir / "frames_trace.json"
         self.live, self.live_retry = None, 0.0  # FPS en directo (livefps) mientras el monitor de la app lo pide
         self.osd, self.osd_proc, self.osd_cfg, self.osd_read = None, None, {"on": False}, 0.0  # overlay en el juego
+        self.osd_lock, self.hotkey = threading.Lock(), None  # Ctrl+Mayús+O (OsdHotkey) llega desde su propio hilo
         self.perf, self.perf_min = None, 100.0
         self.culprit, self.pm_t0 = None, 0.0
         self.isolate = cfg.get("isolate", True)  # la interfaz puede apagar el aislamiento del fondo
@@ -744,7 +785,7 @@ class Session:
                 "services": self.hibernated}), encoding="utf-8")
 
     def refresh(self) -> None:
-        with contextlib.suppress(Exception):  # el monitor nunca puede tumbar la partida
+        with contextlib.suppress(Exception), self.osd_lock:  # el monitor nunca puede tumbar la partida
             self._osd_tick()
         with contextlib.suppress(Exception):
             self._live_tick()
@@ -974,9 +1015,12 @@ class Session:
     def _osd_tick(self) -> None:
         """El overlay (ZDGE.exe --osd) mientras lo tengas encendido en el monitor de la app: una ventana encima del
         juego que no recibe clics ni se activa, como la tarjeta. Ctrl+Mayús+O lo esconde y lo vuelve a enseñar."""
+        if self.hotkey is None:
+            self.hotkey = OsdHotkey(self._osd_flip)
+            self.hotkey.start()
         if time.monotonic() - self.osd_read >= 3:
             self.osd_read = time.monotonic()
-            self.osd_cfg = sensors.osd_prefs()
+            self.osd_cfg = dict(sensors.osd_prefs(), hotkey=self.hotkey.ok)
         on = self.osd_cfg.get("on", False)
         if on and self.osd is None:
             self.osd = sensors.Feed(self.data_dir / "osd.json", lambda: self.live.snapshot() if self.live else None,
@@ -992,7 +1036,18 @@ class Session:
                                                  cwd=str(app.parent), close_fds=True, stdin=subprocess.DEVNULL,
                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _osd_flip(self) -> None:
+        """Ctrl+Mayús+O: el overlay se enciende o se apaga al momento (y queda así para las próximas partidas)."""
+        sensors.toggle_osd()
+        with self.osd_lock:
+            self.osd_read = 0.0
+            self._osd_tick()
+
     def stop(self) -> str:
+        if self.hotkey is not None:
+            with contextlib.suppress(Exception):
+                self.hotkey.stop()
+            self.hotkey = None
         if self.osd is not None:
             with contextlib.suppress(Exception):
                 self.osd.stop()  # sin osd.json, el overlay se cierra solo

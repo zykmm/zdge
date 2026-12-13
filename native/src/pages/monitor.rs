@@ -130,6 +130,10 @@ pub fn enter(app: &App) {
 /// Las muestras nuevas del motor (mon_sample con since = la última que ya tenemos).
 pub fn merge(st: &mut State, v: Value) {
     let m = &mut st.mon;
+    // Ctrl+Mayús+O en partida enciende o apaga el overlay desde el motor: el interruptor enseña cómo quedó
+    if let (true, Some(on)) = (m.loaded, v.get("osd_on").and_then(Value::as_bool)) {
+        m.osd_on = on;
+    }
     for x in arr(&v, "samples") {
         let tt = num(x, "t").unwrap_or(0.0);
         if tt <= m.last_t {

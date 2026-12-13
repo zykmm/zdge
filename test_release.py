@@ -320,6 +320,28 @@ class Monitor(unittest.TestCase):
             f.write_text("{roto", encoding="utf-8")
             self.assertFalse(sensors.osd_prefs(f)["on"])
 
+    def test_hotkey_toggles_the_overlay_and_keeps_the_rest_of_the_prefs(self):
+        import sensors
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "monitor.json"
+            self.assertTrue(sensors.toggle_osd(f))  # sin archivo: lo enciende
+            f.write_text(json.dumps({"sel": ["fps"], "range": 1, "osd": {"on": True, "corner": "br"}}), encoding="utf-8")
+            self.assertFalse(sensors.toggle_osd(f))
+            saved = json.loads(f.read_text(encoding="utf-8"))
+            self.assertEqual((saved["sel"], saved["range"], saved["osd"]["corner"]), (["fps"], 1, "br"))
+            self.assertFalse(sensors.osd_prefs(f)["on"])
+            f.write_text("{roto", encoding="utf-8")
+            self.assertTrue(sensors.toggle_osd(f))  # un archivo roto no deja el atajo muerto
+
+    def test_hotkey_thread_starts_and_stops_cleanly(self):
+        import gamemode
+        hk = gamemode.OsdHotkey(lambda: None)
+        ok = hk.start()
+        hk.stop()
+        self.assertFalse(hk.thread.is_alive())
+        if ok:  # si otro programa tiene Ctrl+Mayús+O, start() lo dice y el overlay no enseña el atajo
+            self.assertTrue(hk.tid)
+
     def test_feed_writes_the_overlay_file_and_removes_it_at_the_end(self):
         import sensors
         with tempfile.TemporaryDirectory() as d:

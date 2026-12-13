@@ -201,8 +201,6 @@ extern "system" {
     fn UnhookWinEvent(h: Hwnd) -> i32;
     fn ShowWindowAsync(h: Hwnd, cmd: i32) -> i32;
     fn ReleaseDC(h: Hwnd, dc: Hwnd) -> i32;
-    fn RegisterHotKey(h: Hwnd, id: i32, mods: u32, vk: u32) -> i32;
-    fn UnregisterHotKey(h: Hwnd, id: i32) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -853,7 +851,14 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
     }
     let Ok(ui) = OsdPanel::new() else { return 3 };
     let en = lang_en();
-    ui.set_keys(if en { "Ctrl+Shift+O hides it" } else { "Ctrl+Mayús+O lo esconde" }.into());
+    // Ctrl+Mayús+O lo lleva el motor (gamemode.OsdHotkey): enciende y apaga el overlay. Aquí solo se recuerda, si el
+    // motor pudo registrarlo (otro programa puede tenerlo ya)
+    let keys = |d: &Value| if d.get("hotkey").and_then(Value::as_bool).unwrap_or(false) {
+        if en { "Ctrl+Shift+O turns it off" } else { "Ctrl+Mayús+O lo quita" }
+    } else {
+        ""
+    };
+    ui.set_keys(keys(&doc).into());
     ui.set_hint(true);
     let hint_until = Instant::now() + Duration::from_secs(4); // el atajo se enseña al aparecer y se va
     let set_scale = |s: f64| {
@@ -865,31 +870,20 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
     let (mut surface, mut buf) = set_scale(scale);
     osd_apply(&ui, &doc, en);
     let _ = ui.show();
-    // Ctrl+Mayús+O: esconder o enseñar (RegisterHotKey: un atajo global de Windows, sin hooks ni inyectar nada)
-    // SAFETY: atajo de este hilo; se quita al salir.
-    let hotkey = unsafe { RegisterHotKey(std::ptr::null_mut(), 1, 0x0002 | 0x0004 | 0x4000, 0x4F) } != 0;
-    if !hotkey {
-        ui.set_keys("".into()); // otro programa ya lo usa: no se enseña un atajo que no funciona
-    }
-    let mut hidden = false;
     let mut pos = (x, y);
     let mut last_doc_t = doc.get("t").and_then(Value::as_f64).unwrap_or(0.0);
     let mut stale_since: Option<Instant> = None;
     let mut last_read = Instant::now();
     let mut placed_at = Instant::now();
     let mut shown = false;
-    let mut last_present = (0, 0, false);
+    let mut last_present = (0, 0);
     // SAFETY: temporizador de alta resolución propio; se cierra al salir.
     let tick = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003) };
     let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0, wparam: 0, lparam: 0, time: 0, pt: Point { x: 0, y: 0 }, private: 0 };
     loop {
-        // SAFETY: bombeo de mensajes de este hilo (aquí llega WM_HOTKEY).
+        // SAFETY: bombeo de mensajes de este hilo.
         unsafe {
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
-                if msg.message == 0x0312 {
-                    hidden = !hidden;
-                    ui.set_hidden(hidden);
-                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -904,11 +898,14 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
                         stale_since = None;
                         doc = d;
                         corner = doc.get("corner").and_then(Value::as_str).unwrap_or("tl").to_string();
+                        ui.set_keys(keys(&doc).into());
                         osd_apply(&ui, &doc, en);
                     } else if stale_since.is_none() {
                         stale_since = Some(Instant::now());
                     }
                 }
+                // sin archivo: el motor apagó el overlay (Ctrl+Mayús+O, el interruptor) o acabó la partida: fuera ya
+                None if last_doc_t > 0.0 && !doc_path.exists() => break, // (antes del primer dato, el motor aún arranca)
                 None if stale_since.is_none() => stale_since = Some(Instant::now()),
                 None => {}
             }
@@ -959,8 +956,8 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
                 break;
             }
         }
-        if drew || last_present != (pos.0, pos.1, hidden) {
-            last_present = (pos.0, pos.1, hidden);
+        if drew || last_present != (pos.0, pos.1) {
+            last_present = (pos.0, pos.1);
             surf.present(hwnd, pos.0, pos.1, 255);
             if !shown {
                 shown = true;
@@ -983,9 +980,6 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
     }
     // SAFETY: lo propio de este hilo.
     unsafe {
-        if hotkey {
-            UnregisterHotKey(std::ptr::null_mut(), 1);
-        }
         if !tick.is_null() {
             CloseHandle(tick);
         }

@@ -421,6 +421,26 @@ def osd_prefs(path: Path | None = None) -> dict:
             "items": items or list(OSD_ITEMS)}
 
 
+def toggle_osd(path: Path | None = None) -> bool:
+    """Ctrl+Mayús+O en partida: enciende o apaga el overlay, igual que el interruptor del monitor (lo guarda en
+    monitor.json, así la app enseña el interruptor como quedó). Devuelve cómo queda."""
+    p = path or prefs_path()
+    d = {}
+    with contextlib.suppress(OSError, ValueError):
+        d = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(d, dict):
+        d = {}
+    osd = d.get("osd") if isinstance(d.get("osd"), dict) else {}
+    osd["on"] = not bool(osd.get("on"))
+    d["osd"] = osd
+    with contextlib.suppress(OSError):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(tmp, p)
+    return osd["on"]
+
+
 class Feed:
     """Lo que dibuja el overlay (ZDGE.exe --osd): una muestra por segundo de los sensores más los FPS al momento
     (livefps), en data/osd.json. Lo lleva el motor de Game Mode durante la partida, solo con el overlay encendido."""
@@ -451,6 +471,7 @@ class Feed:
                 p = self.prefs()
                 doc = {"t": time.time(), "m": s["m"], "info": s.get("info", {}), "api": lv.get("api"),
                        "frames": lv.get("span", []), "items": p["items"], "corner": p["corner"],
+                       "hotkey": bool(p.get("hotkey")),  # el overlay recuerda Ctrl+Mayús+O solo si funciona
                        "why": None if lv else self.why()}  # por qué aún no hay FPS (p. ej. sin administrador)
                 tmp = self.out.with_name(self.out.name + ".tmp")
                 tmp.write_text(json.dumps(doc), encoding="utf-8")
