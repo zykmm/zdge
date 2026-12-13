@@ -41,10 +41,17 @@ ROOTS = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\hoyopla
          "\\ubisoft game launcher\\games\\", "\\battle.net\\games\\", "\\rockstar games\\", "\\amazon games\\library\\",
          "\\itch\\apps\\", "\\wargaming.net\\games\\", "\\roblox\\versions\\")
 NOT_GAME_DIRS = ("\\wallpaper_engine\\", "\\epic games\\launcher\\", "\\epic games\\epic online services\\",
+                 "\\epic games\\eosoverlay\\",
                  "\\riot games\\riot client\\", "\\steamvr\\", "\\steamworks shared\\", "\\soundpad\\",
                  "\\blender\\", "\\lossless scaling\\", "\\epic games\\ue_")
+# Trozos del nombre de .exe que viven junto al juego sin serlo: launchers propios del juego (dowser = Paradox,
+# PlayGTAV, ffxivboot, start_protected_game = antitrampas de Elden Ring/Armored Core), informes de errores,
+# antitrampas, instaladores y navegadores embebidos.
 NOT_GAME_NAMES = ("launcher", "crash", "easyanticheat", "_eac", "_be.exe", "battleye", "beservice", "unins", "redist",
-                  "webhelper", "cefprocess", "riotclient", "installer", "setup")
+                  "webhelper", "cefprocess", "riotclient", "installer", "setup", "bootstrap", "dowser", "playgtav",
+                  "boot.exe", "start_protected_game", "errorreport", "bugsplat", "bssndrpt", "crashpad", "eosoverlay",
+                  "overlay", "prereq", "dxsetup", "vcredist", "updater", "patcher", "configtool", "settings.exe",
+                  "uploader", "anticheat", "vanguard", "dedicated", "server.exe", "editor", "modtool", "benchmark")
 # Nunca se aíslan: los launchers (el juego que abren HEREDA su afinidad y prioridad), voz, captura, audio, periféricos,
 # antitrampas y PresentMon. Subcadenas del nombre del .exe.
 PROTECT = ["steam.exe", "epicgameslauncher", "riotclient", "eadesktop", "ealauncher", "battle.net", "upc.exe",
@@ -94,7 +101,18 @@ NOT_GAME_APPS = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.
                  "photoshop.exe", "afterfx.exe", "adobe premiere pro.exe", "steamwebhelper.exe", "nvidia app.exe",
                  "nvcontainer.exe", "powerpnt.exe", "winword.exe", "excel.exe", "acrobat.exe", "acrord32.exe",
                  "wallpaper64.exe", "wallpaper32.exe", "lively.exe", "livelywpf.exe", "screenclippinghost.exe",
-                 "snippingtool.exe", "magnify.exe", "taskmgr.exe", "systemsettings.exe", "windowsterminal.exe")
+                 "snippingtool.exe", "magnify.exe", "taskmgr.exe", "systemsettings.exe", "windowsterminal.exe",
+                 # más reproductores, centros multimedia, streaming y editores 3D que se ponen a pantalla completa
+                 "kodi.exe", "plex.exe", "plex htpc.exe", "stremio.exe", "jellyfin media player.exe", "smplayer.exe",
+                 "kmplayer.exe", "gom.exe", "aimp.exe", "foobar2000.exe", "itunes.exe", "zoom.exe", "ms-teams.exe",
+                 "teams.exe", "slack.exe", "whatsapp.exe", "telegram.exe", "msedge_proxy.exe", "unity.exe",
+                 "unityhub.exe", "unrealeditor.exe", "ue4editor.exe", "godot.exe", "maya.exe", "3dsmax.exe",
+                 "cinema 4d.exe", "houdini.exe", "substancepainter.exe", "davinci resolve.exe", "capcut.exe",
+                 "medal.exe", "outplayed.exe", "overwolf.exe", "geforcenow.exe", "xboxpcapp.exe", "gamebar.exe",
+                 "steam.exe", "epicgameslauncher.exe", "riotclientservices.exe", "riotclientux.exe", "eadesktop.exe",
+                 "battle.net.exe", "upc.exe", "galaxyclient.exe", "hyp.exe", "lossless scaling.exe", "rtss.exe",
+                 "msiafterburner.exe", "hwinfo64.exe", "cpuz.exe", "gpu-z.exe", "nvidia share.exe", "radeonsoftware.exe",
+                 "lunar client.exe", "badlion client.exe", "feather launcher.exe", "minecraftlauncher.exe")
 GPU_MIN = 8.0  # % del motor 3D: un juego, aunque esté en un menú, pasa de aquí; un vídeo o una web, no
 BAD_DIRS = ("\\redist", "\\_commonredist", "\\directx", "\\vcredist", "\\easyanticheat", "\\battleye",
             "\\engine\\extras", "\\crashreport", "\\prereq", "\\support\\", "\\installer", "\\launcher\\",
@@ -183,8 +201,11 @@ STORE_DIRS = {"\\battle.net\\": "Battle.net", "\\blizzard": "Battle.net", "\\ea 
               "\\hoyoplay\\games\\": "HoYoverse", "\\gog games\\": "GOG", "\\gog galaxy\\games\\": "GOG",
               "\\itch\\apps\\": "itch.io", "\\steamapps\\common\\": "Steam", "\\epic games\\": "Epic Games",
               "\\riot games\\": "Riot Games", "\\xboxgames\\": "Xbox"}
+# Palabras enteras del nombre en «Aplicaciones instaladas»: «app» descartaba Apparition y «galaxy», Galaxy on Fire.
 NOT_GAME_TITLES = ("launcher", "client", "redistributable", "runtime", "app", "desktop", "connect", "anti-cheat",
-                   "anticheat", "battleye", "vanguard", "toolkit", "sdk", "editor", "galaxy", "overlay")
+                   "anticheat", "battleye", "vanguard", "toolkit", "sdk", "editor", "galaxy client", "overlay",
+                   "dedicated server", "tools")
+_NOT_GAME_TITLE = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in NOT_GAME_TITLES) + r")\b", re.I)
 
 
 def _registered_games() -> list[tuple[str, str, str, str]]:
@@ -206,7 +227,7 @@ def _registered_games() -> list[tuple[str, str, str, str]]:
                         loc, title = val("InstallLocation").strip('" '), val("DisplayName")
                         low = loc.lower().rstrip("\\") + "\\"
                         store = next((v for d, v in STORE_DIRS.items() if d in low), None)
-                        if not (loc and title and store) or any(w in title.lower() for w in NOT_GAME_TITLES):
+                        if not (loc and title and store) or _NOT_GAME_TITLE.search(title):
                             continue
                         if any(d in low for d in NOT_GAME_DIRS) or not os.path.isdir(loc):
                             continue
@@ -215,8 +236,126 @@ def _registered_games() -> list[tuple[str, str, str, str]]:
     return out
 
 
+RIOT_TITLES = {"valorant": "VALORANT", "league_of_legends": "League of Legends", "bacon": "Legends of Runeterra",
+               "lion": "2XKO"}
+# Battle.net: el código con el que su launcher abre cada juego directamente (Battle.net.exe --exec="launch <código>")
+BNET_CODES = {"overwatch.exe": "Pro", "wow.exe": "WoW", "diablo iv.exe": "Fen", "sc2_x64.exe": "S2", "sc2.exe": "S2",
+              "hearthstone.exe": "WTCG", "diablo iii64.exe": "D3", "heroesofthestorm_x64.exe": "Hero", "cod.exe": "AUKS"}
+
+
+def _epic_app(folder: Path) -> str:
+    """El AppName de Epic de un juego instalado: .egstore/*.mancpn si está (el launcher clásico), si no el nombre de la
+    carpeta, que es el que Epic usa en la mayoría (Fortnite)."""
+    with contextlib.suppress(OSError):
+        for f in (folder / ".egstore").glob("*.mancpn"):
+            with contextlib.suppress(ValueError):
+                d = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+                parts = [d.get(k, "") for k in ("CatalogNamespace", "CatalogItemId", "AppName")]
+                if all(parts):
+                    return ":".join(parts)
+                if d.get("AppName"):
+                    return d["AppName"]
+    return folder.name
+
+
+def _xbox_aumid(content: Path) -> str:
+    """shell:AppsFolder\\<familia>!<app> de un juego de Xbox/Microsoft Store: su .exe no se puede abrir directamente.
+    La familia es el nombre del paquete (appxmanifest.xml) y el id del editor (registro de paquetes de Windows)."""
+    with contextlib.suppress(OSError):
+        xml = (content / "appxmanifest.xml").read_text(encoding="utf-8", errors="ignore")
+        name = re.search(r'<Identity[^>]*\sName="([^"]+)"', xml)
+        app = re.search(r'<Application[^>]*\sId="([^"]+)"', xml)
+        if not (name and app):
+            return ""
+        repo = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, repo) as root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                full = winreg.EnumKey(root, i)
+                if full.lower().startswith(name.group(1).lower() + "_"):
+                    return f"{name.group(1)}_{full.rsplit('_', 1)[-1]}!{app.group(1)}"
+    return ""
+
+
+def _protocol(scheme: str) -> bool:
+    """¿Hay un programa que abra los enlaces scheme:// (Steam, Epic, Ubisoft)?"""
+    with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, scheme + r"\shell\open\command"):
+        return True
+    return False
+
+
+def _riot_client() -> str:
+    path = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Riot Games" / "RiotClientInstalls.json"
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        d = json.loads(path.read_text(encoding="utf-8"))
+        for k in ("rc_default", "rc_live", "rc_beta"):
+            if d.get(k) and os.path.isfile(d[k]):
+                return os.path.normpath(d[k])
+    return ""
+
+
+def _battlenet() -> str:
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        exe = Path(base or "") / "Battle.net" / "Battle.net.exe"
+        if base and exe.is_file():
+            return str(exe)
+    return ""
+
+
+def _ubisoft_id(path: str) -> str:
+    """El id de Ubisoft Connect de un juego instalado (uplay://launch/<id>/0), por su carpeta."""
+    low = path.lower().replace("/", "\\")
+    with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                                      r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs") as root:
+        for i in range(winreg.QueryInfoKey(root)[0]):
+            gid = winreg.EnumKey(root, i)
+            with contextlib.suppress(OSError), winreg.OpenKey(root, gid) as k:
+                d = str(winreg.QueryValueEx(k, "InstallDir")[0]).lower().replace("/", "\\").rstrip("\\") + "\\"
+                if d != "\\" and low.startswith(d):
+                    return gid
+    return ""
+
+
+def launch_plan(g: dict) -> dict:
+    """Cómo abrir un juego instalado directamente, sin pasar por la biblioteca de su tienda:
+    {kind: uri|exe|none, target, args, cwd, via, why}. La tienda sigue haciendo lo suyo (sesión, actualizaciones,
+    antitrampas): ZDGE solo le pide que lo inicie, igual que un acceso directo del escritorio. Nunca guarda ni
+    escribe contraseñas: si la tienda no tiene la sesión iniciada, la pedirá ella."""
+    L, path = g.get("launch") or {}, g.get("path") or ""
+    name = ntpath.basename(path).lower()
+    direct = {"kind": "exe", "target": path, "args": "", "cwd": ntpath.dirname(path), "via": "", "why": ""}
+    if L.get("steam"):
+        if _protocol("steam"):
+            return {"kind": "uri", "target": f"steam://rungameid/{L['steam']}", "args": "", "cwd": "", "via": "Steam", "why": ""}
+        return direct  # el juego arranca Steam él solo si lo necesita
+    if L.get("epic") is not None and g.get("store") == "Epic Games":
+        if not _protocol("com.epicgames.launcher"):
+            return {"kind": "none", "target": "", "args": "", "cwd": "", "via": "Epic Games", "why": "epic_missing"}
+        from urllib.parse import quote
+        app = L["epic"] or ntpath.basename(ntpath.dirname(path))
+        return {"kind": "uri", "target": f"com.epicgames.launcher://apps/{quote(app, safe='')}?action=launch&silent=true",
+                "args": "", "cwd": "", "via": "Epic Games", "why": ""}
+    if L.get("riot"):
+        rc = _riot_client()
+        if not rc:
+            return {"kind": "none", "target": "", "args": "", "cwd": "", "via": "Riot Client", "why": "riot_missing"}
+        return {"kind": "exe", "target": rc, "args": f"--launch-product={L['riot']} --launch-patchline={L.get('patchline') or 'live'}",
+                "cwd": ntpath.dirname(rc), "via": "Riot Client", "why": ""}
+    if L.get("xbox"):
+        return {"kind": "uri", "target": "shell:AppsFolder\\" + L["xbox"], "args": "", "cwd": "", "via": "Xbox", "why": ""}
+    if name in BNET_CODES and (bnet := _battlenet()):
+        return {"kind": "exe", "target": bnet, "args": f'--exec="launch {BNET_CODES[name]}"', "cwd": ntpath.dirname(bnet),
+                "via": "Battle.net", "why": ""}
+    if g.get("store") == "Ubisoft" and (gid := _ubisoft_id(path)) and _protocol("uplay"):
+        return {"kind": "uri", "target": f"uplay://launch/{gid}/0", "args": "", "cwd": "", "via": "Ubisoft Connect", "why": ""}
+    if g.get("store") == "Minecraft":
+        return dict(direct, via=ntpath.basename(path).removesuffix(".exe"))  # su launcher: ahí se elige versión y cuenta
+    return direct
+
+
 STEAM_NOT_GAMES = ("steamworks common redistributables", "steamvr", "proton", "steam linux runtime",
-                   "wallpaper engine", "soundpad", "lossless scaling", "blender", "steam audio")
+                   "wallpaper engine", "soundpad", "lossless scaling", "blender", "steam audio", "dedicated server",
+                   " sdk", "authoring tools", "mod tools", "workshop tool", "source filmmaker", "rpg maker",
+                   "gamemaker", "godot engine", "unity hub", "fpsvr", "ovr toolkit", "virtual desktop", "obs studio")
 
 
 def installed() -> list[dict]:
@@ -224,13 +363,15 @@ def installed() -> list[dict]:
     GOG y lo que Windows ya reconoce como juego. Solo lee carpetas y registro; tarda ~1 s la primera vez."""
     found: dict[str, dict] = {}
 
-    def add(path: str, title: str, store: str, icon: str = "", alt: str = "") -> None:
-        """icon: mejor que el del .exe (Riot guarda uno de 256 px aparte). alt: solo si el .exe no trae icono."""
+    def add(path: str, title: str, store: str, icon: str = "", alt: str = "", launch: dict | None = None) -> None:
+        """icon: mejor que el del .exe (Riot guarda uno de 256 px aparte). alt: solo si el .exe no trae icono.
+        launch: cómo pedirle a su tienda que lo abra (launch_plan)."""
         if path and os.path.isfile(path):
             found.setdefault(ntpath.basename(path).lower(), {"exe": ntpath.basename(path), "path": path,
                                                              "title": title, "store": store,
                                                              "icon": icon if icon and os.path.isfile(icon) else "",
-                                                             "icon_alt": alt if alt and os.path.isfile(alt) else ""})
+                                                             "icon_alt": alt if alt and os.path.isfile(alt) else "",
+                                                             "launch": launch or {}})
 
     for lib in _steam_libraries():
         for acf in lib.glob("appmanifest_*.acf"):
@@ -241,7 +382,8 @@ def installed() -> list[dict]:
                 appid = re.search(r'"appid"\s+"(\d+)"', txt)
                 if name and inst and not any(n in name.group(1).lower() for n in STEAM_NOT_GAMES):
                     add(_main_exe(lib / "common" / inst.group(1)), name.group(1), "Steam",
-                        alt=_steam_icon(lib, appid.group(1)) if appid else "")
+                        alt=_steam_icon(lib, appid.group(1)) if appid else "",
+                        launch={"steam": appid.group(1)} if appid else None)
     epic = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Epic/EpicGamesLauncher/Data/Manifests"
     for f in epic.glob("*.item"):
         with contextlib.suppress(OSError, ValueError, AttributeError):
@@ -249,24 +391,28 @@ def installed() -> list[dict]:
             if d.get("bIsApplication", True) and d.get("InstallLocation"):
                 exe = d.get("LaunchExecutable") or ""
                 full = os.path.join(d["InstallLocation"], exe)
+                app = ":".join(d.get(k, "") for k in ("CatalogNamespace", "CatalogItemId", "AppName"))
                 add(full if exe and not any(s in exe.lower() for s in NOT_GAME_NAMES)
-                    else _main_exe(Path(d["InstallLocation"])), d.get("DisplayName") or "", "Epic Games")
+                    else _main_exe(Path(d["InstallLocation"])), d.get("DisplayName") or "", "Epic Games",
+                    launch={"epic": app if app.count(":") == 2 and all(app.split(":")) else d.get("AppName") or ""})
     for base in (Path.home() / "Epic Games", Path(os.environ.get("ProgramFiles", "")) / "Epic Games",
                  Path(os.environ.get("ProgramFiles(x86)", "")) / "Epic Games"):  # el launcher nuevo no deja .item
         with contextlib.suppress(OSError):
             for g in base.iterdir():
                 if g.is_dir() and g.name.lower() not in ("launcher", "directxredist", "epic online services"):
-                    add(_main_exe(g), g.name, "Epic Games")
+                    add(_main_exe(g), g.name, "Epic Games", launch={"epic": _epic_app(g)})
     riot = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Riot Games" / "Metadata"
     for y in riot.glob("*/*.product_settings.yaml"):
         with contextlib.suppress(OSError):
             m = re.search(r'product_install_full_path:\s*"?([^"\r\n]+)', y.read_text(encoding="utf-8", errors="ignore"))
             if m and "riot client" not in m.group(1).lower():  # su .ico de 256 px: el del .exe es de 32
-                add(_main_exe(Path(m.group(1))), "", "Riot Games", str(y.with_name(y.parent.name + ".ico")))
+                product, _, line = y.parent.name.partition(".")  # valorant.live, league_of_legends.live
+                add(_main_exe(Path(m.group(1))), RIOT_TITLES.get(product, ""), "Riot Games",
+                    str(y.with_name(y.parent.name + ".ico")), launch={"riot": product, "patchline": line or "live"})
     for drive in ("C:", "D:", "E:", "F:"):
         with contextlib.suppress(OSError):
             for g in Path(drive + "\\XboxGames").iterdir():
-                add(_main_exe(g / "Content"), g.name, "Xbox")
+                add(_main_exe(g / "Content"), g.name, "Xbox", launch={"xbox": _xbox_aumid(g / "Content")})
     with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
                                                       r"SOFTWARE\WOW6432Node\GOG.com\Games") as gog:
         i = 0
@@ -322,6 +468,7 @@ class Library:
             with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
                 self.learned = {k.lower(): v for k, v in json.loads(learned.read_text(encoding="utf-8")).items()}
         self.windows: set[str] = set()
+        self.pending: str | None = None  # desconocido que parece juego: se aprende si la partida es de verdad
         self._seen = 0.0
         self.refresh()
 

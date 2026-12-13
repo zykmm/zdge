@@ -686,12 +686,52 @@ class Games(unittest.TestCase):
                     mock.patch.object(gamemode, "is_third_party", return_value=True), \
                     mock.patch.object(gamemode.native, "image_path", return_value=r"C:\Juegos\Indie\indie.exe"):
                 stable = games.Stable()
-                got = [gamemode.find_game(lib, stable, gpu) for _ in range(3)]
-                self.assertEqual([g is not None for g in got], [False, False, True])
+                n = gamemode.GENERIC_POLLS
+                got = [gamemode.find_game(lib, stable, gpu) for _ in range(n)]
+                # algo desconocido necesita más tiempo delante que un juego conocido (3 sondeos)
+                self.assertEqual([g is not None for g in got], [False] * (n - 1) + [True])
+                self.assertEqual(lib.pending, r"C:\Juegos\Indie\indie.exe")
+                self.assertFalse((Path(d) / "learned.json").exists())  # aún no: solo tras una partida de verdad
+                s = mock.Mock(t0=time.time() - 60 * gamemode.LEARN_MINUTES - 5, avg_fps=140.0, learn=lib.pending)
+                with mock.patch.object(gamemode, "_close"):
+                    gamemode._end(mock.Mock(t0=time.time() - 30, avg_fps=140.0, learn=lib.pending), lib)  # 30 s: no
+                    self.assertFalse((Path(d) / "learned.json").exists())
+                    gamemode._end(mock.Mock(t0=s.t0, avg_fps=None, learn=lib.pending), lib)  # sin FPS medidos: no
+                    self.assertFalse((Path(d) / "learned.json").exists())
+                    gamemode._end(s, lib)
                 self.assertIn("indie.exe", json.loads((Path(d) / "learned.json").read_text(encoding="utf-8")))
                 gpu.read.return_value = {me.pid: 1.0}  # un vídeo a pantalla completa: casi nada de GPU 3D
                 lib2 = games.Library({"targets": []})
                 self.assertIsNone(gamemode.find_game(lib2, games.Stable(need=1), gpu))
+
+    def test_launchers_next_to_the_game_are_not_games(self):
+        lib = games.Library({"targets": []})
+        common = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\"
+        for exe in ("Hearts of Iron IV\\dowser.exe", "Grand Theft Auto V\\PlayGTAV.exe", "X\\steamerrorreporter.exe",
+                    "ELDEN RING\\Game\\start_protected_game.exe", "FINAL FANTASY XIV\\boot\\ffxivboot.exe",
+                    "Some Game\\UnityCrashHandler64.exe", "Some Game\\EOSBootstrapper.exe"):
+            self.assertFalse(lib.is_game(common + exe), exe)
+        self.assertTrue(lib.is_game(common + "Hades\\Hades.exe"))
+
+    def test_folder_only_match_needs_the_gpu(self):
+        # un launcher o configurador en steamapps delante, sin dibujar en 3D, no abre una partida
+        lib = games.Library({"targets": []})
+        me = psutil.Process()
+        gpu = mock.Mock()
+        exe = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hades\\Hades.exe"
+        with mock.patch.object(gamemode.native, "foreground_pid", return_value=me.pid), \
+                mock.patch.object(gamemode.native, "fullscreen_pid", return_value=0), \
+                mock.patch.object(gamemode.native, "image_path", return_value=exe):
+            gpu.read.return_value = {me.pid: 0.5}
+            self.assertIsNone(gamemode.find_game(lib, games.Stable(need=1), gpu))
+            gpu.read.return_value = {me.pid: 30.0}
+            self.assertIsNotNone(gamemode.find_game(lib, games.Stable(need=1), gpu))
+
+    def test_installed_titles_match_whole_words(self):
+        self.assertIsNone(games._NOT_GAME_TITLE.search("Apparition"))
+        self.assertIsNone(games._NOT_GAME_TITLE.search("Galaxy on Fire 2"))
+        self.assertIsNotNone(games._NOT_GAME_TITLE.search("EA app"))
+        self.assertIsNotNone(games._NOT_GAME_TITLE.search("Riot Client"))
 
     def test_browsers_and_players_are_never_generic_games(self):
         for n in ("chrome.exe", "vlc.exe", "obs64.exe", "EpicGamesLauncher.exe", "discord.exe", "wallpaper64.exe"):

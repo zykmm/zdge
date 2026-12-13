@@ -7,6 +7,8 @@ export struct Step { icon: string, title: string, value: string, sub: string, ba
 export struct FeedItem { text: string, time: string, tone: string }
 // state: wait (aún no) | run (comprobándose) | done (con su resultado en tone/text)
 export struct ScanStep { title: string, text: string, tone: string, clean: bool, state: string }
+// state: "" (listo para jugar) | opening | running | error | off (no se puede abrir desde aquí)
+export struct GameTile { title: string, sub: string, icon: image, has-icon: bool, state: string, button: string }
 
 export global HomeData {
     in property <string> mode: "loading";
@@ -56,7 +58,11 @@ export global HomeData {
     // tu PC ahora
     in property <[Tile]> tiles;
 
+    in property <[GameTile]> games;
+    in property <string> games-note;
+
     callback run(string);
+    callback play(int);
     callback scan-start();
 }
 
@@ -330,6 +336,63 @@ export component HomePage inherits VerticalLayout {
                                 text: L.t("All sessions", "Todas las partidas"); icon: @image-url("icons/chart.svg");
                                 clicked => { Api.go("stats"); }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------ tus juegos: abrirlos desde aquí
+    if HomeData.games.length > 0: VerticalLayout {
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px; alignment: start;
+            Text {
+                text: L.t("Your games", "Tus juegos"); color: Theme.paper;
+                font-family: "Archivo"; font-size: 22px; font-weight: 900; vertical-alignment: bottom;
+            }
+            if HomeData.games-note != "": Text {
+                text: HomeData.games-note; color: Theme.ash; font-size: 12px; vertical-alignment: bottom; overflow: elide;
+            }
+        }
+        grid := Rectangle {
+            property <length> gap: 12px;
+            property <int> cols: max(1, Math.floor((root.page-width + self.gap) / (300px + self.gap)));
+            property <length> tile-w: (root.page-width - (self.cols - 1) * self.gap) / self.cols;
+            property <length> tile-h: 76px;
+            height: Math.ceil(HomeData.games.length / self.cols) * (self.tile-h + self.gap) - self.gap;
+            for g[i] in HomeData.games: Rectangle {
+                x: Math.mod(i, grid.cols) * (grid.tile-w + grid.gap);
+                y: Math.floor(i / grid.cols) * (grid.tile-h + grid.gap);
+                width: grid.tile-w; height: grid.tile-h;
+                border-radius: 14px; border-width: 1px;
+                border-color: g.state == "running" ? #d4ff3d66 : hover.has-hover ? #ffffff33 : #ffffff1a;
+                background: g.state == "running" ? #d4ff3d0f : hover.has-hover ? #ffffff0d : #ffffff06;
+                animate background, border-color { duration: 160ms; }
+                hover := TouchArea { mouse-cursor: g.state == "" || g.state == "error" ? pointer : default; clicked => { if g.state == "" || g.state == "error" { HomeData.play(i); } } }
+                HorizontalLayout {
+                    padding: 14px; spacing: 12px;
+                    VerticalLayout { alignment: center; AppIcon { source: g.icon; has: g.has-icon; } }
+                    VerticalLayout {
+                        alignment: center; spacing: 3px; horizontal-stretch: 1; min-width: 0px;
+                        Text { text: g.title; color: Theme.paper; font-size: 15px; font-weight: 700; overflow: elide; }
+                        Text {
+                            text: g.sub; font-size: 12px; overflow: elide;
+                            color: g.state == "error" ? #ffa08a : g.state == "running" ? Theme.volt : Theme.ash;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        if g.state == "opening": HorizontalLayout {
+                            spacing: 8px;
+                            Spinner { tint: Theme.volt; }
+                            Text { text: g.button; color: Theme.volt; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        if g.state == "running": Tag { text: g.button; kind: "volt"; dot: true; pulse: true; }
+                        if g.state == "" || g.state == "error": SolidButton {
+                            text: g.button; icon: @image-url("icons/play.svg"); has-icon: true; pad-x: 16px; pad-y: 9px;
+                            clicked => { HomeData.play(i); }
                         }
                     }
                 }

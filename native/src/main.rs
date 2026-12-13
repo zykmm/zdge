@@ -9,6 +9,7 @@ mod charts;
 mod desktop;
 mod engine;
 mod fmt;
+mod launch;
 mod pages;
 
 use std::process::Child;

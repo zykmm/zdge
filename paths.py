@@ -3,7 +3,8 @@
 APP  = la carpeta del programa (código, runtime, ui/dist, tools/PresentMon incluido).
 HOME = la carpeta de datos del usuario: config.json y data/ (sesiones, estado de la partida, iconos).
 
-Instalado en Archivos de programa, APP solo la puede cambiar un administrador y HOME es %LOCALAPPDATA%\\ZDGE.
+Instalado (Archivos de programa, o %LOCALAPPDATA%\\Programs sin administrador), HOME es %LOCALAPPDATA%\\ZDGE: cada
+actualización vacía la carpeta del programa y las partidas no pueden vivir ahí.
 Así el motor, que corre con permisos de administrador, nunca ejecuta código que otro programa del usuario pueda
 reescribir. Desde el código fuente o la versión portátil, APP y HOME son la misma carpeta, como siempre.
 ZDGE_HOME fuerza otra carpeta de datos (tests, varias instalaciones).
@@ -26,10 +27,19 @@ def _protected(folder: Path) -> bool:
     return any(r and low.startswith(r.lower().rstrip("\\") + "\\") for r in roots)
 
 
+def _installed(folder: Path) -> bool:
+    """True si el instalador puso aquí ZDGE: Archivos de programa, o %LOCALAPPDATA%\\Programs sin administrador.
+    Cada actualización vacía esa carpeta, así que los datos no pueden vivir dentro."""
+    if _protected(folder):
+        return True
+    local = os.environ.get("LOCALAPPDATA")
+    return bool(local) and str(folder).lower().startswith(str(Path(local) / "Programs").lower() + "\\")
+
+
 def _home() -> Path:
     if os.environ.get("ZDGE_HOME"):
         return Path(os.environ["ZDGE_HOME"])
-    if _protected(APP):
+    if _installed(APP):
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "ZDGE"
     return APP

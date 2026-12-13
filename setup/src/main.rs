@@ -473,6 +473,7 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
     // 1. archivos
     let tmp = env::temp_dir().join(format!("zdge-payload-{}.zip", std::process::id()));
     retry("paquete", 3, || fs::write(&tmp, PAYLOAD).map_err(|e| format!("space:{e}")))?;
+    save_data(&dir);
     clear_dir(&dir)?;
     retry("carpeta", 3, || fs::create_dir_all(&dir).map_err(|e| e.to_string()))?;
     let total: u64 = PAYLOAD_BYTES.parse().unwrap_or(0).max(1);
@@ -578,9 +579,45 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
     Ok(dir.display().to_string())
 }
 
+/// Hasta la 1.2.8, una instalación sin administrador guardaba las partidas dentro de su carpeta, y cada actualización
+/// la vaciaba. Antes de vaciarla o retirarla: el historial se copia a %LOCALAPPDATA%\ZDGE\import (el motor lo junta
+/// con el suyo al arrancar, migrate.py) y config.json pasa a %LOCALAPPDATA%\ZDGE si allí no hay uno.
+fn save_data(dir: &Path) {
+    let Some(local) = data_dir() else { return };
+    if dir.starts_with(&local) {
+        return; // la carpeta de datos misma: nada que salvar
+    }
+    let src = dir.join("data");
+    if src.join("sessions.jsonl").is_file() {
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let dst = local.join("import").join(format!("install-{t}")).join("data");
+        let mut n = 0;
+        let mut copy = |from: &Path, to: &Path| {
+            if fs::create_dir_all(to.parent().unwrap_or(to)).is_ok() && fs::copy(from, to).is_ok() {
+                n += 1;
+            }
+        };
+        copy(&src.join("sessions.jsonl"), &dst.join("sessions.jsonl"));
+        for sub in ["reports", "timeline"] {  // las capturas que citan las partidas
+            for e in fs::read_dir(src.join(sub)).into_iter().flatten().flatten() {
+                if e.path().is_file() {
+                    copy(&e.path(), &dst.join(sub).join(e.file_name()));
+                }
+            }
+        }
+        log(&format!("historial de {} guardado en {} ({n} archivos)", dir.display(), dst.display()));
+    }
+    let cfg = dir.join("config.json");
+    if cfg.is_file() && !local.join("config.json").exists() {
+        let _ = fs::create_dir_all(&local);
+        let _ = fs::copy(&cfg, local.join("config.json"));
+    }
+}
+
 /// Quita una instalación anterior en otra carpeta: restaura, borra sus archivos, su entrada y su acceso directo.
 fn retire(dir: &Path) {
     log(&format!("retirando la instalación anterior en {}", dir.display()));
+    save_data(dir);
     let py = dir.join("runtime").join("python.exe");
     if py.is_file() {
         let _ = run_hidden_for(&py, &["-B", "zdge.py", "uninstall"], Some(dir), Duration::from_secs(90));
@@ -638,6 +675,9 @@ fn uninstall_steps(r: &Reporter, keep_data: bool) -> Result<String, String> {
     kill_from_dir(&dir);
     thread::sleep(Duration::from_millis(500));
     r.step("files", 50.0);
+    if keep_data {
+        save_data(&dir);
+    }
     if remove_dir_retry(&dir).is_err() {
         // lo que siga en uso se aparta y se borra al reiniciar: la desinstalación termina igual
         if clear_dir(&dir).is_err() {

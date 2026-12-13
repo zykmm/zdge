@@ -208,6 +208,74 @@ class Paths(unittest.TestCase):
                 self.assertEqual(paths._home(), Path("D:\\src\\zdge"))
 
 
+    def test_per_user_install_keeps_data_out_of_the_program_folder(self):
+        # cada actualización vacía %LOCALAPPDATA%\Programs\ZDGE: las partidas no pueden vivir ahí
+        import paths
+        with mock.patch.dict(os.environ, {"ProgramFiles": "C:\\Program Files", "LOCALAPPDATA": "C:\\U\\Local"}), \
+                mock.patch.object(paths, "APP", Path("C:\\U\\Local\\Programs\\ZDGE")):
+            os.environ.pop("ZDGE_HOME", None)
+            self.assertEqual(paths._home(), Path("C:\\U\\Local\\ZDGE"))
+
+
+class History(unittest.TestCase):
+    """migrate.py: las partidas de otra copia de ZDGE se juntan con las de la instalada, sin duplicar ni perder."""
+
+    @staticmethod
+    def _row(ts, game, csv=""):
+        return json.dumps({"ts": ts, "game": game, "minutes": 10, "csv": csv, "metrics": {"avg_fps": 100}})
+
+    def test_merge_adds_missing_sessions_in_date_order_without_duplicates(self):
+        import migrate
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = Path(d) / "old" / "sessions.jsonl", Path(d) / "new" / "sessions.jsonl"
+            src.parent.mkdir(); dst.parent.mkdir()
+            src.write_text("\n".join([self._row("2026-12-07 14:12", "a.exe", "f1.csv"),
+                                      self._row("2026-12-09 18:21", "b.exe", "f2.csv"), "basura"]) + "\n", encoding="utf-8")
+            dst.write_text(self._row("2026-12-09 18:21", "b.exe", "f2.csv") + "\n"
+                           + self._row("2026-12-10 12:50", "c.exe") + "\n", encoding="utf-8")
+            self.assertEqual(migrate.merge_sessions(src, dst), 1)
+            ts = [json.loads(x)["ts"] for x in dst.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(ts, ["2026-12-07 14:12", "2026-12-09 18:21", "2026-12-10 12:50"])
+            self.assertEqual(migrate.merge_sessions(src, dst), 0)  # otra vez: nada nuevo
+            self.assertTrue(dst.with_name("sessions.jsonl.before-import").exists())
+            self.assertTrue(src.exists())  # el origen nunca se toca
+
+    def test_import_copies_captures_and_keeps_existing_ones(self):
+        import migrate
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = Path(d) / "old", Path(d) / "new"
+            (src / "reports").mkdir(parents=True); (dst / "reports").mkdir(parents=True)
+            (src / "sessions.jsonl").write_text(self._row("2026-12-07 14:12", "a.exe", "f1.csv") + "\n", encoding="utf-8")
+            (src / "reports" / "f1.csv").write_text("old", encoding="utf-8")
+            (src / "reports" / "same.csv").write_text("old", encoding="utf-8")
+            (dst / "reports" / "same.csv").write_text("mine", encoding="utf-8")
+            self.assertEqual(migrate.import_data(src, dst), 1)
+            self.assertEqual((dst / "reports" / "f1.csv").read_text(encoding="utf-8"), "old")
+            self.assertEqual((dst / "reports" / "same.csv").read_text(encoding="utf-8"), "mine")
+
+    def test_installed_engine_collects_registered_homes_once(self):
+        import migrate, paths
+        with tempfile.TemporaryDirectory() as d:
+            local, old = Path(d) / "Local", Path(d) / "src" / "data"
+            data = local / "ZDGE" / "data"
+            old.mkdir(parents=True); data.mkdir(parents=True)
+            (old / "sessions.jsonl").write_text(self._row("2026-12-07 14:12", "a.exe") + "\n", encoding="utf-8")
+            (local / "ZDGE" / "homes.json").write_text(json.dumps({"homes": [str(old)]}), encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k != "ZDGE_HOME"}
+            env["LOCALAPPDATA"] = str(local)
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(paths, "HOME", local / "ZDGE"), \
+                    mock.patch.object(paths, "DATA", data), mock.patch.object(paths, "APP", local / "ZDGE"):
+                self.assertEqual(migrate.run(data), 1)
+                self.assertEqual(migrate.run(data), 0)  # recordado en imported.json
+                self.assertEqual(migrate.run(Path(d) / "otra"), 0)  # solo la carpeta de datos real
+            self.assertEqual(len((data / "sessions.jsonl").read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_tests_never_touch_real_history(self):
+        import migrate
+        with mock.patch.dict(os.environ, {"ZDGE_HOME": "X"}):
+            self.assertEqual(migrate.run(Path("X") / "data"), 0)
+
+
 class Icons(unittest.TestCase):
     def test_store_asset_prefers_largest_unplated(self):
         import appinfo

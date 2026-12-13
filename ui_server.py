@@ -1138,14 +1138,34 @@ def _installed_paths() -> dict[str, str]:
 
 
 def games_installed(_a=None):
-    """Para "Añadir juego": tus juegos instalados con su nombre e icono originales, sin tener que abrirlos."""
+    """Para "Añadir juego" y "Tus juegos": tus juegos instalados con su nombre e icono originales, sin abrirlos, y cómo
+    iniciarlos (games.launch_plan)."""
+    import games
     out = []
     for g in _installed():
         meta = _app_meta(g["exe"], g["path"], g.get("icon", ""), g.get("icon_alt", ""))
+        plan = {}
+        with contextlib.suppress(OSError):
+            plan = games.launch_plan(g)
         out.append({"name": g["exe"], "path": g["path"], "store": g["store"],
-                    "title": g["title"] if g["store"] not in ("Windows", "Riot Games") and g["title"] else meta["title"],
-                    "icon": meta["icon"]})
+                    "title": g["title"] if g["store"] != "Windows" and g["title"] else meta["title"],
+                    "icon": meta["icon"], "via": plan.get("via", ""), "can_play": plan.get("kind") != "none",
+                    "why": plan.get("why", "")})
     return out
+
+
+def game_play(a=None):
+    """«Jugar» en Inicio: si ya está abierto, y si no, cómo pedirle a su tienda que lo abra. Quien lo abre es la
+    ventana de ZDGE, con los permisos del usuario: un juego abierto como administrador molesta a los antitrampas."""
+    import games
+    exe = str((a or {}).get("exe") or "").lower()
+    g = next((x for x in _installed() if x["exe"].lower() == exe), None)
+    if not g:
+        raise ValueError("Ese juego ya no está instalado")
+    running = exe in {q.name.lower() for q in native.procs().values()}  # sin abrir procesos
+    if exe == "javaw.exe":
+        running = False  # cualquier Java se llama así: que el launcher decida
+    return {"running": running, "plan": games.launch_plan(g), "title": g["title"] or g["exe"]}
 
 
 def _apps_meta(names: list[dict]) -> dict:
@@ -1524,6 +1544,7 @@ COMMANDS = {
     "gm_list_processes": gm_list_processes,
     "gm_app_meta": lambda a: _apps_meta(a.get("apps") or []),
     "games_installed": games_installed,
+    "game_play": game_play,
     "history_list": history_list,
     "cleanup_preview": cleanup_preview,
     "cleanup_apply": cleanup_apply,

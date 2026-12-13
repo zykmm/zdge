@@ -39,6 +39,9 @@ pub struct State {
     pub scan: Option<Value>,
     pub home_note: String,
     pub home_busy: bool,
+    // Tus juegos: los instalados (games_installed) y el «Jugar» de cada uno: exe -> (cuándo, estado, texto)
+    pub my_games: Option<Vec<Value>>,
+    pub play: HashMap<String, (Instant, String, String)>,
     // el resto de pantallas
     pub stats: pages::stats::StatsState,
     pub gm: pages::gamemode::GmState,

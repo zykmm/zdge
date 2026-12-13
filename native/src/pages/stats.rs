@@ -19,7 +19,7 @@ const WIDE: f64 = 980.0;
 
 #[derive(Default)]
 pub struct StatsState {
-    pub game: Option<String>, // None: el de tu última partida
+    pub game: Option<String>, // None: todos los juegos
     pub pick: Option<f64>,    // partida elegida (su `t`) para verla segundo a segundo
     pub timelines: HashMap<String, Option<Value>>, // csv -> zdge_timeline (None: cargando)
 }
@@ -98,9 +98,10 @@ fn games(valid: &[&Value]) -> Vec<String> {
     m.into_iter().map(|(g, _)| g).collect()
 }
 
-/// Se abre en el juego de tu última partida.
-fn selected(st: &State, valid: &[&Value]) -> String {
-    st.stats.game.clone().or_else(|| valid.last().map(|x| s(x, "game").to_string())).unwrap_or_else(|| "all".into())
+/// Se abre con todos los juegos: abrir en el de la última partida dejaba ver una sola partida y parecía que las
+/// demás se habían perdido. Una tarjeta de juego filtra.
+fn selected(st: &State, _valid: &[&Value]) -> String {
+    st.stats.game.clone().unwrap_or_else(|| "all".into())
 }
 
 /// stats.jsx Trend: tus partidas recientes frente a las anteriores. points: diferencia en puntos en vez de %.
@@ -330,7 +331,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     let list: Vec<SessionRow> = rows
         .iter()
         .rev()
-        .take(20)
+        .take(60)
         .map(|x| {
             let f = fluidez(x);
             let (fl_label, amber) = fluidez_label(f, en);

@@ -1,5 +1,6 @@
 //! Inicio (home.jsx, gains.jsx, effort.jsx): Game Mode, la última partida, tu evolución, lo que ZDGE está haciendo,
 //! la revisión del PC y el PC en directo.
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -7,8 +8,8 @@ use slint::{ComponentHandle, SharedString};
 
 use super::model;
 use crate::app::{icon, App, State};
-use crate::fmt::{arr, b, fluidez, fluidez_label, fmt_date_time, fmt_num, fmt_time, lt, now, num, numz, s, spark, t};
-use crate::{AppWindow, FeedItem, HomeData, ScanStep, Step, Tile};
+use crate::fmt::{arr, b, fluidez, fluidez_label, fmt_date, fmt_date_time, fmt_num, fmt_time, lt, now, num, numz, s, spark, t};
+use crate::{AppWindow, FeedItem, GameTile, HomeData, ScanStep, Step, Tile};
 
 /// home.jsx engineMode(): sin registrar, apagado en el Administrador de tareas, arrancando, listo o jugando.
 pub fn engine_mode(st: &State) -> &'static str {
@@ -44,6 +45,16 @@ pub fn render_rotor(ui: &AppWindow, mode: &str) {
 
 pub fn enter(app: &App) {
     load_sessions(app);
+    let a = app.clone();
+    app.call("games_installed", json!({}), move |st, r| {
+        if let Ok(Value::Array(list)) = r {
+            let metas: Vec<(String, Value)> =
+                list.iter().map(|g| (s(g, "name").to_string(), json!({ "title": s(g, "title"), "icon": g.get("icon") }))).collect();
+            st.my_games = Some(list);
+            let a = a.clone();
+            std::thread::spawn(move || a.store_meta(metas));
+        }
+    });
     app.call("pc_scan_status", json!({}), |st, r| {
         if let Ok(v) = r {
             if !arr(&v, "steps").is_empty() {
@@ -102,6 +113,8 @@ pub fn bind(ui: &AppWindow, app: &App) {
         });
     });
     let a = app.clone();
+    h.on_play(move |i| play(&a, i as usize));
+    let a = app.clone();
     h.on_scan_start(move || {
         let a2 = a.clone();
         a.call("pc_scan_start", json!({}), move |st, r| {
@@ -111,6 +124,143 @@ pub fn bind(ui: &AppWindow, app: &App) {
             }
         });
     });
+}
+
+/// Tus juegos en el orden de Inicio: los jugados hace menos primero, luego por nombre.
+fn my_games(st: &State) -> Vec<&Value> {
+    let mut last: HashMap<String, f64> = HashMap::new();
+    for x in st.sessions.as_deref().unwrap_or(&[]) {
+        let e = last.entry(s(x, "exe").to_lowercase()).or_insert(0.0);
+        *e = e.max(numz(x, "t"));
+    }
+    let when = |g: &Value| last.get(&s(g, "name").to_lowercase()).copied().unwrap_or(0.0);
+    let mut v: Vec<&Value> = st.my_games.as_deref().unwrap_or(&[]).iter().collect();
+    v.sort_by(|a, b| when(b).total_cmp(&when(a)).then_with(|| s(a, "title").to_lowercase().cmp(&s(b, "title").to_lowercase())));
+    v
+}
+
+/// «Jugar»: el motor dice si ya está abierto y cómo pedírselo a su tienda; esta ventana lo abre (launch.rs).
+fn play(app: &App, i: usize) {
+    let exe = {
+        let st = app.st.lock().unwrap();
+        match my_games(&st).get(i) {
+            Some(g) => s(g, "name").to_string(),
+            None => return,
+        }
+    };
+    let key = exe.to_lowercase();
+    app.update(|st| {
+        st.play.insert(key.clone(), (Instant::now(), "opening".into(), String::new()));
+    });
+    let a = app.clone();
+    app.call("game_play", json!({ "exe": exe }), move |st, r| {
+        let plan = match r {
+            Ok(v) if b(&v, "running") => {
+                st.play.insert(key, (Instant::now(), "already".into(), String::new()));
+                return;
+            }
+            Ok(v) => v.get("plan").cloned().unwrap_or(Value::Null),
+            Err(e) => {
+                st.play.insert(key, (Instant::now(), "error".into(), e));
+                return;
+            }
+        };
+        if s(&plan, "kind") == "none" {
+            st.play.insert(key, (Instant::now(), "error".into(), s(&plan, "why").to_string()));
+            return;
+        }
+        std::thread::spawn(move || {
+            let res = crate::launch::open(s(&plan, "kind"), s(&plan, "target"), s(&plan, "args"), s(&plan, "cwd"));
+            a.update(|st| {
+                let v = match res {
+                    Ok(()) => (Instant::now(), "opening".to_string(), s(&plan, "via").to_string()),
+                    Err(e) => (Instant::now(), "error".to_string(), e),
+                };
+                st.play.insert(key, v);
+            });
+        });
+    });
+}
+
+fn play_error(why: &str, en: bool) -> String {
+    match why {
+        "epic_missing" => t(en, "Epic Games Launcher is needed to open it", "Hace falta Epic Games Launcher para abrirlo"),
+        "riot_missing" => t(en, "Riot Client is needed to open it", "Hace falta Riot Client para abrirlo"),
+        "not_found" => t(en, "Windows can't find the game. Was it uninstalled?", "Windows no encuentra el juego. ¿Se desinstaló?"),
+        "no_handler" => t(en, "The store that opens this game is missing", "Falta la tienda que abre este juego"),
+        "denied" => t(en, "Windows or the antivirus blocked it", "Windows o el antivirus no dejó abrirlo"),
+        e => t(en, &format!("Could not open it ({e})"), &format!("No se pudo abrir ({e})")),
+    }
+}
+
+/// Mientras se abre: lo que hace su tienda, y lo único que puede pedir (iniciar sesión).
+fn play_hint(via: &str, en: bool) -> String {
+    match via {
+        "Riot Client" => t(en, "If Riot asks for your password, tick «Stay signed in»: next time it goes straight in",
+            "Si Riot pide la contraseña, marca «Mantener sesión iniciada»: la próxima vez entra directo"),
+        "Epic Games" => t(en, "Epic opens it without showing its window", "Epic lo abre sin enseñar su ventana"),
+        "Steam" => t(en, "Steam opens it straight away", "Steam lo abre directo"),
+        "Battle.net" | "Ubisoft Connect" | "Xbox" => t(en, &format!("{via} opens it straight away"), &format!("{via} lo abre directo")),
+        "" => t(en, "Opening the game…", "Abriendo el juego…"),
+        launcher => t(en, &format!("Press Play in {launcher}"), &format!("Pulsa Jugar en {launcher}")),
+    }
+}
+
+fn render_games(h: &HomeData, st: &State) {
+    let en = st.en;
+    let null = Value::Null;
+    let gs = st.status.as_ref().unwrap_or(&null);
+    let playing = if b(gs, "active") { s(gs, "game").to_lowercase() } else { String::new() };
+    let mut last: HashMap<String, f64> = HashMap::new();
+    for x in st.sessions.as_deref().unwrap_or(&[]) {
+        let e = last.entry(s(x, "exe").to_lowercase()).or_insert(0.0);
+        *e = e.max(numz(x, "t"));
+    }
+    let tiles: Vec<GameTile> = my_games(st)
+        .into_iter()
+        .map(|g| {
+            let key = s(g, "name").to_lowercase();
+            let (img, has) = icon(st, s(g, "name"));
+            let via = s(g, "via");
+            let mut sub = match (via.is_empty(), last.get(&key)) {
+                (_, Some(&t0)) if t0 > 0.0 => {
+                    let d = fmt_date(t0, en);
+                    if via.is_empty() { t(en, &format!("Played {d}"), &format!("Jugado el {d}")) } else { format!("{via} · {d}") }
+                }
+                (false, _) => via.to_string(),
+                _ => s(g, "store").to_string(),
+            };
+            let (mut state, mut button) = ("", t(en, "Play", "Jugar"));
+            if !b(g, "can_play") {
+                state = "off";
+                sub = play_error(s(g, "why"), en);
+            }
+            if key == playing {
+                state = "running";
+                button = t(en, "Playing", "Jugando");
+                sub = t(en, "ZDGE is boosting it", "ZDGE lo está optimizando");
+            } else if let Some((at, what, text)) = st.play.get(&key) {
+                let age = at.elapsed();
+                match what.as_str() {
+                    "opening" if age < Duration::from_secs(45) => {
+                        state = "opening";
+                        button = t(en, "Opening…", "Abriendo…");
+                        sub = play_hint(text, en);
+                    }
+                    "already" if age < Duration::from_secs(10) => sub = t(en, "It's already open", "Ya está abierto"),
+                    "error" if age < Duration::from_secs(30) => {
+                        state = "error";
+                        button = t(en, "Retry", "Reintentar");
+                        sub = play_error(text, en);
+                    }
+                    _ => {}
+                }
+            }
+            GameTile { title: s(g, "title").into(), sub: sub.into(), icon: img, has_icon: has, state: state.into(), button: button.into() }
+        })
+        .collect();
+    h.set_games(model(tiles));
+    h.set_games_note(t(en, "They open straight from their store, with Game Mode ready", "Se abren directo desde su tienda, con Game Mode listo").into());
 }
 
 /// Mientras la revisión corre, su estado cada 250 ms (como ScanCard).
@@ -203,6 +353,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     h.set_busy(st.home_busy);
     h.set_note(st.home_note.clone().into());
     h.set_show_outdated(mode == "active" && b(gs, "running") && b(gs, "outdated"));
+    render_games(&h, st);
 
     // ---- última partida (de 5 min o más) y la tendencia del mismo juego
     let sessions: &[Value] = st.sessions.as_deref().unwrap_or(&[]);

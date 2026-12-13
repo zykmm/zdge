@@ -5,6 +5,7 @@ import contextlib
 import errno
 import glob
 import json
+import ntpath
 import os
 import socket
 import subprocess
@@ -22,6 +23,7 @@ import dpc
 import frametrace
 import games
 import irq
+import migrate
 import native
 import pacing
 import summary
@@ -1038,6 +1040,7 @@ class Session:
             "provenance": bench.provenance(bench.game_version(self.game_name, self.game_exe)),
             "dpc": [], "capture": "etl" if self.etw else "live" if self.pm else None,
             "etw": self.etw_stats}
+        self.avg_fps = (m or {}).get("avg_fps")
         sessions = self.data_dir / "sessions.jsonl"
         bench.record(sessions, entry)  # desde aquí la partida ya sale en la interfaz
         self._act("saved", self.game_name)
@@ -1167,7 +1170,9 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
             name = p.name()
             if name.lower() not in ("java.exe", "javaw.exe"):
                 exe = p.exe() or name
-                if lib.is_game(exe):
+                # solo por su carpeta (steamapps, Epic...): además tiene que dibujar con la GPU, como un juego aunque
+                # esté en un menú. Un launcher, un configurador o un informe de errores en esa carpeta, no.
+                if lib.is_game(exe) and (name.lower() in names or not usage or usage.get(pid, 0.0) >= games.GPU_MIN):
                     found = p
                 elif (not only_mine and usage.get(pid, 0.0) >= games.GPU_MIN and native.fullscreen_pid() == pid
                       and lib.looks_like_game(name) and (is_third_party(exe) or exe == name)):
@@ -1175,11 +1180,37 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
     except (ProcessLookupError, OSError):
         pass
     ok = stable.see(found.pid if found else None)
-    if ok and generic:
-        with contextlib.suppress(OSError):
-            lib.learn(found.exe())
-            print(f"[detección] {found.name()} reconocido como juego: pantalla completa y GPU en 3D")
+    if generic:  # un programa que nadie conoce: más tiempo delante, y se aprende solo tras una partida de verdad
+        ok = ok and stable.n >= GENERIC_POLLS
+        if ok:
+            with contextlib.suppress(OSError):
+                lib.pending = found.exe()
+                print(f"[detección] {found.name()} parece un juego: pantalla completa y GPU en 3D")
     return found if ok else None
+
+
+GENERIC_POLLS = 8  # sondeos seguidos (~16 s) a pantalla completa y con GPU para tratar como juego algo desconocido
+LEARN_MINUTES = 3.0  # y solo se recuerda como juego si la partida duró esto y se midieron sus FPS
+
+
+def _start(game: native.Ref, lib: games.Library, cfg: dict, bg_cpus, data_dir: Path) -> "Session | None":
+    session = None
+    with contextlib.suppress(psutil.Error, ProcessLookupError):  # murió al instante
+        session = Session(game, cfg, bg_cpus, data_dir)
+    pending, lib.pending = getattr(lib, "pending", None), None
+    if session:
+        with contextlib.suppress(OSError):
+            session.learn = pending if pending and ntpath.basename(pending).lower() == game.name().lower() else None
+        session.start()
+    return session
+
+
+def _end(session: "Session", lib: games.Library) -> None:
+    _close(session)
+    exe = getattr(session, "learn", None)
+    if exe and (time.time() - session.t0) / 60 >= LEARN_MINUTES and getattr(session, "avg_fps", None):
+        lib.learn(exe)
+        print(f"[detección] {ntpath.basename(exe)} recordado como juego")
 
 
 def _analysis_boost():
@@ -1275,6 +1306,9 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
                        encoding="utf-8")
     print(f"Esperando cualquier juego (Steam, Epic, Riot, HoYo, Xbox, GOG, EA, Ubisoft, Minecraft) · fondo: CPUs {bg_cpus}"
           "\nPara salir usa Ctrl+C: cerrar con la X puede dejar servicios en pausa hasta que vuelvas a abrir ZDGE.")
+    with contextlib.suppress(Exception):  # partidas de otra copia de ZDGE (código fuente, portátil, instalación antigua)
+        if added := migrate.run(data_dir):
+            print(f"[historial] {added} partidas traídas de otra carpeta de ZDGE")
     compress_later(data_dir / "reports")  # capturas que quedaron sin comprimir (ZDGE cerrado a la fuerza, versiones anteriores)
     session, skip_pid, why, next_check = None, None, None, 0.0
     stop_flag, unfreeze_flag = data_dir / "stop.flag", data_dir / "unfreeze.flag"
@@ -1296,7 +1330,7 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
                 stop_flag.unlink(missing_ok=True)
                 if session:
                     skip_pid = session.game.pid
-                    _close(session)
+                    _end(session, lib)
                     session = None
             if unfreeze_flag.exists():
                 unfreeze_flag.unlink(missing_ok=True)
@@ -1308,23 +1342,16 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
                 if (game := find_game(lib, stable, gpu)) and game.pid == skip_pid:
                     game = None
                 if game:
-                    with contextlib.suppress(psutil.Error, ProcessLookupError):  # murió al instante
-                        session = Session(game, cfg, bg_cpus, data_dir)
-                    if session:
-                        session.start()
+                    session = _start(game, lib, cfg, bg_cpus, data_dir)
             elif not session.game.is_running():
-                _close(session)
+                _end(session, lib)
                 session = None
             elif (fg := native.foreground_pid()) and fg != session.game.pid and \
                     (other := find_game(lib, stable, gpu)) and other.pid != session.game.pid:
                 # otro juego lleva unos segundos delante (de Roblox a Geometry Dash): Game Mode se pasa a ese
                 print(f"[detección] Cambio de juego: {session.game_name} -> {other.name()}")
-                _close(session)
-                session = None
-                with contextlib.suppress(psutil.Error, ProcessLookupError):
-                    session = Session(other, cfg, bg_cpus, data_dir)
-                if session:
-                    session.start()
+                _end(session, lib)
+                session = _start(other, lib, cfg, bg_cpus, data_dir)
             else:
                 session.refresh()
             time.sleep(cfg["poll_seconds"])
@@ -1332,7 +1359,7 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
         pass
     finally:
         if session:
-            _close(session)
+            _end(session, lib)
         svc.unlink(missing_ok=True)
         lock.close()
     return why
