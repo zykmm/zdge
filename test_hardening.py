@@ -310,6 +310,16 @@ class ConfigLimits(unittest.TestCase):
             got = gamemode.allowed_services(["WSearch", "WinDefend", "EventLog", "bad name;x", 5, "WSearch"])
         self.assertEqual(got, ["WSearch"])
 
+    def test_protected_services_never_pass_even_if_they_look_third_party(self):
+        """En el CI de GitHub el .exe de Defender vive en ProgramData y contaba como «de terceros»."""
+        import audit
+        import gamemode
+        with mock.patch.object(__import__("light"), "_third_party_service", return_value=True):
+            got = gamemode.allowed_services(["WinDefend", "vgc", "Audiosrv", "SomeVendorUpdater"])
+        self.assertEqual(got, ["SomeVendorUpdater"])
+        self.assertFalse(audit.is_third_party(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe"))
+        self.assertTrue(audit.is_third_party(r"C:\Program Files\Vendor\svc.exe"))
+
 
 class UpdaterRunsOnlyWhatItChecked(unittest.TestCase):
     def _downloaded(self, d):

@@ -26,7 +26,11 @@ def is_third_party(path: str) -> bool:
     """True si el binario no vive dentro de %SystemRoot% (= algo que instalaste tú)."""
     p = os.path.expandvars(path).strip().strip('"').lower().removeprefix("\\??\\")
     # sin unidad = relativo a Windows (\SystemRoot\..., system32\...) o pseudo-proceso (Registry, System)
-    return p[1:3] == ":\\" and not p.startswith(WINDIR + "\\")
+    if p[1:3] != ":\\" or p.startswith(WINDIR + "\\"):
+        return False
+    # partes de Windows que se instalan fuera de su carpeta (Defender se actualiza en ProgramData\Microsoft)
+    return not any(m in p for m in ("\\programdata\\microsoft\\windows defender\\", "\\windows defender\\",
+                                    "\\microsoft\\windows defender advanced threat protection\\"))
 
 
 def _run(*cmd) -> subprocess.CompletedProcess:

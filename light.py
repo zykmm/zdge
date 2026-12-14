@@ -89,6 +89,10 @@ def allowed_services(names) -> list[str]:
     for n in names or []:
         if not isinstance(n, str) or not re.fullmatch(r"[\w.\-]{1,80}", n) or n in out:
             continue
+        # lo que nunca se para (Defender, red, audio, antitrampas…) queda fuera aunque su .exe viva fuera de Windows:
+        # el de Defender está en ProgramData y contaba como «de terceros»
+        if not audit.stoppable(n):
+            continue
         if n.lower() in known or _third_party_service(n):
             out.append(n)
     return out

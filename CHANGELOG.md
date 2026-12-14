@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The list of services Game Mode may pause now rejects the protected ones (Defender, network, audio, anti-cheat)
+  before anything else. Defender updates itself in ProgramData, so it looked like a third-party service there;
+  pausing it was still refused when it came to it.
+
 ## [1.3.3] - 2026-12-14
 
 Includes everything from 1.3.2, which was never published on its own.
