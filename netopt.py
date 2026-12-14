@@ -17,6 +17,8 @@ import time
 import winreg
 from pathlib import Path
 
+import paths
+
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 # palabra clave del registro -> nombre para la interfaz. Solo se tocan si existen y su «apagado» es 0.
 POWER_KEYWORDS = {
@@ -29,12 +31,14 @@ POWER_KEYWORDS = {
 WIFI_SUB, WIFI_SET = "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1", "12bbebe6-58d6-4636-95bb-3217ef867c1a"  # 0 = máximo rendimiento
 QOS_PREFIX, DSCP = "ZDGE ", 46
 ONLINE_HOSTS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443))
+# leer la red con PowerShell cuesta unos segundos de CPU: por debajo de lo normal, nunca le quita CPU a un juego
+BELOW_NORMAL = 0x00004000
 
 
 def _ps(script: str, timeout: float = 60) -> subprocess.CompletedProcess:
     return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                            script], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, creationflags=NO_WINDOW)
+                          timeout=timeout, creationflags=NO_WINDOW | BELOW_NORMAL)
 
 
 def _q(s) -> str:
@@ -227,7 +231,7 @@ def _wait_online(seconds: float) -> bool:
 
 def _load(backup: Path) -> list[dict]:
     try:
-        return json.loads(backup.read_text(encoding="utf-8"))
+        return list(paths.read_state(backup, []))  # con administrador, solo la copia de HKLM (paths.read_state)
     except (OSError, ValueError):
         return []
 
@@ -240,7 +244,7 @@ def apply(items: list[dict], backup: Path, check=online, wait=_wait_online) -> d
     known = {p["id"] for p in prev}
     saved = prev + [i for i in items if i["id"] not in known]
     backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_text(json.dumps(saved, indent=1, ensure_ascii=False), encoding="utf-8")
+    paths.write_state(backup, saved, flush=True)
     done, errors = [], []
     for it in items:
         err = _apply_one(it, it["to"])
@@ -248,8 +252,7 @@ def apply(items: list[dict], backup: Path, check=online, wait=_wait_online) -> d
     # lo que falló no hay que deshacerlo: se quita de la copia para que «Restablecer» no lo toque
     failed = {it["id"] for it in items if any(e["title"] == it["title"] for e in errors)}
     if failed:
-        backup.write_text(json.dumps([s for s in saved if s["id"] not in failed], indent=1, ensure_ascii=False),
-                          encoding="utf-8")
+        paths.write_state(backup, [s for s in saved if s["id"] not in failed], flush=True)
     if was_online and done and not wait(30):
         back = undo(backup)
         return {"ok": False, "reverted": True, "done": [], "errors": errors, "restored": back["restored"]}
@@ -264,9 +267,9 @@ def undo(backup: Path) -> dict:
         (errors.append({"title": it["title"], "error": err}) if err else restored.append(it["title"]))
     if errors:  # lo que no se pudo devolver se queda en la copia para volver a intentarlo
         keep = [it for it in _load(backup) if any(e["title"] == it["title"] for e in errors)]
-        backup.write_text(json.dumps(keep, indent=1, ensure_ascii=False), encoding="utf-8")
+        paths.write_state(backup, keep, flush=True)
     else:
-        backup.unlink(missing_ok=True)
+        paths.drop_state(backup)
     return {"ok": not errors, "restored": restored, "errors": errors}
 
 

@@ -1,6 +1,6 @@
 // Red: una prueba que dice DÓNDE está el problema (tu casa o tu proveedor) y los ajustes de red que sí sirven, con
 // copia de seguridad y un botón que lo deja todo como estaba. GPL-3.0-only.
-import { Theme, L, Icon, CutPanel, Soft, Tag, SectionTitle, Small, Lead, PageTitle, SolidButton, SmallGhost, Spinner,
+import { Theme, L, Icon, CutPanel, Soft, Tag, SectionTitle, Small, Lead, PageTitle, SolidButton, SmallGhost, GhostButton, Spinner,
          Loading, Warn } from "theme.slint";
 
 export struct NetItem { title: string, why: string, drift: bool }
@@ -47,7 +47,7 @@ component ItemRow inherits Rectangle {
                 Text { text: root.item.title; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; horizontal-stretch: 1; }
                 if root.item.drift: VerticalLayout { alignment: start; Tag { text: L.t("CHANGED OUTSIDE ZDGE", "CAMBIADO FUERA DE ZDGE"); kind: "heat"; } }
             }
-            Text { text: root.item.why; color: Theme.ash; font-size: 12.5px; wrap: word-wrap; }
+            Text { text: root.item.why; color: Theme.ash; font-size: 13px; wrap: word-wrap; }
         }
     }
 }
@@ -57,21 +57,16 @@ component ProbeCell inherits VerticalLayout {
     in property <string> value;
     in property <bool> bad;
     spacing: 4px; horizontal-stretch: 1;
-    Text { text: root.label; color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+    Text { text: root.label; color: Theme.ash; font-size: 13px; font-weight: 700; letter-spacing: 1px; }
     Text { text: root.value; color: root.bad ? Theme.amber : Theme.paper; font-size: 20px; font-weight: 800; }
 }
 
 export component NetPage inherits VerticalLayout {
     spacing: 0;
-    PageTitle { text: L.t("Network", "Red"); }
-    Rectangle { height: 16px; }
-    Lead {
-        text: L.t("Test your connection and apply only what helps. One button undoes it all.", "Prueba tu conexión y aplica solo lo que ayuda. Un botón lo deshace todo.");
-    }
     if NetData.state == "loading": VerticalLayout { padding-top: 32px; Loading { text: L.t("Reading your network…", "Leyendo tu red…"); } }
     if NetData.state == "error": VerticalLayout { padding-top: 24px; Warn { text: NetData.error; } }
     if NetData.state == "ok": VerticalLayout {
-        padding-top: 32px; spacing: 24px;
+        padding-top: 0px; spacing: 24px;
         // 1. prueba
         CutPanel {
             VerticalLayout {
@@ -84,8 +79,8 @@ export component NetPage inherits VerticalLayout {
                         Small { text: NetData.conn; }
                     }
                     VerticalLayout { alignment: center;
-                        SolidButton { text: NetData.probes.length > 0 ? L.t("Test again", "Probar otra vez") : L.t("Test my connection", "Probar mi conexión");
-                                      busy: NetData.testing; clicked => { NetData.test(); } } }
+                        GhostButton { text: NetData.probes.length > 0 ? L.t("Test again", "Probar otra vez") : L.t("Test my connection", "Probar mi conexión");
+                                      icon: @image-url("icons/activity.svg"); busy: NetData.testing; clicked => { NetData.test(); } } }
                 }
                 if NetData.testing && NetData.probes.length == 0: Small { text: L.t("4 seconds: 20 pings to your router and 20 to the Internet…", "4 segundos: 20 pings a tu router y 20 a Internet…"); }
                 for p in NetData.probes: Soft {
@@ -94,7 +89,7 @@ export component NetPage inherits VerticalLayout {
                         VerticalLayout {
                             width: 190px; spacing: 4px; alignment: center;
                             Text { text: p.label; color: Theme.paper; font-size: 14px; font-weight: 700; wrap: word-wrap; }
-                            Text { text: p.sub; color: Theme.ash; font-size: 12px; wrap: word-wrap; }
+                            Text { text: p.sub; color: Theme.ash; font-size: 13px; wrap: word-wrap; }
                         }
                         ProbeCell { label: L.t("AVERAGE", "MEDIA"); value: p.avg; bad: p.bad; }
                         ProbeCell { label: L.t("JITTER", "VARIACIÓN"); value: p.jitter; bad: p.bad; }
@@ -129,10 +124,10 @@ export component NetPage inherits VerticalLayout {
                             SmallGhost {
                                 text: NetData.checking ? L.t("Checking…", "Revisando…") : L.t("Check again", "Volver a revisar");
                                 has-icon: true; icon: @image-url("icons/refresh.svg");
-                                enabled: !NetData.checking && !NetData.busy; clicked => { NetData.recheck(); }
+                                busy: NetData.checking; enabled: !NetData.busy; clicked => { if !NetData.checking { NetData.recheck(); } }
                             }
                         }
-                        if NetData.checked != "": Text { text: NetData.checked; color: Theme.graphite; font-size: 12px; horizontal-alignment: right; }
+                        if NetData.checked != "": Text { text: NetData.checked; color: Theme.graphite; font-size: 13px; horizontal-alignment: right; }
                     }
                 }
                 if NetData.items.length == 0 && NetData.applied.length == 0: HorizontalLayout {
@@ -143,7 +138,7 @@ export component NetPage inherits VerticalLayout {
                 for it[i] in NetData.items: ItemRow { item: it; first: i == 0; done: false; }
                 if NetData.applied.length > 0: VerticalLayout {
                     padding-left: 24px; padding-right: 24px; padding-top: 12px; padding-bottom: 4px;
-                    Text { text: L.t("ALREADY APPLIED BY ZDGE", "YA APLICADO POR ZDGE"); color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                    Text { text: L.t("ALREADY APPLIED BY ZDGE", "YA APLICADO POR ZDGE"); color: Theme.ash; font-size: 13px; font-weight: 700; letter-spacing: 1px; }
                 }
                 for it[i] in NetData.applied: ItemRow { item: it; first: true; done: true; }
                 if NetData.busy: HorizontalLayout {

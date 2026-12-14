@@ -237,9 +237,20 @@ def analyze(presentmon: str, etl: Path, pid: int, csv: Path, timeout: float = 90
 def recover(journal: Path) -> None:
     """Tras un cierre forzado: para la sesión si sigue grabando y borra el .etl a medias (no se analiza: el juego que
     lo generó ya no está y el archivo puede ser enorme)."""
-    if not journal.exists():
+    import paths
+    try:
+        rec = paths.read_state(journal)
+    except (paths.Untrusted, OSError, ValueError):
+        # un diario que no escribió el motor elevado no decide qué archivo se borra. La sesión sí se para: tiene el
+        # nombre fijo de ZDGE y, huérfana (p. ej. la de un motor anterior al actualizar), seguiría grabando un .etl
+        # cada vez más grande mientras juegas
+        stop_session()
+        return
+    if rec is None:
         return
     stop_session()
-    with contextlib.suppress(OSError, ValueError, KeyError):
-        Path(json.loads(journal.read_text(encoding="utf-8"))["etl"]).unlink(missing_ok=True)
-    journal.unlink(missing_ok=True)
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        etl = Path(rec["etl"])
+        if etl.suffix.lower() == ".etl" and etl.parent.resolve() == (journal.parent / "reports").resolve():
+            etl.unlink(missing_ok=True)  # solo una grabación de ZDGE en data/reports, nunca otra ruta
+    paths.drop_state(journal)

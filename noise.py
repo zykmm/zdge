@@ -17,6 +17,8 @@ from pathlib import Path
 
 import psutil
 
+import paths
+
 THRESHOLD_NS = 5_000  # mismo umbral por defecto que el osnoise tracer de Linux
 
 
@@ -127,7 +129,7 @@ def suspended(procs: list[psutil.Process], state_path: Path):
         except psutil.Error:
             pass
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state), encoding="utf-8")  # antes de suspender nada
+    paths.write_state(state_path, state)  # antes de suspender nada
     try:
         for p in procs:
             with contextlib.suppress(psutil.Error):
@@ -137,7 +139,7 @@ def suspended(procs: list[psutil.Process], state_path: Path):
         for p in procs:
             with contextlib.suppress(psutil.Error):
                 p.resume()
-        state_path.unlink(missing_ok=True)
+        paths.drop_state(state_path)
 
 
 def noisy_apps(eligible, sample_s: float = 2.0, top: int = 12) -> list[tuple[str, int, list[psutil.Process]]]:

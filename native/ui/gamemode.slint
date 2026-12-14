@@ -1,9 +1,11 @@
 // Game Mode (gamemode-setup.jsx + GameModeRoute): qué hace ZDGE cuando juegas, qué apps pausa y cuándo se activa.
 // GPL-3.0-only.
 import { Theme, L, Api, Icon, Surface, Soft, SectionTitle, Small, Lead, PageTitle, AppIcon, FeatureIcon, Badge, Switch,
-         SmallGhost, Spinner, SearchField, Warn, Loading } from "theme.slint";
+         SmallGhost, Spinner, SearchField, Warn, Loading, LinkText } from "theme.slint";
 
 export struct AppChip { name: string, title: string, sub: string, icon: image, has-icon: bool }
+// una fila de «Reglas por juego»: lo que hará Game Mode con ESTE juego (custom: alguna regla distinta de lo general)
+export struct RuleRow { a: AppChip, p-cores: bool, services: bool, priority: bool, freeze: bool, custom: bool }
 
 export global GmData {
     in property <bool> loaded;
@@ -16,9 +18,13 @@ export global GmData {
     in property <bool> ram;
     in property <bool> priority;
     in property <bool> freeze;
+    in property <bool> compare;           // modo comparación: con y sin ZDGE, partida a partida
     in property <bool> library;
     in property <[AppChip]> freeze-apps;
     in property <[AppChip]> games;
+    in property <[RuleRow]> rules;           // reglas por juego
+    callback rule-set(int, string, bool);
+    callback rule-reset(int);
     in property <bool> installed-loaded;
     in property <[AppChip]> installed;       // con «Automático»: los juegos que ZDGE reconoce
     in property <[AppChip]> installed-free;  // con «Solo mis juegos»: los instalados que aún no están en tu lista
@@ -62,7 +68,7 @@ component Feature inherits Surface {
         VerticalLayout {
             horizontal-stretch: 1; min-width: 0px; spacing: 6px; alignment: start;
             // el título se parte en dos líneas si no cabe: si no, impone su ancho a toda la columna
-            Text { text: root.title; color: Theme.paper; font-family: "Archivo Expanded"; font-size: 15px; font-weight: 900; wrap: word-wrap; }
+            Text { text: root.title; color: Theme.paper; font-size: 15.5px; font-weight: 800; wrap: word-wrap; }
             Small { text: root.enabled ? root.text : root.off-text; }
             if root.badge != "": HorizontalLayout { alignment: start; padding-top: 2px; Badge { text: root.badge; } }
             @children
@@ -84,8 +90,8 @@ component Chip inherits Soft {
         AppIcon { source: root.a.icon; has: root.a.has-icon; }
         VerticalLayout {
             alignment: center; horizontal-stretch: 1; min-width: 0px;
-            Text { text: root.a.title; color: Theme.paper; font-size: 14px; font-weight: 600; overflow: elide; }
-            Text { text: root.a.sub; color: Theme.ash; font-size: 12px; overflow: elide; }
+            Text { text: root.a.title; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+            Text { text: root.a.sub; color: Theme.ash; font-size: 13px; overflow: elide; }
         }
     }
     cta := TouchArea { enabled: root.addable; mouse-cursor: pointer; clicked => { root.add(); } }
@@ -146,10 +152,7 @@ component Picker inherits Rectangle {
         if GmData.picker.length == 0: Small { text: GmData.picker-empty; }
         if GmData.picker-more != "": HorizontalLayout {
             alignment: start;
-            Text {
-                text: GmData.picker-more; color: Theme.ash; font-size: 14px;
-                TouchArea { mouse-cursor: pointer; clicked => { GmData.toggle-all(); } }
-            }
+            LinkText { text: GmData.picker-more; arrow: false; clicked => { GmData.toggle-all(); } }
         }
     }
 }
@@ -199,7 +202,8 @@ component Choice inherits Surface {
             alignment: start; padding-top: 4px;
             Rectangle {
                 width: 20px; height: 20px; border-radius: 10px; border-width: 2px;
-                border-color: root.on ? Theme.paper : #ffffff4d; background: root.on ? Theme.paper : transparent;
+                border-color: root.on ? Theme.volt : #ffffff4d; background: root.on ? Theme.volt : transparent;
+                if root.on: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: #000; }
             }
         }
     }
@@ -208,55 +212,56 @@ component Choice inherits Surface {
 
 export component GameModePage inherits VerticalLayout {
     spacing: 0;
-    PageTitle { text: "Game Mode"; }
-    Rectangle { height: 16px; }
-    Lead {
-        text: L.t("What ZDGE does while you play. Close the game and everything goes back.", "Lo que hace ZDGE mientras juegas. Cierras el juego y todo vuelve.");
-    }
     if GmData.note != "": VerticalLayout { padding-top: 16px; Warn { text: GmData.note; } }
-    if GmData.busy: VerticalLayout { padding-top: 16px; Loading { text: L.t("Saving…", "Guardando…"); } }
+    // sin fila de «Guardando…»: aparecía arriba con cada interruptor y empujaba toda la página abajo y arriba. El
+    // cambio ya se ve al momento; si falla, lo dice la nota de arriba
     if !GmData.loaded: VerticalLayout { padding-top: 96px; HorizontalLayout { alignment: center; Spinner { width: 24px; height: 24px; } } }
     if GmData.loaded: VerticalLayout {
         spacing: 0;
         Block {
             // sin título: la frase de la página ya lo dice («Lo que hace ZDGE mientras juegas…»)
-            top: 8px;
+            top: 0px;
             // 3 columnas de tarjetas iguales: todo a la vista sin bajar (antes, 2 columnas con huecos y un
             // interruptor suelto para las apps en pausa)
             ggrid := Rectangle {
-                property <[string]> keys: GmData.hybrid ? ["p_cores", "services_basic", "services_aggressive", "ram", "priority", "freeze"]
-                                                        : ["services_basic", "services_aggressive", "ram", "priority", "freeze"];
-                property <int> cols: 3;
+                property <[string]> keys: GmData.hybrid ? ["p_cores", "services_basic", "services_aggressive", "ram", "priority", "freeze", "compare"]
+                                                        : ["services_basic", "services_aggressive", "ram", "priority", "freeze", "compare"];
+                // 2 columnas si no caben 3 de al menos 300 px: con la ventana mínima los títulos se partían a media
+                // palabra («Núcleo s») y el texto se salía de la tarjeta
+                property <int> cols: self.width >= 3 * 300px + 2 * self.gap ? 3 : 2;
                 property <length> gap: 14px;
                 property <length> cw: (self.width - (self.cols - 1) * self.gap) / self.cols;
-                property <length> ch: 140px;
-                height: Math.ceil(self.keys.length / self.cols) * (self.ch + self.gap) - self.gap + 20px;
+                property <length> ch: self.cols == 3 ? 140px : 150px;
+                height: Math.ceil(self.keys.length / self.cols) * (self.ch + self.gap) - self.gap;
                 for k[i] in ggrid.keys: Feature {
                     x: Math.mod(i, ggrid.cols) * (ggrid.cw + ggrid.gap);
-                    y: 20px + Math.floor(i / ggrid.cols) * (ggrid.ch + ggrid.gap);
+                    y: Math.floor(i / ggrid.cols) * (ggrid.ch + ggrid.gap);
                     width: ggrid.cw; height: ggrid.ch;
                     key: k;
                     icon: k == "p_cores" ? @image-url("icons/cpu.svg") : k == "services_basic" ? @image-url("icons/zap.svg")
                         : k == "services_aggressive" ? @image-url("icons/sliders.svg") : k == "ram" ? @image-url("icons/memory.svg")
-                        : k == "priority" ? @image-url("icons/rocket.svg") : @image-url("icons/snowflake.svg");
+                        : k == "priority" ? @image-url("icons/rocket.svg") : k == "compare" ? @image-url("icons/chart.svg")
+                        : @image-url("icons/snowflake.svg");
                     on: k == "p_cores" ? GmData.p-cores : k == "services_basic" ? GmData.services-basic
                         : k == "services_aggressive" ? GmData.services-aggressive : k == "ram" ? GmData.ram
-                        : k == "priority" ? GmData.priority : GmData.freeze;
+                        : k == "priority" ? GmData.priority : k == "compare" ? GmData.compare : GmData.freeze;
                     enabled: k != "services_aggressive" || GmData.services-basic;
                     title: k == "p_cores" ? L.t("Fast cores for the game", "Núcleos rápidos para el juego")
                          : k == "services_basic" ? L.t("Pause Windows services", "Pausar servicios de Windows")
                          : k == "services_aggressive" ? L.t("More thorough", "Más a fondo")
                          : k == "ram" ? L.t("Free up RAM", "Liberar memoria RAM")
                          : k == "priority" ? L.t("High priority for the game", "Prioridad alta al juego")
+                         : k == "compare" ? L.t("Compare with and without ZDGE", "Comparar con y sin ZDGE")
                          : L.t("Pause apps while you play", "Pausar apps mientras juegas");
                     text: k == "p_cores" ? L.t("Other apps move to the slow cores.", "Las demás apps pasan a los núcleos lentos.")
                         : k == "services_basic" ? L.t("Windows Update and downloads wait until you finish.", "Windows Update y las descargas esperan a que acabes.")
                         : k == "services_aggressive" ? L.t("Pauses more services and gives the game more RAM. Nothing is closed.", "Pausa más servicios y da más RAM al juego. No se cierra nada.")
                         : k == "ram" ? L.t("Frees RAM when it runs low, against stutters.", "Libera RAM cuando falta, contra los tirones.")
                         : k == "priority" ? L.t("Windows serves your game first.", "Windows atiende antes a tu juego.")
+                        : k == "compare" ? L.t("One match with ZDGE, the next one only measured. The result shows up in Matches.", "Una partida con ZDGE y la siguiente solo medida. El resultado sale en Partidas.")
                         : GmData.freeze-apps.length > 0 ? L.t(GmData.freeze-apps.length + " apps frozen while you play, back when you finish.", GmData.freeze-apps.length + " apps congeladas mientras juegas; vuelven al acabar.")
                         : L.t("The apps you choose freeze while you play and come back when you finish.", "Las apps que elijas se congelan mientras juegas y vuelven al acabar.");
-                    off-text: L.t("Turn on «Pause Windows services» first.", "Enciende antes «Pausar servicios de Windows».");
+                    off-text: L.t("Turn on “Pause Windows services” first.", "Enciende antes «Pausar servicios de Windows».");
                     badge: k == "p_cores" ? L.t("Helps the most", "Lo que más ayuda") : "";
                 }
             }
@@ -366,5 +371,49 @@ export component GameModePage inherits VerticalLayout {
             }
         }
 
+        if GmData.rules.length > 0: Block {
+            title: L.t("Rules per game", "Reglas por juego");
+            lead: L.t("Each game starts with your settings above. Change a switch here and it applies only to that game.",
+                      "Cada juego usa tus ajustes de arriba. Si cambias un interruptor aquí, vale solo para ese juego.");
+            VerticalLayout {
+                padding-top: 20px; spacing: 8px;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; spacing: 12px;
+                    Rectangle { horizontal-stretch: 1; }
+                    for h in [L.t("Fast cores", "Núcleos rápidos"), L.t("Services", "Servicios"), L.t("Priority", "Prioridad"),
+                              L.t("Pause apps", "Pausar apps")]: Text {
+                        width: 96px; text: h; color: Theme.ash; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+                    }
+                    Rectangle { width: 96px; }
+                }
+                for r[i] in GmData.rules: Soft {
+                    height: 64px;
+                    HorizontalLayout {
+                        padding: 12px; spacing: 12px;
+                        AppIcon { source: r.a.icon; has: r.a.has-icon; }
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1; min-width: 0px;
+                            Text { text: r.a.title; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+                            Text {
+                                text: r.custom ? L.t("Own rules", "Reglas propias") : L.t("Same as above", "Igual que arriba");
+                                color: r.custom ? Theme.volt : Theme.ash; font-size: 13px; overflow: elide;
+                            }
+                        }
+                        for k in ["p_cores", "services", "priority", "freeze"]: Rectangle {
+                            width: 96px;
+                            Switch {
+                                label: r.a.title + " · " + k;
+                                on: k == "p_cores" ? r.p-cores : k == "services" ? r.services : k == "priority" ? r.priority : r.freeze;
+                                toggled(v) => { GmData.rule-set(i, k, v); }
+                            }
+                        }
+                        Rectangle {
+                            width: 96px;
+                            if r.custom: SmallGhost { text: L.t("Reset", "Restablecer"); clicked => { GmData.rule-reset(i); } }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
-use super::model;
 use crate::app::{icon, App, State};
 use crate::charts::{bar_chart, line_chart, Bar, Point, Series, AMBER, ASH, DIM, PAPER};
 use crate::fmt::{arr, fluidez, fluidez_label, fmt_date, fmt_date_time, fmt_num, fmt_time, nice_domain, num, numz, s, spark, t, wavg};
@@ -90,10 +89,11 @@ fn games(valid: &[&Value]) -> Vec<String> {
     let mut m: Vec<(String, f64)> = Vec::new();
     for x in valid {
         match m.iter_mut().find(|(g, _)| g == s(x, "game")) {
-            Some(e) => e.1 += numz(x, "minutes"),
-            None => m.push((s(x, "game").to_string(), numz(x, "minutes"))),
+            Some(e) => e.1 = e.1.max(numz(x, "t")),
+            None => m.push((s(x, "game").to_string(), numz(x, "t"))),
         }
     }
+    // el jugado hace menos, primero: el mismo orden que en Inicio
     m.sort_by(|a, b| b.1.total_cmp(&a.1));
     m.into_iter().map(|(g, _)| g).collect()
 }
@@ -109,7 +109,7 @@ fn trend(rows: &[&Value], f: &dyn Fn(&Value) -> f64, higher_better: bool, points
     let plain = |text: String| Trend { text: text.into(), sub: "".into(), good: true, arrow: "".into(), plain: true };
     if rows.len() < TREND_MIN {
         let need = TREND_MIN - rows.len();
-        return plain(t(en, &format!("Play {need} more {} to compare", if need == 1 { "session" } else { "sessions" }),
+        return plain(t(en, &format!("Play {need} more {} to compare", if need == 1 { "match" } else { "matches" }),
             &format!("Juega {need} partida{} más para comparar", if need == 1 { "" } else { "s" })));
     }
     let half = rows.len() / 2;
@@ -142,7 +142,7 @@ fn trend(rows: &[&Value], f: &dyn Fn(&Value) -> f64, higher_better: bool, points
 }
 
 fn sessions_word(n: usize, en: bool) -> String {
-    t(en, &format!("{n} {}", if n == 1 { "session" } else { "sessions" }), &format!("{n} partida{}", if n == 1 { "" } else { "s" }))
+    t(en, &format!("{n} {}", if n == 1 { "match" } else { "matches" }), &format!("{n} partida{}", if n == 1 { "" } else { "s" }))
 }
 
 pub fn render(ui: &AppWindow, st: &State) {
@@ -150,7 +150,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     let d = ui.global::<StatsData>();
     if !st.sessions_err.is_empty() && st.sessions.is_none() {
         d.set_state("error".into());
-        d.set_error(t(en, &format!("Could not read your sessions: {}", st.sessions_err), &format!("No se pudieron leer las partidas: {}", st.sessions_err)).into());
+        d.set_error(t(en, &format!("Could not read your matches: {}", st.sessions_err), &format!("No se pudieron leer las partidas: {}", st.sessions_err)).into());
         return;
     }
     if st.sessions.is_none() {
@@ -165,7 +165,10 @@ pub fn render(ui: &AppWindow, st: &State) {
     d.set_state("ok".into());
     let games = games(&valid);
     let sel = selected(st, &valid);
-    let rows: Vec<&Value> = valid.iter().copied().filter(|x| sel == "all" || s(x, "game") == sel).collect();
+    let picked: Vec<&Value> = valid.iter().copied().filter(|x| sel == "all" || s(x, "game") == sel).collect();
+    // las partidas «solo medidas» del modo comparación no cuentan para tendencias ni para «por qué fue peor»
+    let rows: Vec<&Value> = picked.iter().copied().filter(|x| s(x, "ab") != "off").collect();
+    let rows = if rows.is_empty() { picked.clone() } else { rows };
     let one = sel != "all";
     let fl = |x: &Value| fluidez(x) as f64;
 
@@ -180,8 +183,9 @@ pub fn render(ui: &AppWindow, st: &State) {
             let (line, area) = spark(&spark_vals, None, 44.0);
             let hours = fmt_num(r.iter().map(|x| numz(x, "minutes")).sum::<f64>() / 60.0, 1, en);
             let (img, has) = icon(st, s(r[0], "exe"));
+            let name = shown_name(st, &valid, g);
             GameCardData {
-                name: g.clone().into(),
+                name: name.into(),
                 icon: img,
                 has_icon: has,
                 flu: f as i32,
@@ -195,26 +199,37 @@ pub fn render(ui: &AppWindow, st: &State) {
                 .into(),
                 line: line.into(),
                 area: area.into(),
-                foot: format!("{} · {hours} h", sessions_word(r.len(), en)).into(),
+                // la nota es la media de todas sus partidas (en Inicio, la de la última): se dice
+                foot: format!("{} {} · {hours} h", t(en, "Average of", "Media de"), sessions_word(r.len(), en)).into(),
                 trend: trend(&r, &fl, true, true, en),
                 show_trend: r.len() >= TREND_MIN,
                 selected: sel == *g,
             }
         })
         .collect();
-    d.set_games(model(cards));
-    let mut tabs: Vec<slint::SharedString> = games.iter().map(|g| g.clone().into()).collect();
+    put!(d, set_games, get_games, cards);
+    let mut tabs: Vec<slint::SharedString> = games.iter().map(|g| shown_name(st, &valid, g).into()).collect();
     tabs.push(t(en, "All", "Todos").into());
-    d.set_tabs(model(tabs));
+    put!(d, set_tabs, get_tabs, tabs);
     d.set_tab(if one { games.iter().position(|g| *g == sel).unwrap_or(games.len()) } else { games.len() } as i32);
     d.set_sel_title(if one { sel.clone() } else { t(en, "All games", "Todos los juegos") }.into());
 
     // ---- cifras
     let hours = rows.iter().map(|x| numz(x, "minutes")).sum::<f64>() / 60.0;
     let flu = wavg(&rows, fl).round() as i64;
+    // FPS y tirones dependen del juego: en «Todos» con varios juegos, «mejor/peor que antes» compararía un juego con
+    // otro (jugar a uno ligero después de uno pesado no es que el PC vaya mejor). Ahí solo el índice de fluidez, que
+    // sí sirve entre juegos; las demás tendencias, juego a juego.
+    let mixed = !one && rows.iter().any(|x| s(x, "game") != s(rows[0], "game"));
+    let per_game = |tr: Trend| if mixed {
+        Trend { text: t(en, "Pick a game to compare", "Elige un juego para comparar").into(), sub: "".into(), good: true,
+                arrow: "".into(), plain: true }
+    } else {
+        tr
+    };
     let kpis = vec![
         KpiData {
-            label: t(en, "Smoothness", "Fluidez").into(),
+            label: t(en, "Smoothness index", "Índice de fluidez").into(),
             value: flu.to_string().into(),
             unit: "/ 100".into(),
             hint: fluidez_label(flu, en).0.into(),
@@ -225,14 +240,15 @@ pub fn render(ui: &AppWindow, st: &State) {
             value: format!("{}", wavg(&rows, |x| numz(x, "avg")).round() as i64).into(),
             unit: "FPS".into(),
             hint: "".into(),
-            trend: trend(&rows, &|x| numz(x, "avg"), true, false, en),
+            trend: per_game(trend(&rows, &|x| numz(x, "avg"), true, false, en)),
         },
         KpiData {
-            label: t(en, "FPS in the worst moments", "FPS en los peores momentos").into(),
+            // corto: en dos líneas bajaba su número por debajo del de las otras tres tarjetas
+            label: t(en, "Worst moments", "Peores momentos").into(),
             value: format!("{}", wavg(&rows, |x| numz(x, "p1")).round() as i64).into(),
             unit: "FPS".into(),
             hint: t(en, "The closer to the average, the smoother.", "Cuanto más cerca de la media, más suave.").into(),
-            trend: trend(&rows, &|x| numz(x, "p1"), true, false, en),
+            trend: per_game(trend(&rows, &|x| numz(x, "p1"), true, false, en)),
         },
         KpiData {
             label: t(en, "Stutters per minute", "Tirones por minuto").into(),
@@ -244,17 +260,18 @@ pub fn render(ui: &AppWindow, st: &State) {
                     &format!("Menos es mejor · {}, {h} h", sessions_word(rows.len(), en)))
             }
             .into(),
-            trend: trend(&rows, &|x| numz(x, "stutter"), false, false, en),
+            trend: per_game(trend(&rows, &|x| numz(x, "stutter"), false, false, en)),
         },
     ];
-    d.set_kpis(model(kpis));
+    put!(d, set_kpis, get_kpis, kpis);
+    compare(&d, &picked, one, en);
 
     // ---- por qué tu última partida fue peor (solo con un juego elegido)
     let why = if one { why_worse(st, &rows) } else { None };
     d.set_why_show(why.is_some());
     if let Some((lead, reasons)) = why {
         d.set_why_lead(lead.into());
-        d.set_why(model(reasons));
+        put!(d, set_why, get_why, reasons);
     }
 
     // ---- la partida segundo a segundo
@@ -308,16 +325,16 @@ pub fn render(ui: &AppWindow, st: &State) {
         }
     }
     culprits.sort_by(|a, b| b.1.cmp(&a.1));
-    d.set_culprits(model(
+    put!(d, set_culprits, get_culprits, 
         culprits
             .iter()
             .take(6)
             .map(|(n, c)| Culprit {
                 name: n.clone().into(),
-                count: t(en, &format!("in {c} {}", if *c == 1 { "session" } else { "sessions" }), &format!("en {c} partida{}", if *c == 1 { "" } else { "s" })).into(),
+                count: t(en, &format!("in {c} {}", if *c == 1 { "match" } else { "matches" }), &format!("en {c} partida{}", if *c == 1 { "" } else { "s" })).into(),
             })
             .collect(),
-    ));
+    );
     let cpu_rows: Vec<&Value> = rows.iter().copied().filter(|x| num(x, "cpu_pct").is_some()).collect();
     d.set_cpu_bold(if cpu_rows.is_empty() {
         String::new()
@@ -352,7 +369,7 @@ pub fn render(ui: &AppWindow, st: &State) {
             }
         })
         .collect();
-    d.set_sessions(model(list));
+    put!(d, set_sessions, get_sessions, list);
 }
 
 /// WhyWorse: si la última partida fue claramente peor, qué cambió respecto a las anteriores (con datos).
@@ -388,7 +405,7 @@ fn why_worse(st: &State, rows: &[&Value]) -> Option<(String, Vec<Reason>)> {
         reasons.push((
             t(en, &format!("{game} is capped at {c} FPS"), &format!("{game} está limitado a {c} FPS")),
             t(en,
-                &format!("In this session the game did not go past {c} FPS because a frame limit is set. You used to reach about {b}. {}ZDGE does not touch that setting: the game, another app or you changed it. Turn it off in {}.",
+                &format!("In this match the game did not go past {c} FPS because a frame limit is set. You used to reach about {b}. {}ZDGE does not touch that setting: the game, another app or you changed it. Turn it off in {}.",
                     if still { "It is still set right now. " } else { "" },
                     if fortnite { "Fortnite › Settings › Video › Frame Rate Limit › Unlimited" } else { "the game's video settings" }),
                 &format!("En esta partida el juego no pasó de {c} FPS porque tiene puesto un límite de fotogramas. Antes llegabas a unos {b}. {}ZDGE no toca ese ajuste: lo cambió el juego, otra app o se cambió a mano. Quítalo en {}.",
@@ -418,7 +435,7 @@ fn why_worse(st: &State, rows: &[&Value]) -> Option<(String, Vec<Reason>)> {
         };
         reasons.push((
             t(en, &format!("{name} used {pct}% of one core while you played"), &format!("{name} usó el {pct} % de un núcleo mientras jugabas")),
-            t(en, &format!("It did not show up in your earlier sessions and took CPU away from your game, which causes stutters. {tail_en}"),
+            t(en, &format!("It did not show up in your earlier matches and took CPU away from your game, which causes stutters. {tail_en}"),
                 &format!("No aparecía en tus partidas anteriores y le quitó procesador a tu juego, lo que provoca tirones. {tail_es}")),
         ));
     }
@@ -426,8 +443,8 @@ fn why_worse(st: &State, rows: &[&Value]) -> Option<(String, Vec<Reason>)> {
     let (build, pbuild) = (s(last, "build"), prev_of("build"));
     if !build.is_empty() && !pbuild.is_empty() && build != pbuild {
         reasons.push((
-            t(en, &format!("{game} updated right before this session"), &format!("{game} se actualizó justo antes de esta partida")),
-            t(en, "A new game version can raise or lower FPS on its own. The next sessions will tell whether it is the game or your PC.",
+            t(en, &format!("{game} updated right before this match"), &format!("{game} se actualizó justo antes de esta partida")),
+            t(en, "A new game version can raise or lower FPS on its own. The next matches will tell whether it is the game or your PC.",
                 "Una versión nueva del juego puede subir o bajar los FPS por sí sola. Las próximas partidas dirán si es el juego o tu PC."),
         ));
     }
@@ -440,8 +457,8 @@ fn why_worse(st: &State, rows: &[&Value]) -> Option<(String, Vec<Reason>)> {
         let f = numz(last, "cpu_fps").round() as i64;
         reasons.push((
             t(en, "The limit was the processor, not the graphics card", "El límite fue el procesador, no la gráfica"),
-            t(en, &format!("The graphics card had power to spare, but the processor only managed about {f} FPS. Everything that uses the CPU while you play shows up in your FPS."),
-                &format!("La tarjeta gráfica iba sobrada, pero el procesador solo daba para unos {f} FPS. Todo lo que gaste CPU mientras juegas se nota en tus FPS.")),
+            t(en, &format!("The graphics card had power to spare, but the processor only managed about {f} FPS (estimated from the frame times). Everything that uses the CPU while you play shows up in your FPS."),
+                &format!("La tarjeta gráfica iba sobrada, pero el procesador solo daba para unos {f} FPS (estimado a partir de los tiempos de cada frame). Todo lo que gaste CPU mientras juegas se nota en tus FPS.")),
         ));
     }
     if reasons.is_empty() {
@@ -453,7 +470,7 @@ fn why_worse(st: &State, rows: &[&Value]) -> Option<(String, Vec<Reason>)> {
     }
     let pct = ((1.0 - avg / before) * 100.0).round() as i64;
     let a = avg.round() as i64;
-    let lead = t(en, &format!("{a} FPS on average versus {b} in your earlier {game} sessions ({pct}% less). Here is what changed:"),
+    let lead = t(en, &format!("{a} FPS on average versus {b} in your earlier {game} matches ({pct}% less). Here is what changed:"),
         &format!("{a} FPS de media frente a {b} en tus partidas anteriores de {game} ({pct} % menos). Esto es lo que cambió:"));
     Some((lead, reasons.into_iter().map(|(title, text)| Reason { title: title.into(), text: text.into() }).collect()))
 }
@@ -482,8 +499,14 @@ fn timeline(d: &StatsData, st: &State, session: Option<&Value>) {
         d.set_tl_state("none".into());
         return;
     };
+    // otra partida aún sin analizar: se queda la gráfica que había (con su texto) hasta que llega la nueva. Cambiarla
+    // por «Analizando…» encogía la página y la volvía a estirar con cada clic
+    let csv0 = s(x, "csv");
+    if !csv0.is_empty() && !matches!(st.stats.timelines.get(csv0), Some(Some(_))) && d.get_tl_state() == "ok" {
+        return;
+    }
     d.set_tl_lead(t(en,
-        &format!("{} · {} · {} min. The white line is your FPS while playing; the dashed line is the slowest second in each stretch. The gray areas are the lobby, menus, loading screens or the game minimized: they show up, but they do not count. Click another session in the list below to see it.",
+        &format!("{} · {} · {} min. The white line is your FPS while playing; the dashed line is the slowest second in each stretch. The gray areas are the lobby, menus, loading screens or the game minimized: they show up, but they do not count. Click another match in the list below to see it.",
             s(x, "game"), fmt_date_time(numz(x, "t"), en), numz(x, "minutes").round() as i64),
         &format!("{} · {} · {} min. La línea blanca son tus FPS jugando; la discontinua, el segundo más lento de cada momento. Las zonas grises son el lobby, los menús, las cargas o el juego minimizado: se ven, pero no cuentan. Toca otra partida en la lista de abajo para verla.",
             s(x, "game"), fmt_date_time(numz(x, "t"), en), numz(x, "minutes").round() as i64)).into());
@@ -568,8 +591,10 @@ fn timeline(d: &StatsData, st: &State, session: Option<&Value>) {
         }
         rest += &t(en, ". Your stats count only play time.", ". Tus estadísticas cuentan solo el tiempo de partida.");
         notes.push(NoteLine {
-            bold: t(en, &format!("{n} {} · {} min playing", if n == 1 { "match" } else { "matches" }, f1(mins("m"))),
-                &format!("{n} partida{} · {} min jugando", if n == 1 { "" } else { "s" }, f1(mins("m")))).into(),
+            // «0 partidas · 0,5 min jugando» se contradecía: sin rondas apuntadas por el juego, solo el tiempo
+            bold: if n == 0 { t(en, &format!("{} min playing", f1(mins("m"))), &format!("{} min jugando", f1(mins("m")))) } else {
+                t(en, &format!("{n} {} · {} min playing", if n == 1 { "match" } else { "matches" }, f1(mins("m"))),
+                &format!("{n} partida{} · {} min jugando", if n == 1 { "" } else { "s" }, f1(mins("m")))) }.into(),
             rest: rest.into(),
         });
     } else {
@@ -598,7 +623,7 @@ fn timeline(d: &StatsData, st: &State, session: Option<&Value>) {
             let kinds = kinds.join(&t(en, " and ", " y "));
             notes.push(NoteLine {
                 bold: "".into(),
-                rest: t(en, &format!("Peaks of up to {} FPS come from {kinds}: they stay gray and pinned to the top so they do not flatten your session line.", fmt_num(max, 0, en)),
+                rest: t(en, &format!("Peaks of up to {} FPS come from {kinds}: they stay gray and pinned to the top so they do not flatten your match line.", fmt_num(max, 0, en)),
                     &format!("Los picos de hasta {} FPS son de {kinds}: quedan en gris arriba del todo para que no aplasten la línea de tu partida.", fmt_num(max, 0, en))).into(),
             });
         }
@@ -621,6 +646,75 @@ fn timeline(d: &StatsData, st: &State, session: Option<&Value>) {
                 &format!("{dips} momento{} con un bajón fuerte mientras jugabas. Pasa el ratón por la gráfica para ver el minuto exacto.", if dips == 1 { "" } else { "s" }))
         }.into(),
     });
-    d.set_tl_notes(model(notes));
+    put!(d, set_tl_notes, get_tl_notes, notes);
 }
 
+
+/// Modo comparación (compare.py): partidas «con ZDGE» (ab = on) frente a «solo medidas» (ab = off) del juego elegido.
+/// Medias por partida e intervalo del 95 % de Welch; con pocas partidas se dice en vez de dar un veredicto.
+fn compare(d: &StatsData, rows: &[&Value], one: bool, en: bool) {
+    let long = |x: &&&Value| numz(x, "minutes") >= 5.0 && numz(x, "avg") > 0.0;
+    let on: Vec<&Value> = rows.iter().filter(long).filter(|x| s(x, "ab") == "on").copied().collect();
+    let off: Vec<&Value> = rows.iter().filter(long).filter(|x| s(x, "ab") == "off").copied().collect();
+    let any = rows.iter().any(|x| !s(x, "ab").is_empty());
+    d.set_ab_show(one && any);
+    if !(one && any) {
+        return;
+    }
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let var = |v: &[f64]| {
+        let m = mean(v);
+        v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (v.len().max(2) - 1) as f64
+    };
+    let (no, nf) = (on.len(), off.len());
+    if no == 0 || nf == 0 {
+        d.set_ab_lead(t(en, &format!("{no} with ZDGE and {nf} without so far (matches of 5 min or more). It needs at least one of each; 3 or more of each for a reliable answer."),
+            &format!("Por ahora {no} con ZDGE y {nf} sin ZDGE (partidas de 5 min o más). Hace falta al menos una de cada; 3 o más de cada para un resultado fiable.")).into());
+        put!(d, set_ab_rows, get_ab_rows, Vec::<Reason>::new());
+        return;
+    }
+    d.set_ab_lead(t(en, &format!("{no} matches with ZDGE, {nf} only measured. Each match is a different map and lobby: the range says how sure it is."),
+        &format!("{no} partidas con ZDGE y {nf} solo medidas. Cada partida es otro mapa y otra gente: el margen dice cuánto fiarse.")).into());
+    let mut out = Vec::new();
+    for (key, label_en, label_es, higher) in [("avg", "Average FPS", "FPS de media", true), ("p1", "FPS in the worst moments", "FPS en los peores momentos", true),
+                                              ("stutter", "Stutters per minute", "Tirones por minuto", false)] {
+        let a: Vec<f64> = on.iter().map(|x| numz(x, key)).collect();
+        let b: Vec<f64> = off.iter().map(|x| numz(x, key)).collect();
+        let diff = mean(&a) - mean(&b);
+        let pct = if mean(&b) != 0.0 { diff / mean(&b) * 100.0 } else { 0.0 };
+        let (va, vb) = (var(&a) / a.len() as f64, var(&b) / b.len() as f64);
+        let half = if a.len() >= 2 && b.len() >= 2 { Some(2.0 * (va + vb).sqrt()) } else { None };
+        let sure = half.is_some_and(|h| diff.abs() > h);
+        let better = (diff > 0.0) == higher;
+        let verdict = match (half, sure) {
+            (None, _) => t(en, "needs 2 or more of each to tell", "faltan 2 o más de cada para saberlo"),
+            (Some(_), false) => t(en, "no clear difference yet", "aún sin diferencia clara"),
+            (Some(_), true) if better => t(en, "better with ZDGE", "mejor con ZDGE"),
+            _ => t(en, "worse with ZDGE", "peor con ZDGE"),
+        };
+        let range = half.map(|h| format!(" ± {}", fmt_num(h, 1, en))).unwrap_or_default();
+        out.push(Reason {
+            title: format!("{}: {} → {} ({}{} %) · {verdict}", t(en, label_en, label_es), fmt_num(mean(&b), 1, en), fmt_num(mean(&a), 1, en),
+                if diff >= 0.0 { "+" } else { "−" }, fmt_num(pct.abs(), 1, en)).into(),
+            text: t(en, &format!("Without ZDGE {} · with ZDGE {} · difference {}{}{range}", fmt_num(mean(&b), 1, en), fmt_num(mean(&a), 1, en),
+                if diff >= 0.0 { "+" } else { "−" }, fmt_num(diff.abs(), 1, en)),
+                &format!("Sin ZDGE {} · con ZDGE {} · diferencia {}{}{range}", fmt_num(mean(&b), 1, en), fmt_num(mean(&a), 1, en),
+                if diff >= 0.0 { "+" } else { "−" }, fmt_num(diff.abs(), 1, en))).into(),
+        });
+    }
+    put!(d, set_ab_rows, get_ab_rows, out);
+}
+
+/// El nombre de un juego tal como sale en Inicio (el de su tienda: «VALORANT», «Minecraft · Lunar Client») si está
+/// instalado; si no, el que guardó la partida.
+fn shown_name(st: &State, rows: &[&Value], game: &str) -> String {
+    let exe = rows.iter().find(|x| s(x, "game") == game).map(|x| s(x, "exe")).unwrap_or("");
+    st.my_games.as_deref().unwrap_or(&[]).iter()
+        .find(|x| !exe.is_empty() && s(x, "name").eq_ignore_ascii_case(exe))
+        .map(|x| s(x, "title").to_string())
+        .filter(|t| !t.is_empty())
+        // fuera de la biblioteca: el nombre legible del programa («Silver Palace Client»), no el del .exe
+        .or_else(|| st.meta.get(&exe.to_lowercase()).and_then(|m| m.get("title")).and_then(Value::as_str)
+            .filter(|t| !t.is_empty()).map(String::from))
+        .unwrap_or_else(|| game.to_string())
+}

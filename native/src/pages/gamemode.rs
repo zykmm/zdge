@@ -3,10 +3,9 @@
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
-use super::model;
 use crate::app::{app_title, icon, App, State};
 use crate::fmt::{arr, b, fmt_num, numz, s, t};
-use crate::{AppChip, AppWindow, GmData};
+use crate::{AppChip, AppWindow, GmData, RuleRow};
 
 #[derive(Default)]
 pub struct GmState {
@@ -40,7 +39,7 @@ fn mem(b: f64, en: bool) -> String {
     if b >= 1073741824.0 { format!("{} GB", fmt_num(b / 1073741824.0, 1, en)) } else { format!("{} MB", (b / 1048576.0).round() as i64) }
 }
 
-fn settings(st: &State) -> Value {
+pub(crate) fn settings(st: &State) -> Value {
     st.gm.state.as_ref().and_then(|s| s.get("settings")).cloned().unwrap_or_else(|| {
         json!({ "enabled": true, "trigger": "any_fullscreen", "games": [], "freeze": false, "freeze_apps": [],
                 "priority": true, "p_cores": true, "services_basic": true, "services_aggressive": true,
@@ -68,7 +67,7 @@ pub fn enter(app: &App) {
 }
 
 /// gm_get_state y la lista de procesos abiertos (Actualizar hace lo mismo).
-fn load(app: &App) {
+pub(crate) fn load(app: &App) {
     app.update(|st| st.gm.refreshing = true);
     let a = app.clone();
     app.call("gm_get_state", json!({}), move |st, r| {
@@ -101,7 +100,7 @@ fn load(app: &App) {
 }
 
 /// Guarda los ajustes: se ven cambiados al momento y gm_apply devuelve los que quedaron.
-fn apply(app: &App, f: impl FnOnce(&mut Value)) {
+pub(crate) fn apply(app: &App, f: impl FnOnce(&mut Value)) {
     let next = {
         let mut st = app.st.lock().unwrap();
         let mut c = settings(&st);
@@ -169,6 +168,46 @@ fn picker_list(st: &State) -> Vec<&Value> {
         .collect()
 }
 
+/// Reglas por juego: los juegos de la lista («Solo mis juegos») o los reconocidos («Automático»): (exe, título, tienda).
+fn rule_games(st: &State) -> Vec<(String, String)> {
+    let c = settings(st);
+    if s(&c, "trigger") == "library" {
+        arr(&c, "games").iter().map(|g| (s(g, "name").to_string(), app_title(st, s(g, "name")))).collect()
+    } else {
+        st.gm.installed.as_deref().unwrap_or(&[]).iter().map(|g| (s(g, "name").to_string(), s(g, "title").to_string())).collect()
+    }
+}
+
+/// Lo que Game Mode hace en general para cada clave de las reglas (rules.py).
+fn rule_default(c: &Value, key: &str) -> bool {
+    match key {
+        "services" => b(c, "services_basic"),
+        "p_cores" => b(c, "p_cores"),
+        k => b(c, k),
+    }
+}
+
+pub(crate) fn set_rule(c: &mut Value, exe: &str, key: &str, v: Option<bool>) {
+    let exe = exe.to_lowercase();
+    if !c["rules"].is_object() {
+        c["rules"] = json!({});
+    }
+    let general = rule_default(c, key);
+    let mut entry = c["rules"].get(&exe).cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    match v {
+        Some(v) if v != general => entry[key] = json!(v),
+        _ => {
+            entry.as_object_mut().map(|o| o.remove(key));
+        }
+    }
+    let rules = c["rules"].as_object_mut().unwrap();
+    if entry.as_object().is_some_and(|o| o.is_empty()) {
+        rules.remove(&exe);
+    } else {
+        rules.insert(exe, entry);
+    }
+}
+
 fn free_installed(st: &State) -> Vec<&Value> {
     let gk = keys(&settings(st), "games");
     st.gm.installed.as_deref().unwrap_or(&[]).iter().filter(|g| !gk.contains(&s(g, "name").to_lowercase())).collect()
@@ -190,6 +229,23 @@ pub fn bind(ui: &AppWindow, app: &App) {
             "library" => c["trigger"] = json!(if v { "library" } else { "any_fullscreen" }),
             k => c[k] = json!(v),
         });
+    });
+    let a = app.clone();
+    d.on_rule_set(move |i, key, v| {
+        let exe = rule_games(&a.st.lock().unwrap()).get(i as usize).map(|g| g.0.clone());
+        if let Some(exe) = exe {
+            let key = key.to_string();
+            apply(&a, move |c| set_rule(c, &exe, &key, Some(v)));
+        }
+    });
+    let a = app.clone();
+    d.on_rule_reset(move |i| {
+        let exe = rule_games(&a.st.lock().unwrap()).get(i as usize).map(|g| g.0.to_lowercase());
+        if let Some(exe) = exe {
+            apply(&a, move |c| {
+                c["rules"].as_object_mut().map(|o| o.remove(&exe));
+            });
+        }
     });
     let a = app.clone();
     d.on_remove_freeze(move |k| remove_app(&a, "freeze_apps", k as usize));
@@ -284,6 +340,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     d.set_ram(c.get("standby").map(|x| s(x, "mode")).unwrap_or("off") != "off");
     d.set_priority(b(&c, "priority"));
     d.set_freeze(b(&c, "freeze"));
+    d.set_compare(b(&c, "compare"));
     d.set_library(s(&c, "trigger") == "library");
     let saved = |k: &str| -> Vec<AppChip> {
         arr(&c, k).iter().map(|a| {
@@ -291,12 +348,22 @@ pub fn render(ui: &AppWindow, st: &State) {
             chip(st, n, app_title(st, n), n.to_string())
         }).collect()
     };
-    d.set_freeze_apps(model(saved("freeze_apps")));
-    d.set_games(model(saved("games")));
+    put!(d, set_freeze_apps, get_freeze_apps, saved("freeze_apps"));
+    put!(d, set_games, get_games, saved("games"));
+    let rules = c.get("rules").cloned().unwrap_or_else(|| json!({}));
+    put!(d, set_rules, get_rules, rule_games(st).into_iter().take(24).map(|(exe, title)| {
+        let r = rules.get(exe.to_lowercase()).cloned().unwrap_or_else(|| json!({}));
+        let v = |k: &str| r.get(k).and_then(Value::as_bool).unwrap_or_else(|| rule_default(&c, k));
+        RuleRow {
+            p_cores: v("p_cores"), services: v("services"), priority: v("priority"), freeze: v("freeze"),
+            custom: r.as_object().is_some_and(|o| !o.is_empty()),
+            a: chip(st, &exe, title, String::new()),
+        }
+    }).collect());
     let store = |x: &Value| if s(x, "store") == "Windows" { t(en, "Recognized by Windows", "Reconocido por Windows") } else { s(x, "store").to_string() };
     d.set_installed_loaded(g.installed.is_some());
-    d.set_installed(model(g.installed.as_deref().unwrap_or(&[]).iter().map(|x| chip(st, s(x, "name"), s(x, "title").to_string(), store(x))).collect()));
-    d.set_installed_free(model(free_installed(st).into_iter().map(|x| chip(st, s(x, "name"), s(x, "title").to_string(), store(x))).collect()));
+    put!(d, set_installed, get_installed, g.installed.as_deref().unwrap_or(&[]).iter().map(|x| chip(st, s(x, "name"), s(x, "title").to_string(), store(x))).collect());
+    put!(d, set_installed_free, get_installed_free, free_installed(st).into_iter().map(|x| chip(st, s(x, "name"), s(x, "title").to_string(), store(x))).collect());
 
     // el buscador de apps abiertas
     d.set_picking(g.picking.clone().into());
@@ -331,9 +398,9 @@ pub fn render(ui: &AppWindow, st: &State) {
         t(en, &format!("Also show {hidden} processes without a window"), &format!("Ver también {hidden} procesos sin ventana"))
     }.into());
     // sin lista con scroll propio dentro de la página (se queda con la rueda del ratón): los primeros, y el buscador
-    d.set_picker(model(list.iter().take(PICK_MAX).map(|p| {
+    put!(d, set_picker, get_picker, list.iter().take(PICK_MAX).map(|p| {
         let n = s(p, "name");
         let title = if s(p, "title").is_empty() { n.to_string() } else { s(p, "title").to_string() };
         chip(st, n, title, format!("{n} · {}", mem(numz(p, "memory"), en)))
-    }).collect()));
+    }).collect());
 }

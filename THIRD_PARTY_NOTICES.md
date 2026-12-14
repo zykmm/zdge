@@ -14,7 +14,7 @@ ZDGE's code and visual design are GPL-3.0-only. The visual language (monochrome 
 | Archivo (variable font) | SIL OFL 1.1 | https://fonts.google.com/specimen/Archivo |
 | Tauri (installer only) | MIT / Apache-2.0 | https://github.com/tauri-apps/tauri |
 | Tailwind CSS (build tool of the browser interface, not shipped) | MIT | https://github.com/tailwindlabs/tailwindcss |
-| PresentMon (downloaded on demand) | MIT | https://github.com/GameTechDev/PresentMon |
+| PresentMon 2.6.1 (bundled in tools\, SHA-256 pinned) | MIT | https://github.com/GameTechDev/PresentMon |
 
 The packaged Python runtime includes LICENSE.txt. Python wheels include their license files in their dist-info directories. Frontend and Rust dependency versions are recorded in native/Cargo.lock, setup/Cargo.lock and ui/package-lock.json. ZDGE.exe draws its own window with Slint: it does not use WebView2. The installer (`setup/`) is ZDGE's own code built on Tauri. Distribution scripts and corresponding ZDGE source accompany each release through its Git tag and source archive.
 

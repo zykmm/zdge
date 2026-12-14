@@ -201,6 +201,7 @@ extern "system" {
     fn UnhookWinEvent(h: Hwnd) -> i32;
     fn ShowWindowAsync(h: Hwnd, cmd: i32) -> i32;
     fn ReleaseDC(h: Hwnd, dc: Hwnd) -> i32;
+    fn GetForegroundWindow() -> Hwnd;
 }
 
 #[link(name = "gdi32")]
@@ -830,7 +831,8 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
     let mut last_mon: Hwnd = std::ptr::null_mut();
     // SAFETY: consulta sin argumentos.
     let sys_scale = unsafe { GetDpiForSystem() }.max(96) as f64 / 96.0;
-    let (x, y) = osd_place(game_window(pid), &mut last_mon, &corner, sys_scale);
+    let mut game_hwnd = game_window(pid);
+    let (x, y) = osd_place(game_hwnd, &mut last_mon, &corner, sys_scale);
     let size = |s: f64| ((OSD_W * s).round() as i32, (OSD_H * s).round() as i32);
     let (pw, ph) = size(sys_scale);
     let win_quit = std::sync::Arc::new(AtomicBool::new(false));
@@ -876,7 +878,9 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
     let mut last_read = Instant::now();
     let mut placed_at = Instant::now();
     let mut shown = false;
-    let mut last_present = (0, 0);
+    let mut last_present = (0, 0, false);
+    // solo encima del juego: con el juego minimizado o detrás de otra ventana (Alt+Tab al escritorio), invisible
+    let mut over_game = true;
     // SAFETY: temporizador de alta resolución propio; se cierra al salir.
     let tick = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003) };
     let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0, wparam: 0, lparam: 0, time: 0, pt: Point { x: 0, y: 0 }, private: 0 };
@@ -922,7 +926,17 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
                 scale = s;
                 (surface, buf) = set_scale(scale);
             }
-            pos = osd_place(game_window(pid), &mut last_mon, &corner, scale);
+            game_hwnd = game_window(pid);
+            pos = osd_place(game_hwnd, &mut last_mon, &corner, scale);
+        }
+        // SAFETY: consultas sobre ventanas que da el sistema.
+        unsafe {
+            let fg = GetForegroundWindow();
+            if !fg.is_null() {  // nulo un instante al cambiar de ventana: se queda como estaba
+                let mut fpid = 0u32;
+                GetWindowThreadProcessId(fg, &mut fpid);
+                over_game = fpid == pid && game_hwnd.is_some_and(|g| IsIconic(g) == 0);
+            }
         }
         if ui.get_hint() && Instant::now() >= hint_until {
             ui.set_hint(false);
@@ -956,9 +970,9 @@ pub fn run_osd(data: Option<String>, game_pid: Option<String>) -> i32 {
                 break;
             }
         }
-        if drew || last_present != (pos.0, pos.1) {
-            last_present = (pos.0, pos.1);
-            surf.present(hwnd, pos.0, pos.1, 255);
+        if drew || last_present != (pos.0, pos.1, over_game) {
+            last_present = (pos.0, pos.1, over_game);
+            surf.present(hwnd, pos.0, pos.1, if over_game { 255 } else { 0 });
             if !shown {
                 shown = true;
                 // SAFETY: SW_SHOWNOACTIVATE: se ve sin quitarle el foco al juego.

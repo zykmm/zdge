@@ -89,7 +89,9 @@ def _useful(s: str | None, stem: str) -> bool:
 
 
 def pretty_stem(stem: str) -> str:
-    """'EpicGamesLauncher' -> 'Epic Games Launcher', 'claude' -> 'Claude', 'GhostTune.Sensors' -> 'GhostTune Sensors'."""
+    """'EpicGamesLauncher' -> 'Epic Games Launcher', 'claude' -> 'Claude', 'GhostTune.Sensors' -> 'GhostTune Sensors',
+    'SilverPalaceClient-Win64-Shipping' -> 'Silver Palace Client' (el sufijo de Unreal no es parte del nombre)."""
+    stem = re.sub(r"-(Win64|WinGDK|Win32)-Shipping$", "", stem, flags=re.I)
     s = re.sub(r"[-_.]+", " ", stem).strip()
     s = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", s)
     return s[:1].upper() + s[1:] if s else stem

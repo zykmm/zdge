@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::app::{App, State};
-use crate::fmt::{arr, b, fmt_num, num, s, t};
+use crate::fmt::{arr, b, fmt_num, lt, num, s, t};
 use crate::{AppWindow, MonCard, MonData, MonPick};
 
 const KEEP: usize = 900; // 15 min a una muestra por segundo
@@ -68,8 +68,12 @@ pub struct MonState {
     pub range: usize,
     pub custom: bool,
     pub osd_on: bool,
+    pub osd_no_hotkey: bool, // Ctrl+Mayús+O apagado (por defecto encendido)
     pub osd_corner: String,
     pub osd_items: Vec<String>,
+    pub overlay: Value, // ui_server._overlay_status: texto, tono, botones
+    pub fix_busy: bool,
+    pub fix_msg: String,
     loaded: bool,
 }
 
@@ -107,6 +111,7 @@ fn load(st: &mut MonState) {
     st.range = saved.as_ref().and_then(|v| v.get("range")).and_then(Value::as_u64).map(|r| (r as usize).min(2)).unwrap_or(0);
     let osd = saved.as_ref().and_then(|v| v.get("osd")).cloned().unwrap_or(Value::Null);
     st.osd_on = b(&osd, "on");
+    st.osd_no_hotkey = osd.get("hotkey_on").and_then(Value::as_bool) == Some(false);
     st.osd_corner = match s(&osd, "corner") { c @ ("tl" | "tr" | "bl" | "br") => c.to_string(), _ => "tl".into() };
     st.osd_items = match osd.get("items").and_then(Value::as_array) {
         Some(a) if !a.is_empty() => a.iter().filter_map(Value::as_str).filter(|id| OSD_ALL.iter().any(|o| o.0 == *id)).map(String::from).collect(),
@@ -119,7 +124,8 @@ fn save(st: &MonState) {
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
         // el motor lee "osd" (sensors.osd_prefs) para encender el overlay en la próxima partida o en la que esté en marcha
         let _ = std::fs::write(p, json!({ "sel": st.sel, "range": st.range,
-                                          "osd": { "on": st.osd_on, "corner": st.osd_corner, "items": st.osd_items } }).to_string());
+                                          "osd": { "on": st.osd_on, "hotkey_on": !st.osd_no_hotkey, "corner": st.osd_corner,
+                                                   "items": st.osd_items } }).to_string());
     }
 }
 
@@ -133,6 +139,9 @@ pub fn merge(st: &mut State, v: Value) {
     // Ctrl+Mayús+O en partida enciende o apaga el overlay desde el motor: el interruptor enseña cómo quedó
     if let (true, Some(on)) = (m.loaded, v.get("osd_on").and_then(Value::as_bool)) {
         m.osd_on = on;
+    }
+    if let Some(o) = v.get("overlay") {
+        m.overlay = o.clone();
     }
     for x in arr(&v, "samples") {
         let tt = num(x, "t").unwrap_or(0.0);
@@ -192,6 +201,13 @@ pub fn bind(ui: &AppWindow, app: &App) {
         });
     });
     let a = app.clone();
+    d.on_osd_hotkey_toggle(move |on| {
+        a.update(|st| {
+            st.mon.osd_no_hotkey = !on;
+            save(&st.mon);
+        });
+    });
+    let a = app.clone();
     d.on_osd_set_corner(move |c| {
         a.update(|st| {
             st.mon.osd_corner = c.to_string();
@@ -213,11 +229,42 @@ pub fn bind(ui: &AppWindow, app: &App) {
         });
     });
     let a = app.clone();
+    d.on_fix_run(move || overlay_fix(&a, "apply"));
+    let a = app.clone();
+    d.on_fix_undo_run(move || overlay_fix(&a, "undo"));
+    let a = app.clone();
     d.on_reset(move || {
         a.update(|st| {
             st.mon.sel = DEFAULT.iter().map(|x| x.to_string()).collect();
             save(&st.mon);
         });
+    });
+}
+
+/// «Hacerlo visible» / «Quitar»: el motor lo hace (o pide permiso a Windows si no está en marcha).
+fn overlay_fix(app: &App, op: &str) {
+    let (fix, exe) = {
+        let st = app.st.lock().unwrap();
+        (s(&st.mon.overlay, "fix").to_string(), s(&st.mon.overlay, "exe").to_string())
+    };
+    if exe.is_empty() && fix.is_empty() {
+        return;
+    }
+    app.update(|st| {
+        st.mon.fix_busy = true;
+        st.mon.fix_msg.clear();
+    });
+    app.call("overlay_fix", json!({ "op": op, "fix": fix, "exe": exe }), |st, r| {
+        st.mon.fix_busy = false;
+        let en = st.en;
+        st.mon.fix_msg = match r {
+            Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => String::new(),
+            Ok(v) if s(&v, "error") == "uac" => t(en, "Windows needs your permission: accept the prompt to apply it.",
+                                                  "Windows necesita tu permiso: acepta el aviso para aplicarlo."),
+            Ok(v) => format!("{} {}", t(en, "It couldn't be applied:", "No se pudo aplicar:"), s(&v, "error")),
+            Err(e) => format!("{} {e}", t(en, "It couldn't be applied:", "No se pudo aplicar:")),
+        };
+        st.mon.overlay = Value::Null; // el estado nuevo llega con la próxima muestra
     });
 }
 
@@ -243,7 +290,8 @@ fn nice_ceil(v: f64) -> f64 {
 /// pegado al borde derecho; un hueco (sin dato) corta la línea.
 fn paths(vals: &[Option<f64>], n: usize, lo: f64, hi: f64) -> (String, String) {
     let k = vals.len();
-    if k < 2 || hi <= lo {
+    // con 2-4 lecturas la línea era una rayita suelta en la esquina: la gráfica sale a partir de 5
+    if vals.iter().filter(|v| v.is_some()).count() < 5 || hi <= lo {
         return (String::new(), String::new());
     }
     let step = 1000.0 / (n as f64 + 1.0);
@@ -376,7 +424,10 @@ pub fn render(ui: &AppWindow, st: &State) {
     // ---- tarjetas
     let visible: Vec<&Value> = m.samples.iter().rev().take(n + 2).collect::<Vec<_>>().into_iter().rev().collect();
     let window: Vec<&Value> = m.samples.iter().rev().take(n).collect();
-    let cards: Vec<MonCard> = m.sel.iter().filter_map(|id| DEFS.iter().find(|d| d.id == id)).map(|def| {
+    // sin juego, las tarjetas del juego (FPS, fotograma…) solo repetirían «abre un juego» del panel de arriba
+    let playing = val(last, "fps").is_some();
+    let cards: Vec<MonCard> = m.sel.iter().filter_map(|id| DEFS.iter().find(|d| d.id == id))
+        .filter(|def| playing || def.group != "game").map(|def| {
         let vals: Vec<Option<f64>> = visible.iter().map(|x| val(x, def.id)).collect();
         let seen: Vec<f64> = window.iter().filter_map(|x| val(x, def.id)).collect();
         let cur = val(last, def.id);
@@ -506,12 +557,20 @@ pub fn render(ui: &AppWindow, st: &State) {
         MonPick { id: CORES.into(), group: "cpu".into(), label: t(en, "Processor threads", "Hilos del procesador").into(),
                   on: m.sel.iter().any(|x| x == CORES), can: true, reason: "".into() },
     );
-    d.set_catalog(ModelRc::new(VecModel::from(picks)));
+    // en su sitio: se pinta con cada muestra (1 s) y, recreada, el panel «Personalizar» abierto parpadeaba
+    put!(d, set_catalog, get_catalog, picks);
     d.set_osd_on(m.osd_on);
+    d.set_osd_hotkey(!m.osd_no_hotkey);
+    d.set_fix_text(lt(m.overlay.get("text"), en).into());
+    d.set_fix_tone(s(&m.overlay, "tone").into());
+    d.set_fix_action(lt(m.overlay.get("action"), en).into());
+    d.set_fix_undo(lt(m.overlay.get("undo"), en).into());
+    d.set_fix_busy(m.fix_busy);
+    d.set_fix_msg(m.fix_msg.clone().into());
     d.set_osd_corner(m.osd_corner.clone().into());
-    d.set_osd_catalog(ModelRc::new(VecModel::from(OSD_ALL.iter().map(|(id, e, es)| MonPick {
+    put!(d, set_osd_catalog, get_osd_catalog, OSD_ALL.iter().map(|(id, e, es)| MonPick {
         id: (*id).into(), group: "osd".into(), label: t(en, e, es).into(), on: m.osd_items.iter().any(|x| x == id), can: true, reason: "".into(),
-    }).collect::<Vec<_>>())));
+    }).collect::<Vec<_>>());
 
     // ---- deslizamiento: avanza un paso por muestra nueva
     if m.last_t > SHOWN_T.with(Cell::get) {

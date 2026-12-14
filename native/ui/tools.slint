@@ -2,7 +2,7 @@
 import { Theme, L, Icon, CutPanel, Soft, Tag, SectionTitle, Small, Lead, PageTitle, AppIcon, BoostButton, GhostButton, SmallGhost,
          DangerButton, Check, Gauge, Progress, Spinner, Loading, Warn, SearchField, Segmented } from "theme.slint";
 
-export struct CleanItem { title: string, path: string, size: string, files: string, picked: bool, recycle: bool, admin: bool, permanent: bool }
+export struct CleanItem { icon: image, has-icon: bool, title: string, path: string, size: string, files: string, picked: bool, recycle: bool, admin: bool, permanent: bool }
 export struct AppRow { name: string, sub: string, icon: image, has-icon: bool, size: string, measuring: bool, bar: float,
     critical: bool, shared: bool, broken: bool, confirm: bool }
 export struct Leftover { path: string, folder: bool, size: string, picked: bool }
@@ -63,11 +63,6 @@ export global AppsData {
 
 export component CleanupPage inherits VerticalLayout {
     spacing: 0;
-    PageTitle { text: L.t("Cleanup", "Limpieza"); }
-    Rectangle { height: 16px; }
-    Lead {
-        text: L.t("Junk Windows and your apps rebuild on their own. Game shader caches are never touched.", "Basura que Windows y tus apps vuelven a crear solos. Las cachés de shaders de tus juegos no se tocan.");
-    }
     if CleanData.error != "": VerticalLayout { padding-top: 24px; Warn { text: CleanData.error; } }
     if CleanData.done != "": VerticalLayout {
         padding-top: 24px; alignment: start;
@@ -93,16 +88,18 @@ export component CleanupPage inherits VerticalLayout {
                     Text { text: CleanData.job-pct-text; color: Theme.paper; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                 }
                 Progress { value: CleanData.job-pct; tone: Theme.volt; }
-                Text { text: CleanData.job-bytes; color: Theme.ash; font-size: 12px; }
+                Text { text: CleanData.job-bytes; color: Theme.ash; font-size: 13px; }
             }
         }
     }
+    // lo primero de la página empieza pegado a la cabecera, como en las demás pestañas (antes, 40 px más abajo)
+    property <length> top: CleanData.error != "" || CleanData.done != "" || CleanData.busy ? 24px : 0px;
     if !CleanData.has-data && CleanData.error == "": VerticalLayout {
-        padding-top: 40px;
+        padding-top: root.top;
         Loading { text: L.t("Scanning caches, this can take up to a minute…", "Revisando cachés, puede tardar hasta un minuto…"); }
     }
     if CleanData.has-data && CleanData.items.length == 0: VerticalLayout {
-        padding-top: 40px; alignment: start;
+        padding-top: root.top; alignment: start;
         CutPanel {
             max-width: 672px;
             VerticalLayout {
@@ -112,13 +109,13 @@ export component CleanupPage inherits VerticalLayout {
                 Small { text: L.t("Nothing old enough to remove right now.", "Ahora mismo no hay nada con antigüedad suficiente para borrar."); }
                 HorizontalLayout {
                     alignment: start; padding-top: 16px;
-                    SmallGhost { text: L.t("Scan again", "Revisar otra vez"); enabled: !CleanData.busy && !CleanData.scanning; clicked => { CleanData.rescan(); } }
+                    SmallGhost { text: L.t("Scan again", "Revisar otra vez"); busy: CleanData.scanning; enabled: !CleanData.busy; clicked => { if !CleanData.scanning { CleanData.rescan(); } } }
                 }
             }
         }
     }
     if CleanData.items.length > 0: VerticalLayout {
-        padding-top: 40px; spacing: 32px;
+        padding-top: root.top; spacing: 24px;
         CutPanel {
             VerticalLayout {
                 for it[i] in CleanData.items: Rectangle {
@@ -127,6 +124,15 @@ export component CleanupPage inherits VerticalLayout {
                     HorizontalLayout {
                         padding-left: 24px; padding-right: 24px; padding-top: 16px; padding-bottom: 16px; spacing: 16px;
                         VerticalLayout { alignment: center; Check { checked: it.picked; } }
+                        // el logo de la app (Brave, Discord…); lo de Windows, una carpeta
+                        VerticalLayout {
+                            alignment: center;
+                            if it.has-icon: AppIcon { width: 26px; height: 26px; source: it.icon; has: true; }
+                            if !it.has-icon: Rectangle {
+                                width: 26px; height: 26px; border-radius: 7px; background: #ffffff0d; border-width: 1px; border-color: #ffffff14;
+                                Icon { source: @image-url("icons/folder.svg"); tint: Theme.ash; width: 15px; height: 15px; }
+                            }
+                        }
                         VerticalLayout {
                             horizontal-stretch: 1; alignment: center; spacing: 4px; min-width: 0px;
                             HorizontalLayout {
@@ -138,7 +144,7 @@ export component CleanupPage inherits VerticalLayout {
                             }
                         }
                         Text { width: 112px; text: it.size; color: Theme.paper; font-size: 14px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
-                        Text { width: 112px; text: it.files; color: Theme.ash; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 112px; text: it.files; color: Theme.ash; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; }
                     }
                     cta := TouchArea { mouse-cursor: pointer; clicked => { CleanData.toggle(i); } }
                 }
@@ -161,7 +167,7 @@ export component CleanupPage inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                SmallGhost { text: L.t("Scan again", "Revisar otra vez"); enabled: !CleanData.busy && !CleanData.scanning; clicked => { CleanData.rescan(); } }
+                SmallGhost { text: L.t("Scan again", "Revisar otra vez"); busy: CleanData.scanning; enabled: !CleanData.busy; clicked => { if !CleanData.scanning { CleanData.rescan(); } } }
             }
         }
     }
@@ -169,14 +175,9 @@ export component CleanupPage inherits VerticalLayout {
 
 export component AppsPage inherits VerticalLayout {
     spacing: 0;
-    PageTitle { text: "Apps"; }
-    Rectangle { height: 16px; }
-    Lead {
-        text: L.t("Everything installed, heaviest first. Uninstall and ZDGE removes the leftovers.", "Todo lo instalado, de más a menos pesado. Desinstala y ZDGE borra los restos.");
-    }
     if AppsData.error != "": VerticalLayout { padding-top: 24px; Warn { text: AppsData.error; } }
     if AppsData.job: VerticalLayout {
-        padding-top: 32px;
+        padding-top: 0px;
         CutPanel {
             live: AppsData.job-state == "running";
             VerticalLayout {
@@ -213,8 +214,8 @@ export component AppsPage inherits VerticalLayout {
                                     padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
                                     VerticalLayout { alignment: center; Check { checked: l.picked; } }
                                     VerticalLayout { alignment: center; Icon { source: l.folder ? @image-url("icons/folder.svg") : @image-url("icons/package-x.svg"); } }
-                                    Text { text: l.path; color: Theme.paper; font-family: "Consolas"; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                                    Text { width: 80px; text: l.folder ? l.size : L.t("key", "clave"); color: Theme.ash; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: l.path; color: Theme.paper; font-family: "Consolas"; font-size: 13px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { width: 80px; text: l.folder ? l.size : L.t("key", "clave"); color: Theme.ash; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; }
                                 }
                                 lta := TouchArea { mouse-cursor: pointer; clicked => { AppsData.toggle-left(i); } }
                             }
@@ -223,7 +224,7 @@ export component AppsPage inherits VerticalLayout {
                     HorizontalLayout {
                         spacing: 16px; alignment: start;
                         BoostButton { text: AppsData.remove-button; busy: AppsData.removing || !AppsData.can-remove; clicked => { AppsData.remove-left(); } }
-                        Text { text: L.t("Folders → Recycle Bin · keys → .reg backup", "Carpetas → papelera · claves → copia .reg"); color: Theme.ash; font-size: 12px; vertical-alignment: center; }
+                        Text { text: L.t("Folders → Recycle Bin · keys → .reg backup", "Carpetas → papelera · claves → copia .reg"); color: Theme.ash; font-size: 13px; vertical-alignment: center; }
                     }
                 }
                 if AppsData.result != "": VerticalLayout { padding-top: 16px; Small { text: AppsData.result; } }
@@ -231,7 +232,7 @@ export component AppsPage inherits VerticalLayout {
         }
     }
     HorizontalLayout {
-        padding-top: 40px; spacing: 16px;
+        padding-top: AppsData.job ? 24px : 0px; spacing: 16px;
         SearchField {
             width: 320px;
             text <=> AppsData.query;
@@ -274,13 +275,14 @@ export component AppsPage inherits VerticalLayout {
                         VerticalLayout {
                             horizontal-stretch: 1; alignment: center; spacing: 4px; min-width: 0px;
                             HorizontalLayout {
-                                spacing: 8px; alignment: start;
-                                Text { text: a.name; color: Theme.paper; font-size: 15px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                                // la altura de una etiqueta en todas las filas: con «ZDGE LO NECESITA» la fila crecía 2 px
+                                spacing: 8px; alignment: start; min-height: 21px;
+                                Text { text: a.name; color: Theme.paper; font-size: 15px; font-weight: 600; wrap: word-wrap; vertical-alignment: center; }
                                 if a.critical: Tag { text: L.t("ZDGE NEEDS IT", "ZDGE LO NECESITA"); kind: "heat"; }
                                 if a.shared: Tag { text: L.t("SHARED", "COMPARTIDO"); }
                                 if a.broken: Tag { text: L.t("UNINSTALLER MISSING", "SIN DESINSTALADOR"); }
                             }
-                            Text { text: a.sub; color: Theme.ash; font-size: 12px; overflow: elide; }
+                            Text { text: a.sub; color: Theme.ash; font-size: 13px; overflow: elide; }
                         }
                         VerticalLayout { width: 160px; alignment: center; Gauge { value: a.bar; } }
                         HorizontalLayout {

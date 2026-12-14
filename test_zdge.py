@@ -1,4 +1,5 @@
 """python -m unittest -v   (no requiere admin; solo toca un proceso hijo propio)"""
+import testenv  # noqa: F401  (lo primero: con administrador, las pruebas tampoco tocan el sistema real)
 import json
 import os
 import subprocess
@@ -193,7 +194,7 @@ class LightMode(unittest.TestCase):
                 "ClickToRunSvc": svc('"C:\\Program Files\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeClickToRun.exe" /service'),
                 "EasyAntiCheat_EOS": svc('"C:\\Program Files (x86)\\EasyAntiCheat_EOS\\EasyAntiCheat_EOS.exe"')}
         with mock.patch.object(audit, "read_services", lambda: svcs), \
-                mock.patch.object(gamemode, "_open_app_paths", lambda: ["c:\\program files\\cloudsync\\cloudsync.exe"]):
+                mock.patch.object(__import__("light"), "_open_app_paths", lambda: ["c:\\program files\\cloudsync\\cloudsync.exe"]):
             out = gamemode.light_services({"service_keep": []})
         self.assertEqual(sorted(out), ["AdobeARMservice", "GoogleUpdater"])
 
@@ -287,6 +288,9 @@ class LightMode(unittest.TestCase):
     def test_laptop_checks(self):
         s = gamemode.Session.__new__(gamemode.Session)
         s.game_exe, s.game_name, s.hw = "C:\\g.exe", "g.exe", {"battery": True}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        s.data_dir = Path(tmp.name)
         acts = []
         s._act = lambda kind, name="", **e: acts.append(kind)
         with mock.patch.object(native, "gpus", lambda: ["Intel(R) UHD Graphics", "NVIDIA GeForce RTX 3050 Laptop GPU"]), \
@@ -294,6 +298,7 @@ class LightMode(unittest.TestCase):
                 mock.patch.object(native, "on_ac_power", lambda: False):
             s._laptop()
         self.assertEqual(acts, ["gpu_pref", "battery"])
+        self.assertEqual(json.loads((s.data_dir / "gpu_prefs.json").read_text()), ["C:\\g.exe"])  # para deshacerlo
         acts.clear()
         s.hw = {"battery": False}
         with mock.patch.object(native, "gpus", lambda: ["NVIDIA GeForce RTX 5060"]):
@@ -346,7 +351,12 @@ class TimerAndDpc(unittest.TestCase):
         # atiende la petición de reloj: se quita antes de medir
         native.set_eco_qos(os.getpid(), False)
         finest = native.timer_resolution_ms()[1]
-        got = native.set_timer_resolution(finest)
+        # un hilo que dejó otra prueba (watch()) puede retirar la petición a la vez: se repite unas veces
+        for _ in range(5):
+            got = native.set_timer_resolution(finest)
+            if got <= max(finest, 1.0) + 0.01:
+                break
+            time.sleep(0.2)
         # Windows concede 0,5 o 1 ms según lo que pidan otros procesos en ese momento; los juegos necesitan 1 ms
         self.assertLessEqual(got, max(finest, 1.0) + 0.01)
         try:
@@ -694,11 +704,11 @@ class Games(unittest.TestCase):
                 self.assertFalse((Path(d) / "learned.json").exists())  # aún no: solo tras una partida de verdad
                 s = mock.Mock(t0=time.time() - 60 * gamemode.LEARN_MINUTES - 5, avg_fps=140.0, learn=lib.pending)
                 with mock.patch.object(gamemode, "_close"):
-                    gamemode._end(mock.Mock(t0=time.time() - 30, avg_fps=140.0, learn=lib.pending), lib)  # 30 s: no
+                    gamemode._end(mock.Mock(t0=time.time() - 30, avg_fps=140.0, learn=lib.pending), lib, background=False)  # 30 s: no
                     self.assertFalse((Path(d) / "learned.json").exists())
-                    gamemode._end(mock.Mock(t0=s.t0, avg_fps=None, learn=lib.pending), lib)  # sin FPS medidos: no
+                    gamemode._end(mock.Mock(t0=s.t0, avg_fps=None, learn=lib.pending), lib, background=False)  # sin FPS medidos: no
                     self.assertFalse((Path(d) / "learned.json").exists())
-                    gamemode._end(s, lib)
+                    gamemode._end(s, lib, background=False)
                 self.assertIn("indie.exe", json.loads((Path(d) / "learned.json").read_text(encoding="utf-8")))
                 gpu.read.return_value = {me.pid: 1.0}  # un vídeo a pantalla completa: casi nada de GPU 3D
                 lib2 = games.Library({"targets": []})
@@ -1170,6 +1180,7 @@ class Live(unittest.TestCase):
         p = psutil.Process(child.pid)
         cfg = {"never_touch": [], "targets": [], "suspend": [Path(sys.executable).name]}
         s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
+        s.ready_at = 0  # el antitrampas ya lleva ANTICHEAT_GRACE_S arrancado: se congela al momento
         orig = self._state(p)
         s._isolate(p)
         self.assertTrue(self._on_last_cpu(p))
@@ -1207,6 +1218,7 @@ class Live(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cfg = {"never_touch": [], "targets": [], "suspend": [], "confine": [Path(sys.executable).stem.lower()]}
             s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
+            s.ready_at = 0  # el antitrampas ya lleva ANTICHEAT_GRACE_S arrancado: se congela al momento
             orig = self._state(p)
             self.assertEqual(s._kind(native.procs()[child.pid]), "confine")
             s._confine(p)
@@ -1267,6 +1279,7 @@ class ForegroundRelease(unittest.TestCase):
         time.sleep(0.8)
         cfg = {"never_touch": [], "targets": [], "suspend": []}
         s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
+        s.ready_at = 0  # el antitrampas ya lleva ANTICHEAT_GRACE_S arrancado: se congela al momento
         s.seen = {(q.pid, q.ctime) for q in native.procs().values()}  # el resto del PC no se toca en la prueba
         s.game_name = "Game.exe"  # el "juego" es este python.exe; la app de prueba también se llama python.exe
         return s, p
@@ -1962,7 +1975,7 @@ class Cleanup(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = self._tree(Path(d, "x"), 40)
             seen = []
-            with mock.patch.object(cleanup, "_roots", lambda: iter([("user_temp", "system", "u", "u", True, [root])])),                     mock.patch.object(os, "unlink", side_effect=PermissionError("acceso denegado")):
+            with mock.patch.object(cleanup, "_roots", lambda: iter([("user_temp", "system", "u", "u", True, [root])])),                     mock.patch.object(cleanup, "safe_remove", return_value=False):
                 res = cleanup.apply([{"id": "user_temp", "bytes": 4000}], progress=lambda b, t, p: seen.append(p))
             self.assertEqual(res["user_temp"]["errors"], 40)
             self.assertGreaterEqual(max(seen), 99)  # antes se quedaba en 0 % hasta el final
@@ -2180,8 +2193,15 @@ class FrameTrace(unittest.TestCase):
     def test_recover_stops_orphan_session_and_removes_partial_etl(self):
         import frametrace
         with tempfile.TemporaryDirectory() as d, mock.patch.object(frametrace, "stop_session") as stop:
-            etl, journal = Path(d) / "f.etl", Path(d) / "frames_trace.json"
+            etl, journal = Path(d) / "reports" / "f.etl", Path(d) / "frames_trace.json"
+            etl.parent.mkdir()
             etl.write_bytes(b"x")
+            other = Path(d) / "otro.etl"  # una ruta fuera de data/reports nunca se borra aunque el diario la nombre
+            other.write_bytes(b"x")
+            Path(d, "frames_trace2.json").write_text(json.dumps({"etl": str(other)}), encoding="utf-8")
+            frametrace.recover(Path(d, "frames_trace2.json"))
+            self.assertTrue(other.exists())
+            stop.reset_mock()
             journal.write_text(json.dumps({"etl": str(etl), "pid": 1}), encoding="utf-8")
             frametrace.recover(journal)
             stop.assert_called_once()

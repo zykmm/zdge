@@ -52,6 +52,8 @@ import netopt
 import noise
 import pacing
 import paths
+# ejecutado como script: que `import zdge` en sus partes (persist) sea ESTE módulo, no una segunda copia
+sys.modules.setdefault("zdge", sys.modules[__name__])
 
 ROOT = Path(__file__).resolve().parent
 DATA = paths.DATA
@@ -85,7 +87,6 @@ def cmd_audit(a) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     print(text + f"\n\nGuardado en {out}")
-
 
 
 def _clean_report(path: str, data: dict) -> None:
@@ -507,6 +508,14 @@ def cmd_fix(a) -> None:
     print(f"Copia en {FIX_BACKUP}. Reinicia Windows para que surta efecto en todos los procesos.")
 
 
+def cmd_overlay(_a) -> None:
+    """La petición de la app «Ver el overlay en este juego» (data/overlay.request) cuando el motor no está en marcha
+    para hacerla él: la interfaz lanza esto elevado y lee data/overlay.result."""
+    need_admin()
+    import overlayfix
+    overlayfix.serve(DATA)
+
+
 def cmd_net(a) -> None:
     """Red: ver lo que se puede mejorar, aplicarlo (con copia) o dejarlo todo como estaba. La interfaz lo lanza
     elevado y lee el resultado de data/net_result.json."""
@@ -536,7 +545,7 @@ def cmd_auto(a) -> None:
               "Usa ZDGE.bat (se eleva solo).")
     print("\n=== 1/4 PresentMon (captura de FPS)")
     try:
-        print(f"OK: {bench.ensure_presentmon(paths.tool_dirs()).name} (firma de Intel verificada)")
+        print(f"OK: {bench.ensure_presentmon(paths.tool_dirs(), paths.legacy_tool_dir()).name} (firma de Intel verificada)")
     except Exception as e:  # sin red o sin GitHub: el resto funciona igual, solo sin FPS en el historial
         print(f"No disponible ({e}). Se seguirá sin medir FPS.")
     print("\n=== 2/4 Línea base del sistema")
@@ -580,7 +589,7 @@ def cmd_service(a) -> None:
     sys.stdout = sys.stderr = open(LOG, "a", encoding="utf-8", buffering=1)
     print(f"\n=== ZDGE en segundo plano · {time.strftime('%Y-%m-%d %H:%M:%S')} · admin={native.is_admin()}")
     try:
-        bench.ensure_presentmon(paths.tool_dirs())
+        bench.ensure_presentmon(paths.tool_dirs(), paths.legacy_tool_dir())
     except Exception as e:
         print(f"PresentMon no disponible ({e}). Se seguirá sin medir FPS.")
     started, parent = time.time(), None
@@ -655,6 +664,8 @@ Register-ScheduledTask -TaskName {_q(TASK)} -Action $a -Principal $p -Settings $
             sys.exit("No se pudo registrar la tarea programada.")
         # sin permisos para el Programador de tareas (política del equipo): ZDGE.exe --start lanza el motor él mismo
         print("Sin tarea programada: el motor arrancará desde la entrada de inicio.", file=sys.stderr)
+    for name in adopt_legacy_journals():  # lo que dejó la versión anterior, para poder deshacerlo
+        print(f"Diario de la versión anterior conservado: {name}")
     autostart.register(app, fresh=True)
     time.sleep(1)  # el motor anterior (si lo había) acaba de cerrarse; el nuevo deja todo en orden al arrancar
     autostart.start_task()
@@ -699,11 +710,45 @@ def cmd_start(a) -> None:
     sys.exit(_ps(f"Start-ScheduledTask -TaskName {_q(TASK)}"))
 
 
+def _engine_processes() -> list[psutil.Process]:
+    """El motor de esta carpeta (runtime\\pythonw.exe zdge.py service): parar la tarea solo cierra a su supervisor
+    (ZDGE.exe --engine) y el motor seguía vivo, con su sesión y el candado de «un solo motor»."""
+    out = []
+    for p in psutil.process_iter(["pid", "exe", "cmdline"]):
+        with contextlib.suppress(psutil.Error, TypeError, ValueError):
+            exe, cmd = p.info["exe"] or "", [c.lower() for c in p.info["cmdline"] or []]
+            if (p.info["pid"] != os.getpid() and Path(exe).resolve().is_relative_to(ROOT)
+                    and any(c.endswith("zdge.py") for c in cmd) and "service" in cmd):
+                out.append(p)
+    return out
+
+
 def cmd_stop(a) -> None:
     _ps(f"Stop-ScheduledTask -TaskName {_q(TASK)} -ErrorAction SilentlyContinue")
     time.sleep(1)
+    engines = _engine_processes()
+    for p in engines:
+        with contextlib.suppress(psutil.Error):
+            p.terminate()
+    psutil.wait_procs(engines, timeout=10)
     cmd_restore(a)  # la tarea muere sin limpiar: se devuelven procesos y servicios a su estado
     print("ZDGE parado hasta el próximo inicio de sesión (o python zdge.py start).")
+
+
+# partes de zdge en sus propios módulos (usan lo compartido como zdge.X)
+from persist import _legacy_validators, adopt_legacy_journals, undo_persistent  # noqa: E402,F401
+
+
+def cmd_compare(a) -> None:
+    """Modo comparación: con ZDGE frente a solo medido, juego a juego (compare.py)."""
+    import compare
+    sessions = DATA / "sessions.jsonl"
+    names = [a.game] if a.game else sorted({json.loads(x).get("game") for x in sessions.read_text(encoding="utf-8").splitlines()
+                                            if x.strip() and '"ab"' in x})
+    if not names:
+        print("Aún no hay partidas del modo comparación. Enciende «Comparar con y sin ZDGE» en Game Mode y juega.")
+    for g in names:
+        print(compare.render(compare.results(sessions, g)))
 
 
 def cmd_uninstall(a) -> None:
@@ -712,10 +757,19 @@ def cmd_uninstall(a) -> None:
     autostart.unregister()
     time.sleep(1)
     cmd_restore(a)
-    if (ifeo := DATA / "ifeo.json").exists() and native.is_admin():  # prioridad al abrir los juegos con antitrampas
-        for exe in json.loads(ifeo.read_text(encoding="utf-8")):
-            native.ifeo_priority(exe, None)
-        ifeo.unlink()
+    for line in undo_persistent():
+        print(line)
+    if native.is_admin():  # prioridad al abrir los juegos con antitrampas: solo la que apuntó ZDGE elevado (HKLM)
+        ifeo = DATA / "ifeo.json"
+        with contextlib.suppress(paths.Untrusted, OSError, ValueError):
+            for exe in paths.read_state(ifeo, []):
+                if isinstance(exe, str) and exe.lower().endswith(".exe") and "\\" not in exe and "/" not in exe:
+                    native.ifeo_priority(exe, None)
+        paths.drop_state(ifeo)
+        if not any(paths.state_exists(DATA / n) for n in ("session_state.json", "hibernated_services.json",
+                                                            "power_mode.json", "net_backup.json", "fixes_backup.json",
+                                                            "irq_backup.json", "overlay_fixes.json")):
+            paths.forget_all_state()  # nada pendiente de deshacer: HKLM\SOFTWARE\ZDGE se va entera
     print("Desinstalado: ZDGE ya no arranca solo.")
 
 
@@ -724,6 +778,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("baseline").add_argument("--force", action="store_true")
     sub.add_parser("audit")
+    sub.add_parser("compare").add_argument("game", nargs="?")
     cl = sub.add_parser("clean")
     cl.add_argument("--apply", action="store_true")
     # lo que lanza la interfaz con el aviso de UAC para las carpetas de Windows (ui_server._clean_elevated)
@@ -773,6 +828,7 @@ def main() -> None:
     np2 = sub.add_parser("net")
     np2.add_argument("--apply", action="store_true")
     np2.add_argument("--undo", action="store_true")
+    sub.add_parser("overlay")
     fp = sub.add_parser("fix")
     fp.add_argument("--apply", action="store_true")
     fp.add_argument("--undo", action="store_true")
@@ -782,8 +838,8 @@ def main() -> None:
     a = ap.parse_args()
     {"baseline": cmd_baseline, "audit": cmd_audit, "clean": cmd_clean, "watch": cmd_watch,
      "restore": cmd_restore, "doctor": cmd_doctor, "noise": cmd_noise, "blame": cmd_blame,
-     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "net": cmd_net, "irq": cmd_irq, "dpc": cmd_dpc, "ui": cmd_ui, "service": cmd_service,
-     "install": cmd_install, "uninstall": cmd_uninstall, "start": cmd_start, "stop": cmd_stop}[a.cmd](a)
+     "bench": cmd_bench, "history": cmd_history, "compress": cmd_compress, "auto": cmd_auto, "pacing": cmd_pacing, "fix": cmd_fix, "net": cmd_net, "overlay": cmd_overlay, "irq": cmd_irq, "dpc": cmd_dpc, "ui": cmd_ui, "service": cmd_service,
+     "install": cmd_install, "compare": cmd_compare, "uninstall": cmd_uninstall, "start": cmd_start, "stop": cmd_stop}[a.cmd](a)
 
 
 if __name__ == "__main__":

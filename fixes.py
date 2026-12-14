@@ -10,6 +10,8 @@ import json
 import winreg
 from pathlib import Path
 
+import paths
+
 IFEO = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
 SYSTEM_EXES = ("svchost.exe", "csrss.exe", "dwm.exe", "audiodg.exe", "lsass.exe", "ShellExperienceHost.exe",
                "explorer.exe", "services.exe", "wininit.exe", "winlogon.exe")
@@ -50,10 +52,13 @@ def find() -> list[dict]:
 
 def apply(items: list[dict], backup: Path) -> list[str]:
     """Guarda los valores actuales en `backup` (se acumula) y borra los tweaks. Requiere Administrador."""
-    prev = json.loads(backup.read_text(encoding="utf-8")) if backup.exists() else []
+    try:
+        prev = list(paths.read_state(backup, []))
+    except paths.Untrusted:
+        prev = []
     known = {p["id"] for p in prev}
     backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_text(json.dumps(prev + [i for i in items if i["id"] not in known], indent=1), encoding="utf-8")
+    paths.write_state(backup, prev + [i for i in items if i["id"] not in known], flush=True)
     done = []
     for it in items:
         if it["id"].startswith("ifeo:"):
@@ -67,12 +72,12 @@ def apply(items: list[dict], backup: Path) -> list[str]:
 
 def undo(backup: Path) -> list[str]:
     """Vuelve a escribir exactamente lo que había. Requiere Administrador."""
-    if not backup.exists():
-        return []
-    items = json.loads(backup.read_text(encoding="utf-8"))
+    items = paths.read_state(backup, [])  # con administrador, solo la copia que escribió ZDGE elevado (HKLM)
     for it in items:
+        if not str(it.get("path", "")).startswith((IFEO + "\\", PT_KEY)):
+            continue  # solo las claves que este módulo toca: el diario no sirve para escribir otra cosa
         with winreg.CreateKeyEx(HIVE, it["path"], 0, winreg.KEY_SET_VALUE) as k:
             for name, (data, typ) in it["values"].items():
                 winreg.SetValueEx(k, name, 0, typ, data)
-    backup.unlink()
+    paths.drop_state(backup)
     return [it["desc"] for it in items]

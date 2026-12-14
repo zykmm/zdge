@@ -1,7 +1,7 @@
-// ZDGE: ventana nativa (Slint), sin WebView. Barra lateral, cabecera y las ocho pantallas de la interfaz web.
+// ZDGE: ventana nativa (Slint), sin WebView. Barra lateral con nombres, cabecera con Game Mode y las ocho pantallas.
 // Monocromo + un acento lima, cortes en ángulo, bordes de luz y el rotor del instalador. GPL-3.0-only.
-import { Theme, L, Motion, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small, Switch } from "theme.slint";
-import { HomePage, HomeData } from "home.slint";
+import { Theme, L, Motion, Api, CutPanel, Icon, Mark, Rotor, NavItem, WinButton, Spinner, SmallGhost, Small, Switch, PageTitle } from "theme.slint";
+import { HomePage, HomeData, GameDrawer } from "home.slint";
 import { StatsPage, StatsData } from "stats.slint";
 import { GameModePage, GmData } from "gamemode.slint";
 import { HistoryPage, HelpPage, HistoryData } from "extras.slint";
@@ -47,183 +47,186 @@ export component AppWindow inherits Window {
     callback maximize();
     callback close-window();
 
-    property <length> page-x: 48px;
-    property <length> page-width: root.width - 256px - 2 * root.page-x;
+    property <length> rail-w: 84px;
+    property <length> page-x: 28px;
+    property <length> page-width: root.width - root.rail-w - 2 * root.page-x;
+    property <bool> gm-on: HomeData.mode == "ready" || HomeData.mode == "active" || HomeData.mode == "starting";
+    property <string> page-title: root.route == "home" ? L.t("YOUR GAMES", "TUS JUEGOS")
+        : root.route == "stats" ? L.t("MATCHES", "PARTIDAS")
+        : root.route == "history" ? L.t("HISTORY", "HISTORIAL")
+        : root.route == "monitor" ? "MONITOR"
+        : root.route == "game-mode" ? "GAME MODE"
+        : root.route == "net" ? L.t("NETWORK", "RED")
+        : root.route == "clean" ? L.t("CLEANUP", "LIMPIEZA")
+        : root.route == "apps" ? "APPS" : L.t("HELP", "AYUDA");
+    property <string> sub: root.route == "home" ? L.t("Tap a game to see its matches. Play opens it from its store.", "Toca un juego para ver sus partidas. Jugar lo abre desde su tienda.")
+        : root.route == "stats" ? L.t("How each match went, what caused the stutters and what sets the limit.", "Cómo fue cada partida, qué causó los tirones y qué pone el límite.")
+        : root.route == "history" ? L.t("Every step Game Mode took, match by match.", "Cada paso que dio Game Mode, partida a partida.")
+        : root.route == "monitor" ? L.t("What your PC does while you play. No drivers, nothing injected into the game.", "Qué hace tu PC mientras juegas. Sin drivers y sin tocar el juego.")
+        : root.route == "game-mode" ? L.t("Clears the PC when a game opens and undoes it all when it closes.", "Despeja el PC al abrir un juego y lo deshace todo al cerrarlo.")
+        : root.route == "net" ? L.t("Less lag: your games first on the connection.", "Menos lag: tus juegos primero en la conexión.")
+        : root.route == "clean" ? L.t("Only junk Windows and your apps rebuild on their own. Game shader caches are never touched.", "Solo basura que Windows y tus apps vuelven a crear. Las cachés de shaders de tus juegos no se tocan.")
+        : root.route == "apps" ? L.t("Biggest first. When you uninstall, ZDGE looks for the leftovers.", "Lo que más ocupa, primero. Al desinstalar, ZDGE busca los restos.")
+        : L.t("Short answers to what people ask most.", "Respuestas cortas a lo que más se pregunta.");
 
     // fondo: la imagen difuminada y una luz lima arriba a la izquierda (.app-bg)
     Image { width: root.width; height: root.height; source: @image-url("img/backdrop.jpg"); image-fit: cover; }
     Rectangle { background: @linear-gradient(180deg, #00000080 0%, #000000db 100%); }
     Rectangle {
         x: -780px; y: -1000px; width: 1800px; height: 1800px;
-        background: @radial-gradient(circle, #d4ff3d0f 0%, #d4ff3d00 60%);
+        background: @radial-gradient(circle, #d4ff3d14 0%, #d4ff3d00 60%);
     }
 
-    HorizontalLayout {
-        x: 0; y: 0; width: root.width; height: root.height;
-        // ------------------------------------------------ barra lateral (.glass-dark w-64)
-        Rectangle {
-            width: 256px;
-            background: @linear-gradient(180deg, #0c0c0ced 0%, #000000e6 100%);
-            Rectangle { x: parent.width - 1px; width: 1px; background: #ffffff0f; }
-            VerticalLayout {
-                padding: 16px;
-                spacing: 4px;
-                // logo (arrastra la ventana)
+    // ------------------------------------------------ barra lateral: icono y nombre, nada escondido
+    Rectangle {
+        x: 0; y: 0; width: root.rail-w; height: root.height;
+        background: @linear-gradient(180deg, #101010f2 0%, #040404f7 100%);
+        Rectangle { x: parent.width - 1px; width: 1px; background: #ffffff12; }
+        VerticalLayout {
+            padding-top: 18px; padding-bottom: 12px; spacing: 2px; alignment: start;
+            HorizontalLayout {
+                alignment: center; padding-bottom: 10px;
                 Rectangle {
-                    height: 76px;
+                    width: 52px; height: 52px;
+                    Mark { width: 30px; height: 30px; }
                     TouchArea {
+                        mouse-cursor: pointer;
                         pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } }
-                    }
-                    HorizontalLayout {
-                        padding-left: 8px; padding-top: 16px; padding-bottom: 28px; spacing: 12px;
-                        Mark { width: 32px; height: 32px; }
-                        Text {
-                            text: "ZDGE"; font-family: "Archivo Expanded"; font-size: 22px; font-weight: 900;
-                            color: Theme.paper; vertical-alignment: center; letter-spacing: -0.5px;
-                        }
+                        clicked => { Api.go("home"); }
                     }
                 }
-                NavItem { icon: @image-url("icons/home.svg"); text: L.t("Overview", "Inicio"); current: root.route == "home"; clicked => { Api.go("home"); } }
-                NavItem { icon: @image-url("icons/chart.svg"); text: L.t("Matches", "Partidas"); current: root.route == "stats" || root.route == "history"; clicked => { Api.go("stats"); } }
-                NavItem { icon: @image-url("icons/activity.svg"); text: "Monitor"; current: root.route == "monitor"; clicked => { Api.go("monitor"); } }
-                NavItem { icon: @image-url("icons/gamepad.svg"); text: "Game Mode"; current: root.route == "game-mode"; clicked => { Api.go("game-mode"); } }
-                NavItem { icon: @image-url("icons/wifi.svg"); text: L.t("Network", "Red"); current: root.route == "net"; clicked => { Api.go("net"); } }
-                NavItem { icon: @image-url("icons/brush.svg"); text: L.t("Cleanup", "Limpieza"); current: root.route == "clean"; clicked => { Api.go("clean"); } }
-                NavItem { icon: @image-url("icons/package-x.svg"); text: "Apps"; current: root.route == "apps"; clicked => { Api.go("apps"); } }
-                NavItem { icon: @image-url("icons/help.svg"); text: L.t("Help", "Ayuda"); current: root.route == "help"; clicked => { Api.go("help"); } }
-                Rectangle { vertical-stretch: 1; }
-                // versión nueva: se descarga, se verifica y el instalador actualiza en su sitio
-                if root.update-show: CutPanel {
-                    cut: 10px;
-                    height: 60px;
+            }
+            for n[i] in [
+                { k: "home", en: "Home", es: "Inicio" }, { k: "stats", en: "Matches", es: "Partidas" },
+                { k: "monitor", en: "Monitor", es: "Monitor" }, { k: "game-mode", en: "Game Mode", es: "Game Mode" },
+                { k: "net", en: "Network", es: "Red" }, { k: "clean", en: "Cleanup", es: "Limpieza" },
+                { k: "apps", en: "Apps", es: "Apps" }, { k: "help", en: "Help", es: "Ayuda" }]: HorizontalLayout {
+                alignment: center;
+                NavItem {
+                    icon: i == 0 ? @image-url("icons/home.svg") : i == 1 ? @image-url("icons/chart.svg") : i == 2 ? @image-url("icons/activity.svg")
+                        : i == 3 ? @image-url("icons/gamepad.svg") : i == 4 ? @image-url("icons/wifi.svg") : i == 5 ? @image-url("icons/brush.svg")
+                        : i == 6 ? @image-url("icons/package-x.svg") : @image-url("icons/help.svg");
+                    text: L.t(n.en, n.es);
+                    current: root.route == n.k || (n.k == "stats" && root.route == "history");
+                    clicked => { Api.go(n.k); }
+                }
+            }
+        }
+        // abajo: la actualización (si hay) y la versión, que abre GitHub
+        VerticalLayout {
+            y: parent.height - self.preferred-height - 12px; height: self.preferred-height;
+            spacing: 8px;
+            if root.update-show: HorizontalLayout {
+                alignment: center;
+                up := Rectangle {
+                    width: 72px; height: 58px; border-radius: 14px;
+                    background: up-ta.has-hover ? #d4ff3d33 : #d4ff3d1f;
+                    border-width: 1px; border-color: #d4ff3d66;
+                    clip: true;
                     Rectangle {
-                        x: 0; y: parent.height - 2px; height: 2px;
+                        x: 0; y: parent.height - 3px; height: 3px;
                         width: parent.width * (root.update-busy ? root.update-pct : 1);
                         background: Theme.volt;
                         animate width { duration: 300ms; }
                     }
                     VerticalLayout {
-                        padding: 12px; spacing: 4px; alignment: center;
-                        Text { text: L.t("UPDATE", "ACTUALIZACIÓN"); color: Theme.volt; font-size: 11px; font-weight: 700; letter-spacing: 1.1px; }
-                        Text { text: root.update-text; color: Theme.paper; font-size: 13px; font-weight: 600; overflow: elide; }
-                    }
-                    TouchArea { mouse-cursor: root.update-busy ? default : pointer; clicked => { if !root.update-busy { root.update-now(); } } }
-                }
-                // tarjeta de Game Mode (EngineCard)
-                CutPanel {
-                    cut: 10px;
-                    height: 68px;
-                    TouchArea { mouse-cursor: pointer; clicked => { Api.go("home"); } }
-                    HorizontalLayout {
-                        padding: 12px; spacing: 12px;
-                        Rotor {
-                            width: 44px; height: 44px; mode: HomeData.rotor-mode;
-                            Rectangle {
-                                width: 6px; height: 6px; border-radius: 3px;
-                                background: root.card-tone == "volt" ? Theme.volt : root.card-tone == "heat" ? Theme.heat : Theme.graphite;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center; spacing: 4px;
-                            Text { text: "GAME MODE"; color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1.1px; }
-                            Text {
-                                text: root.card-label; font-size: 14px; font-weight: 700; overflow: elide;
-                                color: root.card-tone == "volt" ? Theme.volt : root.card-tone == "heat" ? #ffa08a : Theme.paper;
-                            }
-                        }
-                        // encender / apagar Game Mode desde cualquier pantalla
-                        if HomeData.mode != "setup" && HomeData.mode != "loading": VerticalLayout {
+                        alignment: center; spacing: 4px;
+                        HorizontalLayout {
                             alignment: center;
-                            Switch {
-                                on: HomeData.mode == "ready" || HomeData.mode == "active" || HomeData.mode == "starting";
-                                toggled(v) => { HomeData.run(v ? "gm_power_on" : "gm_power_off"); }
-                            }
+                            if root.update-busy: Spinner { width: 20px; height: 20px; tint: Theme.volt; }
+                            if !root.update-busy: Icon { source: @image-url("icons/arrow-down.svg"); width: 20px; height: 20px; tint: Theme.volt; }
+                        }
+                        Text {
+                            horizontal-alignment: center; font-size: 10.5px; font-weight: 700; color: Theme.volt;
+                            text: root.update-busy ? Math.round(root.update-pct * 100) + " %" : L.t("Update", "Actualizar");
                         }
                     }
+                    up-ta := TouchArea { mouse-cursor: root.update-busy ? default : pointer; clicked => { if !root.update-busy { root.update-now(); } } }
                 }
-                HorizontalLayout {
-                    padding-left: 8px; padding-right: 8px; padding-top: 16px;
-                    Text { text: root.version + " · GPL-3.0"; color: Theme.graphite; font-size: 12px; }
-                    Rectangle { horizontal-stretch: 1; }
-                    gh := Text {
-                        text: "GitHub"; color: gh-ta.has-hover ? Theme.paper : Theme.ash; font-size: 12px;
-                        gh-ta := TouchArea { mouse-cursor: pointer; clicked => { Api.open-url("https://github.com/zykmm/zdge"); } }
-                    }
-                }
+            }
+            ver := Text {
+                text: root.version; horizontal-alignment: center;
+                color: ver-ta.has-hover ? Theme.paper : Theme.graphite; font-size: 10.5px; font-weight: 600;
+                ver-ta := TouchArea { mouse-cursor: pointer; clicked => { Api.open-url("https://github.com/zykmm/zdge"); } }
             }
         }
+    }
 
-        // ------------------------------------------------ cabecera + página
+    // ------------------------------------------------ zona de la página
+    main := Rectangle {
+        x: root.rail-w; y: 0; width: root.width - root.rail-w; height: root.height;
+        // la franja de arriba arrastra la ventana (doble clic: maximiza)
+        TouchArea {
+            x: 0; y: 0; width: parent.width; height: 34px;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } }
+            double-clicked => { root.maximize(); }
+        }
         VerticalLayout {
-            horizontal-stretch: 1;
-            Rectangle {
-                height: 56px;
-                background: #00000073;
-                TouchArea {
-                    pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } }
-                    double-clicked => { root.maximize(); }
+            padding-top: 34px; padding-bottom: 0px; spacing: 0px;
+            // cabecera: título grande y, a la derecha, el interruptor de Game Mode (el mismo sitio en todas las pantallas)
+            HorizontalLayout {
+                padding-left: root.page-x; padding-right: root.page-x; padding-bottom: 18px; spacing: 20px;
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: end; spacing: 8px;
+                    PageTitle { text: root.page-title; }
+                    Text { text: root.sub; color: Theme.ash; font-size: 13.5px; wrap: word-wrap; }
                 }
-                HorizontalLayout {
-                    padding-left: 48px; padding-right: 12px; spacing: 16px;
-                    HorizontalLayout {
-                        spacing: 8px; alignment: start;
-                        if root.connected: VerticalLayout { alignment: center; Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.status-warn ? Theme.amber : Theme.volt; } }
-                        if !root.connected && (root.lost || root.error != ""): VerticalLayout { alignment: center; Icon { source: @image-url("icons/warn.svg"); tint: Theme.amber; } }
-                        if !root.connected && !root.lost && root.error == "": VerticalLayout { alignment: center; Spinner { width: 14px; height: 14px; } }
-                        Text {
-                            text: root.connected ? root.status-text
-                                : root.error != "" ? root.error
-                                : root.lost ? L.t("Engine connection lost", "Sin conexión con el motor") : L.t("Connecting…", "Conectando…");
-                            color: root.connected ? (root.status-warn ? Theme.amber : Theme.ash) : root.lost || root.error != "" ? Theme.amber : Theme.ash; font-size: 14px; vertical-alignment: center;
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    // idioma (.lang-toggle)
-                    VerticalLayout { alignment: center; Rectangle {
-                        width: 82px; height: 30px; border-radius: 15px;
-                        background: #ffffff0f; border-width: 1px; border-color: #ffffff0f;
-                        Rectangle {
-                            x: L.en ? 41px : 3px; y: 3px; width: 38px; height: 24px; border-radius: 12px;
-                            background: Theme.paper;
-                            animate x { duration: 250ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-                        }
+                VerticalLayout {
+                    alignment: end;
+                    pill := Rectangle {
+                        width: 236px; height: 56px; border-radius: 28px;
+                        background: root.gm-on ? @linear-gradient(180deg, #d4ff3d1f 0%, #d4ff3d05 100%) : @linear-gradient(180deg, #ffffff14 0%, #ffffff05 100%);
+                        border-width: 1px;
+                        border-color: root.gm-on ? #d4ff3d73 : HomeData.mode == "setup" || HomeData.mode == "stopped" ? #ff5a3c66 : #ffffff1f;
+                        drop-shadow-color: root.gm-on ? #d4ff3d1f : transparent; drop-shadow-blur: 24px;
+                        animate background, border-color { duration: 250ms; }
                         HorizontalLayout {
-                            padding: 3px;
-                            Text {
-                                text: "ES"; width: 38px; horizontal-alignment: center; vertical-alignment: center;
-                                font-size: 11px; font-weight: 900; letter-spacing: 1px; color: L.en ? Theme.ash : #000;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.set-lang(false); } }
+                            padding-left: 10px; padding-right: 12px; spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                // el logo de ZDGE: encendido en color, apagado en gris (sin girar: no pide fotogramas)
+                                Rectangle {
+                                    width: 36px; height: 36px; border-radius: 18px;
+                                    background: #00000066; border-width: 1px; border-color: root.gm-on ? #d4ff3d40 : #ffffff1a;
+                                    Mark { width: 22px; height: 22px; dim: !root.gm-on; }
+                                }
                             }
-                            Text {
-                                text: "EN"; width: 38px; horizontal-alignment: center; vertical-alignment: center;
-                                font-size: 11px; font-weight: 900; letter-spacing: 1px; color: L.en ? #000 : Theme.ash;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.set-lang(true); } }
+                            VerticalLayout {
+                                horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                Text { text: "GAME MODE"; color: Theme.ash; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; }
+                                Text {
+                                    text: root.card-label; font-size: 15px; font-weight: 800;
+                                    color: root.card-tone == "volt" ? Theme.volt : root.card-tone == "heat" ? #ffa08a : Theme.ash;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Switch {
+                                    on: root.gm-on; enabled: HomeData.mode != "loading";
+                                    toggled(v) => { HomeData.run(v ? "gm_power_on" : "gm_power_off"); }
+                                }
                             }
                         }
-                    }
-                    } // idioma
-                    HorizontalLayout {
-                        spacing: 4px; padding-top: 12px; padding-bottom: 12px;
-                        WinButton { kind: "min"; clicked => { root.minimize(); } }
-                        WinButton { kind: "max"; clicked => { root.maximize(); } }
-                        WinButton { kind: "close"; clicked => { root.close-window(); } }
                     }
                 }
             }
-
-            if root.lost: Rectangle {
-                height: banner.preferred-height + 24px;
-                banner := Rectangle {
-                    x: 40px; y: 24px; width: parent.width - 80px; height: self.preferred-height;
-                    border-radius: 16px; border-width: 1px; border-color: #fcd34d4d; background: #fcd34d0f;
-                    HorizontalLayout {
-                        padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 16px;
-                        Small {
-                            horizontal-stretch: 1; vertical-alignment: center;
-                            text: L.t("ZDGE could not reach the local engine. Your games and settings are unchanged.",
-                                      "ZDGE no pudo conectar con el motor local. Tus juegos y ajustes no han cambiado.");
+            // avisos que no caben en el interruptor: sin permisos, versión antigua, motor parado o sin conexión
+            if root.lost || (!root.connected && root.error != "") || (root.connected && root.status-warn && root.status-text != ""): HorizontalLayout {
+                padding-left: root.page-x; padding-right: root.page-x; padding-bottom: 14px;
+                Rectangle {
+                    height: warn-row.preferred-height;
+                    border-radius: 14px; border-width: 1px; border-color: #fcd34d4d; background: #fcd34d0f;
+                    warn-row := HorizontalLayout {
+                        padding-left: 16px; padding-right: 10px; padding-top: 8px; padding-bottom: 8px; spacing: 12px;
+                        VerticalLayout { alignment: center; Icon { source: @image-url("icons/warn.svg"); tint: Theme.amber; } }
+                        Text {
+                            horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; color: Theme.paper; font-size: 13px;
+                            text: root.lost ? L.t("ZDGE could not reach the local engine. Your games and settings are unchanged.",
+                                                  "ZDGE no pudo conectar con el motor local. Tus juegos y ajustes no han cambiado.")
+                                : !root.connected ? root.error : root.status-text;
                         }
-                        VerticalLayout { alignment: center; SmallGhost { text: L.t("Try again", "Reintentar"); clicked => { root.retry(); } } }
+                        if root.lost: VerticalLayout { alignment: center; SmallGhost { text: L.t("Try again", "Reintentar"); clicked => { root.retry(); } } }
+                        if !root.lost: Rectangle { height: 32px; }
                     }
                 }
             }
@@ -237,8 +240,8 @@ export component AppWindow inherits Window {
                 page := VerticalLayout {
                     width: flick.width;
                     padding-left: root.page-x; padding-right: root.page-x;
-                    padding-top: 44px; padding-bottom: 64px;
-                    if root.route == "home": HomePage { page-width: root.page-width; }
+                    padding-top: 0px; padding-bottom: 28px;
+                    if root.route == "home": HomePage { page-width: root.page-width; scroll-y <=> root.scroll-y; }
                     if root.route == "stats": StatsPage { page-width: root.page-width; }
                     if root.route == "game-mode": GameModePage { }
                     if root.route == "net": NetPage { }
@@ -251,4 +254,43 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    // ------------------------------------------------ ventana: idioma, minimizar, maximizar, cerrar
+    HorizontalLayout {
+        x: root.width - self.preferred-width; y: 0; height: 40px; width: self.preferred-width;
+        padding-left: 10px; padding-right: 6px; spacing: 10px;
+        VerticalLayout { alignment: center; Rectangle {
+            width: 70px; height: 26px; border-radius: 13px;
+            background: #ffffff0f; border-width: 1px; border-color: #ffffff14;
+            Rectangle {
+                x: L.en ? 35px : 3px; y: 3px; width: 32px; height: 20px; border-radius: 10px;
+                background: Theme.paper;
+                animate x { duration: 200ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            }
+            HorizontalLayout {
+                padding: 3px;
+                Text {
+                    text: "ES"; width: 32px; horizontal-alignment: center; vertical-alignment: center;
+                    font-size: 11px; font-weight: 800; letter-spacing: 0.7px; color: !L.en ? #000 : es-ta.has-hover ? Theme.paper : Theme.ash;
+                    accessible-role: button; accessible-label: "Español";
+                    es-ta := TouchArea { mouse-cursor: pointer; clicked => { root.set-lang(false); } }
+                }
+                Text {
+                    text: "EN"; width: 32px; horizontal-alignment: center; vertical-alignment: center;
+                    font-size: 11px; font-weight: 800; letter-spacing: 0.7px; color: L.en ? #000 : en-ta.has-hover ? Theme.paper : Theme.ash;
+                    accessible-role: button; accessible-label: "English";
+                    en-ta := TouchArea { mouse-cursor: pointer; clicked => { root.set-lang(true); } }
+                }
+            }
+        } }
+        HorizontalLayout {
+            spacing: 2px; padding-top: 5px; padding-bottom: 5px;
+            WinButton { kind: "min"; clicked => { root.minimize(); } }
+            WinButton { kind: "max"; clicked => { root.maximize(); } }
+            WinButton { kind: "close"; clicked => { root.close-window(); } }
+        }
+    }
+
+    // ------------------------------------------------ la ficha de un juego (Inicio): encima de todo
+    if root.route == "home" && HomeData.drawer-open: GameDrawer { width: root.width; height: root.height; }
 }

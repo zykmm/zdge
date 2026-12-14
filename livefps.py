@@ -31,6 +31,12 @@ DXGI_PRESENT, D3D9_PRESENT, DXGK_PRESENT = 0x2A, 0x1, 0xB8
 WINDOW_S = 30.0  # los «1 % y 0,1 % bajos» del monitor: sobre los últimos 30 s, como el modo benchmark de RTSS
 REAL_TIME = 0x00000100  # EVENT_TRACE_REAL_TIME_MODE
 PROCESS_TRACE_MODE_REAL_TIME, PROCESS_TRACE_MODE_EVENT_RECORD = 0x00000100, 0x10000000
+# sin esto Windows convierte la hora de cada evento a hora del sistema (FILETIME) y ya no se puede comparar con
+# QueryPerformanceCounter: todos los fotogramas parecían «del último segundo», los FPS eran la media desde el principio
+# (se quedaban «pegados») y la lista crecía sin fin. Con él, la hora queda en el reloj de la sesión (QPC).
+PROCESS_TRACE_MODE_RAW_TIMESTAMP = 0x00001000
+STALE_S = 3.0  # sin fotogramas nuevos en este rato (juego en pausa, captura parada): «sin datos», no el último número
+MAX_FRAMES = 60_000  # tope por fuente (30 s a 2000 FPS): pase lo que pase, la lista no crece sin fin
 INVALID_TRACE = (1 << 64) - 1
 EVENT_FILTER_TYPE_PID = 0x80000004
 
@@ -167,7 +173,8 @@ class Live:
         self.freq = _qpc_freq()
         self.lock = threading.Lock()
         self.last = {"dxgi": None, "d3d9": None, "dxgk": None}  # hora QPC del último Present de cada fuente
-        self.frames = {"dxgi": deque(), "d3d9": deque(), "dxgk": deque()}  # (qpc, ms)
+        self.frames = {k: deque(maxlen=MAX_FRAMES) for k in ("dxgi", "d3d9", "dxgk")}  # (hora del evento, ms)
+        self.arrived = 0  # QPC (reloj de ZDGE) de la última llegada de un fotograma: si deja de crecer, no hay datos
         self.handle = None
         self.trace = None
         self.thread = self.writer = None
@@ -201,6 +208,7 @@ class Live:
                     ms = (ts - prev) * 1000.0 / self.freq
                     if ms < 2000:  # una pausa (menú, alt-tab largo) no es un fotograma
                         self.frames[src].append((ts, ms))
+                        self.arrived = self._now()
         except Exception:
             pass  # nunca una excepción dentro del callback de ETW
 
@@ -214,13 +222,18 @@ class Live:
     def snapshot(self) -> dict:
         now = self._now()
         with self.lock:
+            # las ventanas se miden desde el fotograma más nuevo (en la hora de los eventos) y «hay datos» con el reloj
+            # de ZDGE (cuándo llegó el último): así no depende del reloj que use la sesión ETW ni del retraso de entrega
             for q in self.frames.values():
-                while q and (now - q[0][0]) / self.freq > WINDOW_S:
+                while q and (q[-1][0] - q[0][0]) / self.freq > WINDOW_S:
                     q.popleft()
             src = self._source()
-            all_ms = [ms for _, ms in self.frames[src]] if src else []
-            recent = [ms for ts, ms in self.frames[src] if (now - ts) / self.freq <= 1.0] if src else []
-            span = [ms for ts, ms in self.frames[src] if (now - ts) / self.freq <= 3.0] if src else []
+            q = self.frames[src] if src else deque()
+            alive = bool(q) and (now - self.arrived) / self.freq <= STALE_S
+            newest = q[-1][0] if q else 0
+            all_ms = [ms for _, ms in q] if alive else []
+            recent = [ms for ts, ms in q if (newest - ts) / self.freq <= 1.0] if alive else []
+            span = [ms for ts, ms in q if (newest - ts) / self.freq <= 3.0] if alive else []
         s = stats(recent)
         lows = stats(all_ms)
         stale = not recent
@@ -272,7 +285,7 @@ class Live:
             return False
         log = EVENT_TRACE_LOGFILEW()
         log.LoggerName = SESSION
-        log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD
+        log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP
         log.EventRecordCallback = self._cb
         self._log = log
         self.trace = _adv.OpenTraceW(ctypes.byref(log))
@@ -287,6 +300,10 @@ class Live:
             self.writer = threading.Thread(target=self._write_loop, name="zdge-live-out", daemon=True)
             self.writer.start()
         return True
+
+    def alive(self) -> bool:
+        """¿Sigue viva la captura? ProcessTrace vuelve en cuanto la sesión ETW se para (la paró otro programa, Windows…)."""
+        return bool(self.running and self.thread is not None and self.thread.is_alive())
 
     def _process(self) -> None:
         t = ctypes.c_uint64(self.trace)
@@ -379,7 +396,7 @@ def _start_unfiltered(self) -> bool:
     self.rcs.append(ft._enable(self.handle, guid, DXGKRNL, ft.ENABLE, 4, 0x0000000008000841, 0, [DXGK_PRESENT]))
     log = EVENT_TRACE_LOGFILEW()
     log.LoggerName = SESSION
-    log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD
+    log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP
     log.EventRecordCallback = self._cb
     self._log = log
     self.trace = _adv.OpenTraceW(ctypes.byref(log))

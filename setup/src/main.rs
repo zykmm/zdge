@@ -106,8 +106,61 @@ fn start_menu_ps(dir: &Path) -> &'static str {
     }
 }
 
-/// ZDGE está instalado para todo el PC y este instalador corre sin administrador: actualizar a otra carpeta dejaría
-/// dos copias (y la tarea del motor seguiría arrancando la vieja). Hace falta el permiso de administrador.
+// ZDGE está instalado para todo el PC y este instalador corre sin administrador: actualizar a otra carpeta dejaría
+// dos copias (y la tarea del motor seguiría arrancando la vieja). Hace falta el permiso de administrador.
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSQuerySessionInformationW(server: isize, session: u32, class: i32, buf: *mut *mut u16, len: *mut u32) -> i32;
+    fn WTSFreeMemory(p: *mut core::ffi::c_void);
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn GetUserNameW(buf: *mut u16, len: *mut u32) -> i32;
+}
+
+fn from_wide(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: cadena terminada en 0 que devuelve Windows.
+    unsafe {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+}
+
+/// Elevado con la contraseña de OTRA cuenta (un usuario estándar escribe la de un administrador en el aviso de UAC):
+/// el instalador corre como ese administrador y lo dejaría todo en su perfil (datos, tarea, accesos directos), no en
+/// el de quien va a jugar. Devuelve (usuario de la sesión, usuario del proceso) si no coinciden.
+fn other_account() -> Option<(String, String)> {
+    if !elevated() {
+        return None;
+    }
+    let mut buf: *mut u16 = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: WTS_CURRENT_SERVER_HANDLE (0), WTS_CURRENT_SESSION (u32::MAX), WTSUserName (5); se libera con WTSFreeMemory.
+    let session = unsafe {
+        if WTSQuerySessionInformationW(0, u32::MAX, 5, &mut buf, &mut len) == 0 {
+            return None;
+        }
+        let s = from_wide(buf);
+        WTSFreeMemory(buf.cast());
+        s
+    };
+    let mut name = [0u16; 257];
+    let mut n = name.len() as u32;
+    // SAFETY: buffer y longitud válidos.
+    if unsafe { GetUserNameW(name.as_mut_ptr(), &mut n) } == 0 {
+        return None;
+    }
+    let me = from_wide(name.as_ptr());
+    (!session.is_empty() && !me.is_empty() && !session.eq_ignore_ascii_case(&me)).then_some((session, me))
+}
+
 fn needs_admin() -> bool {
     mode() == "install" && arg_value("--dir").is_none() && !elevated() && existing().iter().any(|e| !e.per_user)
 }
@@ -385,7 +438,7 @@ fn stop_previous(dir: &Path) {
         // el motor anterior devuelve procesos y servicios a su estado antes de cambiar los archivos
         let _ = run_hidden_for(&py, &["-B", "zdge.py", "stop"], Some(dir), Duration::from_secs(90));
     }
-    let _ = run_hidden(sys32("taskkill.exe"), &["/F", "/T", "/IM", "ZDGE.exe"], None);
+    // solo lo que se ejecuta desde esta carpeta (no cualquier ZDGE.exe del PC, de otra copia o de otro usuario)
     kill_from_dir(dir);
     thread::sleep(Duration::from_millis(600));
 }
@@ -428,6 +481,28 @@ fn remove_dir_retry(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// ¿Se puede vaciar esta carpeta? Solo si no existe, está vacía o es una instalación de ZDGE (zdge.py junto a ZDGE.exe
+/// o runtime). Con `--dir` se puede apuntar a cualquier carpeta: nunca se borra una que tenga archivos de otra cosa, y
+/// nunca la raíz de una unidad.
+fn owned_dir(dir: &Path) -> bool {
+    if dir.parent().map_or(true, |p| p.parent().is_none()) {
+        return false; // C:\ o una carpeta directamente en la raíz no
+    }
+    let Ok(mut it) = fs::read_dir(dir) else { return !dir.exists() };
+    if it.next().is_none() {
+        return true;
+    }
+    dir.join("zdge.py").is_file() && (dir.join("ZDGE.exe").is_file() || dir.join("runtime").is_dir())
+}
+
+fn guard(dir: &Path) -> Result<(), String> {
+    if owned_dir(dir) {
+        Ok(())
+    } else {
+        Err(format!("{} tiene archivos que no son de ZDGE: elige una carpeta vacía", dir.display()))
+    }
+}
+
 /// Vacía la carpeta para la instalación nueva, sin borrar la carpeta en sí: tras desinstalar suele quedar vacía y
 /// retenida por el Explorador o por el borrado diferido (os error 32 al reinstalar). Solo falla si queda un archivo.
 fn clear_dir(dir: &Path) -> Result<(), String> {
@@ -459,6 +534,10 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
     if needs_admin() {
         return Err("admin".into());
     }
+    if let Some((session, me)) = other_account() {
+        log(&format!("elevado como {me} en la sesión de {session}: no se instala"));
+        return Err("account".into());
+    }
     let dir = install_dir();
     log(&format!("=== ZDGE {VERSION}: instalar en {} (administrador: {})", dir.display(), elevated()));
     r.step("prepare", 2.0);
@@ -473,6 +552,7 @@ fn install_steps(r: &Reporter, desktop: bool) -> Result<String, String> {
     // 1. archivos
     let tmp = env::temp_dir().join(format!("zdge-payload-{}.zip", std::process::id()));
     retry("paquete", 3, || fs::write(&tmp, PAYLOAD).map_err(|e| format!("space:{e}")))?;
+    guard(&dir)?;
     save_data(&dir);
     clear_dir(&dir)?;
     retry("carpeta", 3, || fs::create_dir_all(&dir).map_err(|e| e.to_string()))?;
@@ -616,6 +696,10 @@ fn save_data(dir: &Path) {
 
 /// Quita una instalación anterior en otra carpeta: restaura, borra sus archivos, su entrada y su acceso directo.
 fn retire(dir: &Path) {
+    if !owned_dir(dir) {
+        log(&format!("no se retira {}: no es una carpeta de ZDGE", dir.display()));
+        return;
+    }
     log(&format!("retirando la instalación anterior en {}", dir.display()));
     save_data(dir);
     let py = dir.join("runtime").join("python.exe");
@@ -663,6 +747,7 @@ fn uninstall_steps(r: &Reporter, keep_data: bool) -> Result<String, String> {
     leave_dir();
     let dir = install_dir();
     log(&format!("=== ZDGE {VERSION}: desinstalar {}", dir.display()));
+    guard(&dir)?;
     r.step("restore", 5.0);
     // con un juego abierto también: `zdge stop`/`uninstall` devuelven apps y servicios antes de tocar nada
     let py = dir.join("runtime").join("python.exe");
@@ -671,7 +756,7 @@ fn uninstall_steps(r: &Reporter, keep_data: bool) -> Result<String, String> {
         let _ = run_hidden_for(&py, &["-B", "zdge.py", "uninstall"], Some(&dir), Duration::from_secs(90));
     }
     r.step("stop", 35.0);
-    let _ = run_hidden(sys32("taskkill.exe"), &["/F", "/T", "/IM", "ZDGE.exe"], None);
+    // solo lo que se ejecuta desde esta carpeta (no cualquier ZDGE.exe del PC, de otra copia o de otro usuario)
     kill_from_dir(&dir);
     thread::sleep(Duration::from_millis(500));
     r.step("files", 50.0);
@@ -745,6 +830,7 @@ fn info() -> Value {
         "desktop_exists": Path::new(&env::var("USERPROFILE").unwrap_or_default()).join("Desktop").join("ZDGE.lnk").is_file()
             || env::var("OneDrive").is_ok_and(|o| Path::new(&o).join("Desktop").join("ZDGE.lnk").is_file()),
         "needs_admin": needs_admin(),
+        "other_account": other_account().map(|(s, _)| s),
         "size_mb": PAYLOAD_BYTES.parse::<u64>().unwrap_or(0) / 1_048_576,
         // solo para capturas del modo demostración: abre directamente una pantalla y un idioma
         "view": if mode() == "demo" { arg_value("--view") } else { None },
@@ -821,6 +907,34 @@ extern "system" {
     fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
 }
 
+/// Un argumento con las reglas de CommandLineToArgvW: el proceso elevado recibe exactamente el mismo argumento (una
+/// carpeta que acabe en \ o un " no lo parten en otros).
+fn quote_arg(a: &str) -> String {
+    if !a.is_empty() && !a.contains([' ', '\t', '\n', '\x0b', '"']) {
+        return a.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat('\\').take(slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat('\\').take(slashes));
+                out.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat('\\').take(slashes * 2));
+    out.push('"');
+    out
+}
+
 /// ZDGE está instalado para todo el PC: este instalador se vuelve a abrir con el aviso de administrador para
 /// actualizarlo en su sitio. Si se cancela (sin la contraseña), sigue abierto y explica qué falta.
 fn relaunch_elevated() -> bool {
@@ -828,7 +942,7 @@ fn relaunch_elevated() -> bool {
         return false;
     }
     let Ok(me) = env::current_exe() else { return false };
-    let params: Vec<String> = env::args().skip(1).chain(["--no-elevate".to_string()]).map(|a| format!("\"{a}\"")).collect();
+    let params: Vec<String> = env::args().skip(1).chain(["--no-elevate".to_string()]).map(|a| quote_arg(&a)).collect();
     let (op, file, params) = (wide("runas"), wide(&me.display().to_string()), wide(&params.join(" ")));
     // SAFETY: cadenas terminadas en 0 que viven durante la llamada.
     unsafe { ShellExecuteW(0, op.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 1) > 32 }
@@ -858,4 +972,59 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = env::temp_dir().join(format!("zdge-setup-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn only_empty_or_zdge_folders_are_wiped() {
+        let empty = tmp("empty");
+        assert!(owned_dir(&empty));
+        assert!(owned_dir(&empty.join("missing")));
+
+        let other = tmp("other");
+        fs::write(other.join("thesis.docx"), b"x").unwrap();
+        assert!(!owned_dir(&other), "una carpeta con archivos ajenos nunca se vacía");
+        assert!(guard(&other).is_err());
+
+        let zdge = tmp("zdge");
+        fs::write(zdge.join("zdge.py"), b"").unwrap();
+        fs::write(zdge.join("ZDGE.exe"), b"").unwrap();
+        assert!(owned_dir(&zdge));
+
+        assert!(!owned_dir(Path::new(r"C:\")));
+        assert!(!owned_dir(Path::new(r"C:\Windows")));
+        for d in [empty, other, zdge] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn elevated_args_survive_quoting() {
+        assert_eq!(quote_arg("--dir"), "--dir");
+        assert_eq!(quote_arg(r"C:\Mis juegos\"), r#""C:\Mis juegos\\""#);
+        assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_arg(""), r#""""#);
+    }
+
+    #[test]
+    fn same_account_is_not_flagged() {
+        // en el PC de pruebas el proceso y la sesión son la misma cuenta (sin elevar, ni se mira)
+        assert!(other_account().is_none());
+    }
+
+    #[test]
+    fn debug_builds_do_not_ask_for_admin() {
+        // build.rs: el ejecutable de pruebas es asInvoker; si no, este test ni arrancaría (os error 740)
+        assert!(include_str!("../setup.manifest").contains("highestAvailable"));
+    }
 }

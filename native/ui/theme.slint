@@ -12,8 +12,8 @@ import "../fonts/ArchivoDisplay-900.ttf";
 export global Theme {
     out property <color> volt: #d4ff3d;
     out property <color> heat: #ff4d2e;
-    out property <color> ash: #bdbdbd;      // texto secundario: legible sobre negro (antes #a3a3a3)
-    out property <color> graphite: #7d7d7d; // texto apagado (antes #5c5c5c, se perdía)
+    out property <color> ash: #c4c4c4;      // texto secundario: legible sobre negro
+    out property <color> graphite: #9a9a9a; // texto apagado, aún legible (el gris de antes se perdía sobre negro)
     out property <color> paper: #ffffff;
     out property <color> amber: #fcd34d;
 }
@@ -123,12 +123,12 @@ export component Tag inherits Rectangle {
             y: (parent.height - 6px) / 2;
             width: 6px; height: 6px; border-radius: 3px;
             background: root.kind == "volt" ? #000 : root.fg;
-            opacity: root.pulse && Motion.on ? 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
+            opacity: 1; // sin latidos: nada parpadea en la ventana
         }
         Text {
             text: root.text;
             color: root.fg;
-            font-size: 11px; font-weight: 900; letter-spacing: 1.1px;
+            font-size: 13px; font-weight: 900; letter-spacing: 1.1px;
             vertical-alignment: center;
         }
     }
@@ -140,46 +140,163 @@ export component Icon inherits Image {
     colorize: self.tint;
 }
 
-/// Botón fantasma (.btn-ghost): píldora de cristal.
+/// Spinner (LoaderCircle girando).
+export component Spinner inherits Rectangle {
+    in property <color> tint: Theme.ash;
+    width: 16px; height: 16px;
+    Image {
+        width: parent.width; height: parent.height;
+        source: @image-url("icons/loader.svg");
+        colorize: root.tint;
+        transform-rotation: Motion.awake ? (animation-tick() / 1s) * 360deg : 0deg;
+    }
+}
+
+/// Botón secundario: píldora de cristal de 38 px (sm: 32 px). Caja fija; el hover solo aclara el borde.
 export component GhostButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <bool> has-icon: true;
     in property <bool> icon-after: false;
-    in property <length> pad-x: 20px;
-    in property <length> pad-y: 12px;
+    in property <bool> sm: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> busy: false;
+    in property <length> pad-x: root.sm ? 13px : 16px;
+    in property <length> pad-y: 0px;
     callback clicked();
+    height: root.sm ? 32px : 38px;
     border-radius: self.height / 2;
-    background: ta.pressed ? @linear-gradient(180deg, #ffffff10 0%, #ffffff05 100%) : @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
+    property <bool> hot: ta.has-hover && root.enabled && !root.busy;
+    background: root.danger
+        ? (root.hot ? @linear-gradient(180deg, #ff5a3c40 0%, #ff5a3c14 100%) : @linear-gradient(180deg, #ff5a3c29 0%, #ff5a3c0a 100%))
+        : ta.pressed ? @linear-gradient(180deg, #ffffff14 0%, #ffffff05 100%)
+        : root.hot ? @linear-gradient(180deg, #ffffff33 0%, #ffffff0f 100%) : @linear-gradient(180deg, #ffffff1f 0%, #ffffff08 100%);
     border-width: 1px;
-    border-color: ta.has-hover ? #ffffff4d : #ffffff1f;
+    border-color: root.danger ? (root.hot ? #ff5a3c : #ff5a3c80) : root.hot ? #ffffff66 : #ffffff29;
+    animate border-color, background { duration: 150ms; }
     width: lay.preferred-width;
-    height: lay.preferred-height;
-    animate border-color { duration: 200ms; }
+    opacity: root.enabled || root.busy ? 1 : 0.5;
+    property <color> ink: root.danger && !root.hot ? #ffb3a3 : Theme.paper;
     lay := HorizontalLayout {
-        padding-left: root.pad-x; padding-right: root.pad-x;
-        padding-top: root.pad-y; padding-bottom: root.pad-y;
-        spacing: 8px;
-        if root.has-icon && !root.icon-after: Icon { source: root.icon; tint: Theme.paper; y: (parent.height - 16px) / 2; }
-        Text { text: root.text; color: Theme.paper; font-size: 15px; font-weight: 600; vertical-alignment: center; }
-        if root.has-icon && root.icon-after: Icon { source: root.icon; tint: Theme.paper; y: (parent.height - 16px) / 2; }
+        padding-left: root.text == "" ? (root.height - 16px) / 2 : root.pad-x;
+        padding-right: root.text == "" ? (root.height - 16px) / 2 : root.pad-x;
+        spacing: 8px; alignment: center;
+        if root.busy: VerticalLayout { alignment: center; Spinner { tint: Theme.paper; } }
+        if !root.busy && root.has-icon && !root.icon-after: VerticalLayout { alignment: center; Icon { source: root.icon; tint: root.ink; } }
+        if root.text != "": Text { text: root.text; color: root.ink; font-size: root.sm ? 12.5px : 13.5px; font-weight: 700; vertical-alignment: center; }
+        if root.has-icon && root.icon-after: VerticalLayout { alignment: center; Icon { source: root.icon; tint: root.ink; } }
     }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled && !root.busy { root.clicked(); } }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { if root.enabled && !root.busy { root.clicked(); } return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-width: 2px; border-color: Theme.volt; border-radius: self.height / 2; }
+    ta := TouchArea { enabled: root.enabled && !root.busy; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// Enlace terciario: texto lima con flecha. Para ir a otra pantalla, nunca para una acción.
+export component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <bool> arrow: true;
+    callback clicked();
+    width: lay.preferred-width; height: 24px;
+    lay := HorizontalLayout {
+        spacing: 6px; alignment: start;
+        Text { text: root.text; color: ta.has-hover ? #e6ff8a : Theme.volt; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+        if root.arrow: VerticalLayout { alignment: center; Icon { source: @image-url("icons/arrow-right.svg"); tint: Theme.volt; width: 14px; height: 14px; } }
+    }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { x: -4px; width: parent.width + 8px; border-width: 2px; border-color: Theme.volt; border-radius: 6px; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-/// Botón principal lima, inclinado (.btn-boost).
+/// Recuadro de icono (38 × 38) con el tono de lo que cuenta: volt (bien), amber (a mirar), heat (problema), dim.
+export component IconBox inherits Rectangle {
+    in property <image> icon;
+    in property <string> tone: "dim";
+    in property <length> size: 38px;
+    width: root.size; height: root.size; border-radius: root.size * 0.29;
+    background: root.tone == "volt" ? #d4ff3d21 : root.tone == "heat" ? #ff5a3c26 : root.tone == "amber" ? #fcd34d21 : #ffffff12;
+    border-width: 1px;
+    border-color: root.tone == "volt" ? #d4ff3d52 : root.tone == "heat" ? #ff5a3c6b : root.tone == "amber" ? #fcd34d61 : #ffffff1f;
+    Icon {
+        source: root.icon; width: root.size * 0.52; height: root.size * 0.52;
+        tint: root.tone == "volt" ? Theme.volt : root.tone == "heat" ? #ff8a70 : root.tone == "amber" ? Theme.amber : Theme.paper;
+    }
+}
+
+/// Veredicto de fluidez: «84 Muy fluido». tone: ok (≥80) · ok2 (≥60) · mid (≥40) · bad. Insignia de esquinas casi
+/// rectas, sin borde: nunca parece un botón (los botones son píldoras o lima inclinado).
+export component VerdictChip inherits Rectangle {
+    in property <int> value;
+    in property <string> label;
+    in property <string> tone: "ok";
+    in property <bool> big: false;
+    height: root.big ? 30px : 24px;
+    width: lay.preferred-width;
+    border-radius: 5px;
+    background: root.tone == "ok" || root.tone == "ok2" ? #d4ff3d1f : root.tone == "mid" ? #fcd34d24 : #ff5a3c29;
+    property <color> box: root.tone == "ok" ? Theme.volt : root.tone == "ok2" ? #d4ff3d59 : root.tone == "mid" ? Theme.amber : #ff6a4d;
+    property <color> ink: root.tone == "ok" || root.tone == "ok2" ? #e6ff8a : root.tone == "mid" ? #ffe28a : #ffb3a3;
+    lay := HorizontalLayout {
+        padding-right: 10px; spacing: 8px;
+        Rectangle {
+            width: max(root.height, num.preferred-width + 12px);
+            border-radius: 5px; background: root.box;
+            num := Text {
+                text: root.value; font-size: root.big ? 13px : 12px; font-weight: 900;
+                color: root.tone == "ok2" ? #f2ffc2 : #000;
+            }
+        }
+        Text { text: root.label; color: root.ink; font-size: root.big ? 13.5px : 12px; font-weight: 700; vertical-alignment: center; }
+    }
+}
+
+/// Botón principal (uno por vista): lima, inclinado, con su luz debajo. Caja fija: pasar el ratón o pulsar no mueve nada.
 export component BoostButton inherits Rectangle {
     in property <string> text;
     in property <bool> busy: false;
+    in property <bool> enabled: true;
+    in property <bool> big: false;
+    in property <bool> arrow: true;
+    in property <image> icon;
+    in property <bool> has-icon: false;
     callback clicked();
-    height: 52px;
+    height: root.big ? 52px : 44px;
     width: lay.preferred-width;
     property <float> w: self.width / 1px;
     property <float> h: self.height / 1px;
+    property <bool> live: root.enabled && !root.busy;
+    // la luz: un rectángulo dentro del paralelogramo que solo deja ver su sombra
+    Rectangle {
+        x: 10px; width: parent.width - 20px; height: parent.height;
+        background: #c6f52e;
+        // resplandor fijo: al pasar el ratón cambia el relleno del botón, no la luz. Cambiarla (y animarla) hacía
+        // que el renderizador repintara la zona de la sombra como un rectángulo oscuro sobre la tarjeta
+        drop-shadow-color: root.live ? #d4ff3d59 : transparent;
+        drop-shadow-blur: 18px;
+    }
     Path {
         x: 0; y: 0; width: root.width; height: root.height;
         viewbox-width: root.w; viewbox-height: root.h;
-        fill: @linear-gradient(180deg, #e6ff7a 0%, #d4ff3d 45%, #b5ea12 100%);
+        fill: ta.pressed ? @linear-gradient(180deg, #dcf57a 0%, #c2ec2e 48%, #98c808 100%)
+            : ta.has-hover && root.live ? @linear-gradient(180deg, #f4ffb4 0%, #dcff5a 48%, #b4e814 100%)
+            : @linear-gradient(180deg, #eeff9a 0%, #d4ff3d 48%, #a9dc0a 100%);
         MoveTo { x: 10; y: 0; }
         LineTo { x: root.w; y: 0; }
         LineTo { x: root.w - 10; y: root.h; }
@@ -187,16 +304,32 @@ export component BoostButton inherits Rectangle {
         Close { }
     }
     lay := HorizontalLayout {
-        padding-left: 30px; padding-right: 30px;
-        spacing: 10px;
-        Text { text: root.text; color: #000; font-size: 16px; font-weight: 900; vertical-alignment: center; }
-        Image {
-            source: @image-url("icons/arrow-right.svg");
-            colorize: #000; width: 20px; height: 20px; y: (parent.height - 20px) / 2;
+        padding-left: root.big ? 30px : 24px; padding-right: root.big ? 30px : 24px;
+        spacing: 10px; alignment: center;
+        if root.busy: VerticalLayout { alignment: center; Spinner { tint: #050505; } }
+        if !root.busy && root.has-icon: VerticalLayout { alignment: center; Icon { source: root.icon; tint: #050505; width: 18px; height: 18px; } }
+        Text {
+            text: root.text; color: #050505; vertical-alignment: center;
+            font-family: "Archivo"; font-size: root.big ? 16.5px : 15px; font-weight: 800;
+        }
+        if root.arrow && !root.busy: VerticalLayout {
+            alignment: center;
+            Image { source: @image-url("icons/arrow-right.svg"); colorize: #050505; width: 18px; height: 18px; }
         }
     }
-    opacity: root.busy ? 0.6 : (ta.pressed ? 0.85 : 1);
-    ta := TouchArea { mouse-cursor: pointer; clicked => { if !root.busy { root.clicked(); } } }
+    opacity: !root.enabled && !root.busy ? 0.5 : 1;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.live { root.clicked(); } }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { if root.enabled && !root.busy { root.clicked(); } return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-width: 2px; border-color: Theme.paper; border-radius: 4px; }
+    ta := TouchArea { enabled: root.live; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 /// La marca de ZDGE: tres carriles; el del juego (lima) cruza en diagonal (logo.jsx).
@@ -218,8 +351,9 @@ export component Mark inherits Rectangle {
 /// Solo pide fotogramas mientras gira; quieto («off») no redibuja nada.
 export component Rotor inherits Rectangle {
     in property <string> mode: "ready";
+    in property <bool> still: false; // quieto: el color dice el estado y no se pide ni un fotograma (cabecera)
     property <duration> spin: root.mode == "spinup" ? 0.8s : root.mode == "active" ? 1.8s : root.mode == "warn" ? 20s : 9s;
-    property <float> turns: root.mode == "off" || !Motion.on ? 0 : animation-tick() / root.spin;
+    property <float> turns: root.mode == "off" || root.still || !Motion.on ? 0 : animation-tick() / root.spin;
     property <string> tone: root.mode == "warn" ? "heat" : "volt";
     width: 160px; height: 160px;
     // encendiéndose: halo lima que late, como el instalador mientras trabaja
@@ -227,7 +361,7 @@ export component Rotor inherits Rectangle {
         width: root.width * 1.5; height: self.width;
         border-radius: self.width / 2;
         background: @radial-gradient(circle, #d4ff3d40 0%, #d4ff3d14 45%, #d4ff3d00 70%);
-        opacity: root.mode == "spinup" ? 0.55 + 0.45 * Math.sin(root.turns * 0.9 * 360deg) : 0;
+        opacity: root.mode == "spinup" && !root.still ? 0.55 + 0.45 * Math.sin(root.turns * 0.9 * 360deg) : 0;
         animate opacity { duration: 300ms; }
     }
     Image {
@@ -284,122 +418,74 @@ export component Spark inherits Rectangle {
     }
 }
 
-export component Readout inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <string> unit;
-    in property <bool> warn: false;
-    in property <bool> first: false;
-    height: 50px;
-    if !root.first: Rectangle { y: 0; height: 1px; background: #ffffff12; }
-    HorizontalLayout {
-        alignment: space-between;
-        Text { text: root.label; color: Theme.ash; font-size: 14px; vertical-alignment: center; }
-        HorizontalLayout {
-            spacing: 6px;
-            Text { text: root.value; color: root.warn ? Theme.amber : Theme.paper; font-size: 24px; font-weight: 700; vertical-alignment: center; horizontal-alignment: right; }
-            Text { text: root.unit; color: Theme.ash; font-size: 12px; width: 32px; vertical-alignment: center; }
-        }
-    }
-}
 
+/// Una pestaña de la barra lateral: icono y su nombre debajo (nada se esconde). La activa: tinte lima, borde y raya.
 export component NavItem inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <bool> current;
     callback clicked();
-    height: 40px;
-    border-radius: 12px;
-    background: root.current ? @linear-gradient(180deg, #ffffff1f 0%, #ffffff0a 100%) : (ta.has-hover ? #ffffff0a : transparent);
-    border-width: root.current ? 1px : 0;
-    border-color: #ffffff1a;
-    animate background { duration: 250ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    HorizontalLayout {
-        padding-left: 12px; padding-right: 12px; spacing: 12px;
-        Icon { source: root.icon; tint: root.current ? Theme.paper : Theme.ash; y: 12px; }
-        Text { text: root.text; color: root.current ? Theme.paper : Theme.ash; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+    width: 72px; height: 58px;
+    border-radius: 14px;
+    background: root.current ? @linear-gradient(180deg, #d4ff3d29 0%, #d4ff3d0a 100%) : (ta.has-hover ? #ffffff0d : transparent);
+    border-width: 1px;
+    border-color: root.current ? #d4ff3d47 : transparent;
+    animate background { duration: 150ms; }
+    if root.current: Rectangle {
+        x: -6px; y: 16px; width: 3px; height: parent.height - 32px; border-radius: 1.5px;
+        background: Theme.volt;
+        drop-shadow-color: #d4ff3dcc; drop-shadow-blur: 8px;
     }
+    VerticalLayout {
+        alignment: center; spacing: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Icon { source: root.icon; width: 22px; height: 22px; tint: root.current ? Theme.volt : ta.has-hover ? Theme.paper : Theme.graphite; }
+        }
+        Text {
+            text: root.text; horizontal-alignment: center;
+            color: root.current || ta.has-hover ? Theme.paper : Theme.graphite;
+            font-size: 10.5px; font-weight: 700;
+        }
+    }
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.clicked(); }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { border-width: 2px; border-color: Theme.volt; border-radius: root.border-radius; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 export component WinButton inherits Rectangle {
     in property <string> kind; // min, max, close
     callback clicked();
-    width: 32px; height: 32px; border-radius: 8px;
+    width: 30px; height: 30px; border-radius: 8px;
     background: ta.has-hover ? (root.kind == "close" ? Theme.heat : #ffffff1a) : transparent;
     property <color> ink: ta.has-hover ? Theme.paper : Theme.ash;
     if root.kind == "min": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: root.ink; stroke-width: 1.4px; commands: "M1 5h8"; }
     if root.kind == "max": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: root.ink; stroke-width: 1.3px; commands: "M1.2 1.2h7.6v7.6h-7.6z"; }
     if root.kind == "close": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: root.ink; stroke-width: 1.4px; commands: "M1.5 1.5l7 7M8.5 1.5l-7 7"; }
+    accessible-role: button;
+    accessible-label: root.kind == "close" ? "Cerrar / Close" : root.kind == "max" ? "Maximizar / Maximize" : "Minimizar / Minimize";
+    accessible-action-default => { root.clicked(); }
+    // teclado: Tab llega aquí; Espacio o Intro lo pulsan. El borde lima dice dónde estás.
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { border-width: 2px; border-color: Theme.volt; border-radius: root.border-radius; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-/// El texto del hero (home.jsx): etiqueta, titular inclinado, explicación, chips, botones y avisos.
-export component HeroCopy inherits VerticalLayout {
-    in property <string> badge-text;
-    in property <string> badge-kind;
-    in property <bool> live;
-    in property <string> title;
-    in property <length> title-size: 44px;
-    in property <string> lead;
-    in property <[string]> chips;
-    in property <string> mode;
-    in property <bool> busy;
-    in property <string> note;
-    in property <bool> show-outdated;
-    callback run(string);
-    callback go(string);
-    callback scan();
-    alignment: start;
-    spacing: 0;
-    HorizontalLayout { alignment: start; Tag { text: root.badge-text; kind: root.badge-kind; dot: true; pulse: root.live; } }
-    Rectangle { height: 20px; }
-    Text { text: root.title; font-family: "Archivo Display"; font-size: root.title-size; color: Theme.paper; wrap: word-wrap; letter-spacing: -1px; }
-    if root.lead != "": Rectangle { height: 16px; }
-    if root.lead != "": Text { text: root.lead; color: Theme.ash; font-size: 15px; wrap: word-wrap; max-width: 560px; }
-    if root.chips.length > 0: Rectangle { height: 24px; }
-    if root.chips.length > 0: HorizontalLayout {
-        spacing: 8px; alignment: start;
-        for c in root.chips: Tag { text: c; kind: "dim"; }
-    }
-    Rectangle { height: 32px; }
-    HorizontalLayout {
-        spacing: 12px; alignment: start;
-        if root.mode == "setup" || root.mode == "stopped": BoostButton {
-            text: root.mode == "stopped" ? L.t("Start Game Mode", "Arrancar Game Mode") : L.t("Activate Game Mode", "Activar Game Mode");
-            busy: root.busy;
-            clicked => { root.run("gm_install"); }
-        }
-        if root.mode == "off": BoostButton {
-            text: L.t("Turn Game Mode on", "Encender Game Mode");
-            busy: root.busy;
-            clicked => { root.run("gm_power_on"); }
-        }
-        if root.mode == "ready" || root.mode == "active" || root.mode == "starting": GhostButton {
-            text: L.t("Turn off", "Apagar"); icon: @image-url("icons/power.svg");
-            clicked => { root.run("gm_power_off"); }
-        }
-        GhostButton {
-            text: L.t("Game Mode settings", "Ajustes de Game Mode"); icon: @image-url("icons/sliders.svg");
-            clicked => { root.go("game-mode"); }
-        }
-        if root.mode != "active": GhostButton {
-            text: L.t("Check my PC", "Revisar mi PC"); icon: @image-url("icons/scan-search.svg");
-            clicked => { root.scan(); }
-        }
-    }
-    if root.show-outdated: Rectangle { height: 20px; }
-    if root.show-outdated: Text {
-        text: L.t("ZDGE was updated. The new version takes effect as soon as you finish this match.", "ZDGE se actualizó. Lo nuevo empezará a funcionar en cuanto termines esta partida.");
-        color: Theme.ash; font-size: 14px; wrap: word-wrap; max-width: 576px;
-    }
-    if root.note != "": Rectangle { height: 20px; }
-    if root.note != "": HorizontalLayout {
-        spacing: 8px; alignment: start;
-        Icon { source: @image-url("icons/warn.svg"); y: 2px; }
-        Text { text: root.note; color: Theme.ash; font-size: 14px; wrap: word-wrap; max-width: 560px; }
-    }
-}
 
 
 // ---------------------------------------------------------------- más piezas comunes (ghost.css / boost.css)
@@ -415,8 +501,9 @@ export component Surface inherits Rectangle {
     in property <bool> selected: false;
     border-radius: 16px;
     background: @linear-gradient(180deg, #1c1c1c8c 0%, #0c0c0c80 55%, #05050599 100%);
+    // elegido = lima, como la pestaña activa del lateral y la tarjeta del juego destacado (antes, blanco)
     border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? #ffffff99 : #ffffff14;
+    border-color: root.selected ? #d4ff3d99 : #ffffff14;
     Rectangle {
         x: root.border-radius / 2; y: 0; width: parent.width - root.border-radius; height: 1px;
         background: #ffffff24;
@@ -434,19 +521,8 @@ export component Soft inherits Rectangle {
     @children
 }
 
-/// Spinner (LoaderCircle girando).
-export component Spinner inherits Rectangle {
-    in property <color> tint: Theme.ash;
-    width: 16px; height: 16px;
-    Image {
-        width: parent.width; height: parent.height;
-        source: @image-url("icons/loader.svg");
-        colorize: root.tint;
-        transform-rotation: Motion.awake ? (animation-tick() / 1s) * 360deg : 0deg;
-    }
-}
 
-/// Botón blanco sólido (.btn-solid).
+/// La acción principal de un bloque (antes una píldora blanca): el mismo botón lima que BoostButton, sin flecha.
 export component SolidButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
@@ -456,76 +532,80 @@ export component SolidButton inherits Rectangle {
     in property <length> pad-x: 24px;
     in property <length> pad-y: 13px;
     callback clicked();
-    border-radius: self.height / 2;
-    background: @linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%);
-    width: lay.preferred-width;
-    height: lay.preferred-height;
-    opacity: !root.enabled ? 0.5 : ta.pressed ? 0.85 : 1;
-    lay := HorizontalLayout {
-        padding-left: root.pad-x; padding-right: root.pad-x; padding-top: root.pad-y; padding-bottom: root.pad-y;
-        spacing: 8px;
-        if root.busy: VerticalLayout { alignment: center; Spinner { tint: #000; } }
-        if !root.busy && root.has-icon: VerticalLayout { alignment: center; Icon { source: root.icon; tint: #000; } }
-        Text { text: root.text; color: #000; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+    height: 44px;
+    width: b.preferred-width;
+    b := BoostButton {
+        width: root.width; height: root.height;
+        text: root.text; icon: root.icon; has-icon: root.has-icon; busy: root.busy; enabled: root.enabled; arrow: false;
+        clicked => { root.clicked(); }
     }
-    ta := TouchArea { enabled: root.enabled && !root.busy; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-/// Píldora fantasma pequeña (btn btn-ghost px-4 py-2 text-sm), con icono opcional y estado desactivado.
+
+/// Botón secundario pequeño (32 px): el GhostButton sm, con el icono opcional de antes.
 export component SmallGhost inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <bool> busy: false;
     in property <bool> enabled: true;
+    in property <bool> danger: false;
     callback clicked();
-    border-radius: self.height / 2;
-    background: @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
-    border-width: 1px;
-    border-color: ta.has-hover && root.enabled ? #ffffff4d : #ffffff1f;
-    width: lay.preferred-width;
-    height: lay.preferred-height;
-    opacity: root.enabled ? 1 : 0.5;
-    lay := HorizontalLayout {
-        padding-left: root.text == "" ? 10px : 16px; padding-right: root.text == "" ? 10px : 16px;
-        padding-top: 8px; padding-bottom: 8px; spacing: 8px;
-        if root.busy: VerticalLayout { alignment: center; Spinner { tint: Theme.paper; } }
-        if !root.busy && root.has-icon: VerticalLayout { alignment: center; Icon { source: root.icon; tint: Theme.paper; } }
-        if root.text != "": Text { text: root.text; color: Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+    height: 32px;
+    width: g.preferred-width;
+    g := GhostButton {
+        width: root.width; sm: true;
+        text: root.text; icon: root.icon; has-icon: root.has-icon; busy: root.busy; enabled: root.enabled; danger: root.danger;
+        clicked => { root.clicked(); }
     }
-    ta := TouchArea { enabled: root.enabled && !root.busy; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-/// Botón rojo de acción destructiva confirmada (.btn-danger).
+/// Confirmar algo que no se deshace (desinstalar, borrar): contorno rojo, solo dentro de la confirmación.
 export component DangerButton inherits Rectangle {
     in property <string> text;
     callback clicked();
-    border-radius: 10px;
-    background: ta.has-hover ? #ff6a50 : Theme.heat;
-    width: lay.preferred-width; height: lay.preferred-height;
-    lay := HorizontalLayout {
-        padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 8px;
-        Text { text: root.text; color: #fff; font-size: 14px; font-weight: 700; }
+    height: 38px;
+    width: g.preferred-width;
+    g := GhostButton {
+        width: root.width; danger: true; has-icon: false; text: root.text;
+        clicked => { root.clicked(); }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-/// Interruptor (.switch): píldora oscura; encendida, lima con el botón a la derecha.
+/// Interruptor (48 × 28): encendido, lima con su luz y el botón negro a la derecha.
 export component Switch inherits Rectangle {
     in property <bool> on;
+    in property <string> label: "Game Mode";
+    in property <bool> enabled: true;
     callback toggled(bool);
-    width: 48px; height: 26px; border-radius: 13px;
-    background: root.on ? Theme.volt : #0000008c;
-    border-width: 1px; border-color: root.on ? Theme.volt : #ffffff1f;
+    width: 48px; height: 28px; border-radius: 14px;
+    background: root.on ? Theme.volt : (ta.has-hover && root.enabled ? #ffffff3d : #ffffff2e);
+    drop-shadow-color: root.on ? #d4ff3d66 : transparent; drop-shadow-blur: 14px;
+    opacity: root.enabled ? 1 : 0.45;
     animate background { duration: 200ms; }
     Rectangle {
-        x: root.on ? parent.width - self.width - 4px : 4px;
+        x: root.on ? parent.width - self.width - 3px : 3px;
         y: (parent.height - self.height) / 2;
-        width: 18px; height: 18px; border-radius: 9px;
-        background: root.on ? @linear-gradient(180deg, #1a1a1a 0%, #000000 100%) : @linear-gradient(180deg, #d4d4d4 0%, #8f8f8f 100%);
-        animate x { duration: 250ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        width: 22px; height: 22px; border-radius: 11px;
+        background: root.on ? #0a0a0a : #ffffff;
+        animate x { duration: 200ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        animate background { duration: 200ms; }
     }
-    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.toggled(!root.on); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.toggled(!root.on); return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-width: 2px; border-color: Theme.paper; border-radius: self.height / 2; }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
 }
 
 /// Casilla (.check).
@@ -554,8 +634,8 @@ export component Gauge inherits Rectangle {
     }
     Rectangle {
         x: 0; height: parent.height; clip: true;
-        width: parent.width * clamp(root.pulse && root.value <= 0 ? 1 : root.value, 0, 1);
-        opacity: root.pulse && Motion.awake ? 0.45 + 0.55 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
+        width: parent.width * clamp(root.value, 0, 1);
+        opacity: root.pulse && root.value <= 0 ? 0.35 : 1; // aún sin valor: la barra tenue y quieta
         animate width { duration: 600ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
         Rectangle {
             x: 0; width: root.width;
@@ -576,10 +656,11 @@ export component Progress inherits Rectangle {
     }
 }
 
-/// Título grande de página (display-x text-5xl, inclinado).
+/// Título grande: Archivo ancho, negro e inclinado, en mayúsculas (lo de dentro del juego no compite con él).
 export component PageTitle inherits Text {
-    font-family: "Archivo Display"; font-size: 48px; color: Theme.paper; wrap: word-wrap;
-    letter-spacing: -1.2px;
+    font-family: "Archivo Expanded"; font-weight: 900; font-italic: true;
+    font-size: 40px; color: Theme.paper; wrap: no-wrap;
+    letter-spacing: -0.8px;
 }
 
 /// Entradilla (.lead).
@@ -602,6 +683,7 @@ export component AppIcon inherits Rectangle {
     in property <image> source;
     in property <bool> has: false;
     width: 40px; height: 40px;
+    // la imagen ya trae su forma (esquinas redondeadas o recortada al dibujo: app.rs, shape_icon)
     if root.has: Image { width: parent.width; height: parent.height; source: root.source; image-fit: contain; }
     if !root.has: Rectangle {
         border-radius: 12px;
@@ -616,9 +698,9 @@ export component FeatureIcon inherits Rectangle {
     in property <image> icon;
     in property <bool> on;
     width: 48px; height: 48px; border-radius: 16px;
-    background: root.on ? @linear-gradient(180deg, #ffffff 0%, #e4e4e4 100%) : @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
-    border-width: root.on ? 0 : 1px; border-color: #ffffff1a;
-    Icon { source: root.icon; width: 24px; height: 24px; tint: root.on ? #000 : Theme.ash; }
+    background: root.on ? #d4ff3d21 : @linear-gradient(180deg, #ffffff1a 0%, #ffffff08 100%);
+    border-width: 1px; border-color: root.on ? #d4ff3d52 : #ffffff1a;
+    Icon { source: root.icon; width: 24px; height: 24px; tint: root.on ? Theme.volt : Theme.ash; }
 }
 
 /// Etiqueta redonda gris (rounded-full bg-white/10 px-2 text-xs).
@@ -626,23 +708,19 @@ export component Badge inherits Rectangle {
     in property <string> text;
     border-radius: self.height / 2; background: #ffffff1a;
     width: t.preferred-width + 16px; height: t.preferred-height + 4px;
-    t := Text { text: root.text; color: Theme.ash; font-size: 12px; }
+    t := Text { text: root.text; color: Theme.ash; font-size: 13px; }
 }
 
-/// Fluidez: «80 Muy fluido» en blanco (o ámbar si va mal).
+/// Fluidez: «80 Muy fluido», con el color de su nota (VerdictChip). amber se queda por compatibilidad.
 export component FluidezBadge inherits Rectangle {
     in property <int> value;
     in property <string> label;
     in property <bool> amber;
     in property <bool> big: false;
-    border-radius: self.height / 2;
-    background: root.amber ? Theme.amber : Theme.paper;
-    width: lay.preferred-width; height: lay.preferred-height;
-    lay := HorizontalLayout {
-        padding-left: root.big ? 12px : 8px; padding-right: root.big ? 12px : 8px;
-        padding-top: root.big ? 6px : 4px; padding-bottom: root.big ? 6px : 4px; spacing: 6px;
-        Text { text: root.value; color: #000; font-weight: 700; font-size: root.big ? 14px : 12px; }
-        Text { text: root.label; color: #000; font-size: root.big ? 14px : 12px; }
+    width: v.preferred-width; height: v.preferred-height;
+    v := VerdictChip {
+        value: root.value; label: root.label; big: root.big;
+        tone: root.value >= 80 ? "ok" : root.value >= 60 ? "ok2" : root.value >= 40 ? "mid" : "bad";
     }
 }
 
@@ -659,11 +737,21 @@ export component Segmented inherits Rectangle {
         background: Theme.paper;
         animate x { duration: 250ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
     }
+    accessible-role: tab-list;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow && root.current > 0 { root.picked(root.current - 1); return accept; }
+            if e.text == Key.RightArrow && root.current < root.options.length - 1 { root.picked(root.current + 1); return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle { border-width: 2px; border-color: Theme.volt; border-radius: root.border-radius; }
     for o[i] in root.options: Text {
         x: 3px + i * root.seg; width: root.seg; height: parent.height;
         text: o; horizontal-alignment: center; vertical-alignment: center;
-        font-size: 12px; font-weight: 700; color: i == root.current ? #000 : Theme.ash;
-        TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
+        font-size: 13px; font-weight: 700; color: i == root.current ? #000 : sta.has-hover ? Theme.paper : Theme.ash;
+        accessible-role: tab; accessible-label: o; accessible-item-selectable: true; accessible-item-selected: i == root.current;
+        sta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
     }
 }
 

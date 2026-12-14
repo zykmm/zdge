@@ -50,7 +50,7 @@ or windowed. No session report is needed for this one.
 Tests need no administrator rights and change nothing on the system:
 
 ```powershell
-python -m unittest test_zdge test_release
+python -m unittest test_zdge test_release test_hardening
 ```
 
 `test_zdge` covers the engine (noise attribution, game mode, metrics, pacing);
@@ -143,7 +143,7 @@ bordes o en ventana. Para esto no hace falta informe de sesión.
 Las pruebas no requieren administrador y no cambian nada del sistema:
 
 ```powershell
-python -m unittest test_zdge test_release
+python -m unittest test_zdge test_release test_hardening
 ```
 
 `test_zdge` cubre el motor (atribución de ruido, modo juego, métricas, pacing);

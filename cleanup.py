@@ -191,11 +191,74 @@ def _scan_dir(key: str, d: str, now: float, min_age_s: float) -> tuple[list[tupl
     return files, subdirs
 
 
+# ---------------------------------------------------------------- borrar sin salir nunca de la carpeta elegida
+# Borrar por ruta tiene una carrera: entre listar y borrar, otro programa puede cambiar una subcarpeta por una unión de
+# directorio y el borrado (con administrador en C:\Windows\Temp) acabaría en otra parte del disco. Así que cada archivo
+# se abre sin seguir enlaces, se comprueba dónde está DE VERDAD (la ruta final del handle abierto) y se borra por su
+# handle: lo que se borra es exactamente lo que se comprobó.
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.HANDLE]
+_k32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+_k32.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+_k32.SetFileInformationByHandle.restype = wintypes.BOOL
+_k32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_INVALID = wintypes.HANDLE(-1).value
+_DELETE, _READ_ATTR, _SHARE_ALL, _OPEN_EXISTING = 0x00010000, 0x80, 0x7, 3
+_NO_FOLLOW = 0x00200000 | 0x02000000  # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS (también carpetas)
+
+
+def _open(path: str, access: int) -> int | None:
+    h = _k32.CreateFileW(path, access, _SHARE_ALL, None, _OPEN_EXISTING, _NO_FOLLOW, None)
+    return None if not h or h == _INVALID else h
+
+
+def _final(h: int) -> str:
+    buf = ctypes.create_unicode_buffer(1024)
+    n = _k32.GetFinalPathNameByHandleW(h, buf, 1024, 0)
+    return buf.value.lower() if 0 < n < 1024 else ""
+
+
+def real_root(root: Path) -> str:
+    r"""Ruta final de la carpeta raíz (con \\?\ delante, como la devuelve Windows), o "" si no se puede abrir."""
+    h = _open(str(root), _READ_ATTR)
+    if h is None:
+        return ""
+    try:
+        return _final(h)
+    finally:
+        _k32.CloseHandle(h)
+
+
+def safe_remove(path: str, root_final: str) -> bool:
+    """Borra un archivo (o una carpeta vacía) solo si su handle abierto está dentro de root_final."""
+    if not root_final:
+        return False
+    h = _open(path, _DELETE | _READ_ATTR)
+    if h is None:
+        return False
+    try:
+        if not _final(h).startswith(root_final.rstrip("\\") + "\\"):
+            return False  # lo abierto ya no está dentro de la carpeta elegida: no se toca
+        flags = wintypes.DWORD(0x1 | 0x2 | 0x10)  # DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+        if _k32.SetFileInformationByHandle(h, 21, ctypes.byref(flags), 4):  # FileDispositionInfoEx (Win10 1809+)
+            return True
+        legacy = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile
+        return bool(_k32.SetFileInformationByHandle(h, 4, ctypes.byref(legacy), 1))
+    finally:
+        _k32.CloseHandle(h)
+
+
 def _delete_tree(key: str, root: Path, min_age_s: float, on_batch, threads: int = 12) -> None:
     """Borra lo borrable bajo root repartiendo por carpetas: cada tarea lista una carpeta, borra sus archivos y encola
     sus subcarpetas. Unas 2,5 veces más rápido que una tarea por archivo con un solo hilo recorriendo (medido con
     60.000 archivos). on_batch(borrados, bytes, errores, bytes_procesados) se llama cada pocos archivos."""
     now = time.time()
+    base = real_root(root)
+    if not base:
+        return
     lock = threading.Lock()
     left = [1]
     finished = threading.Event()
@@ -210,11 +273,10 @@ def _delete_tree(key: str, root: Path, min_age_s: float, on_batch, threads: int 
                 ex.submit(task, sd)
             n = b = er = seen = 0
             for i, (f, sz) in enumerate(files, 1):
-                try:
-                    os.unlink(f)
+                if safe_remove(f, base):
                     n += 1
                     b += sz
-                except OSError:
+                else:
                     er += 1
                 seen += sz
                 if i % 64 == 0:
@@ -373,11 +435,11 @@ def apply(items: list[dict], min_age_hours: float = MIN_AGE_HOURS, progress=None
 
             _delete_tree(key, root, min_age_hours * 3600, batch)
             # subcarpetas que hayan quedado vacías, de dentro afuera; la raíz nunca
+            base = real_root(root)
             for dirpath, _d2, _f in sorted(os.walk(root, followlinks=False), key=lambda w: -len(w[0])):
                 d = Path(dirpath)
                 if d != root and not _is_link(d):
-                    with contextlib.suppress(OSError):
-                        d.rmdir()
+                    safe_remove(str(d), base)  # solo se borra si está vacía (y dentro de la raíz de verdad)
     if "recycle_bin" in wanted and admin is not True:
         size, n = _recycle_bin()
         if _empty_recycle_bin():

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.3.1 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.3.1-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Download ZDGE 1.3.2 for Windows 11" src="https://img.shields.io/badge/download-ZDGE%201.3.2-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-000?style=flat-square&labelColor=000" />
   <img alt="Every change is reversible" src="https://img.shields.io/badge/changes-reversible-000?style=flat-square&labelColor=000" />
@@ -160,12 +160,12 @@ the highest one your PC holds for 99 % of frames, below your monitor's VRR ceili
 
 ## Install
 
-**Easiest:** download [`ZDGE-1.3.1-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
+**Easiest:** download [`ZDGE-1.3.2-setup.exe`](https://github.com/zykmm/zdge/releases/latest) from the
 [latest release](https://github.com/zykmm/zdge/releases/latest) and run it. Accept the one Windows prompt: the
 installer puts ZDGE in `C:\Program Files\ZDGE`, where only an administrator can change the code the engine runs,
 registers Game Mode and leaves it on. Your sessions and settings live in `%LOCALAPPDATA%\ZDGE`. Python is bundled,
 so you do not need Git, Node or Rust. To remove it: Settings > Apps > Installed apps > ZDGE > Uninstall; any active
-session is restored first. A portable `ZDGE-1.3.1-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
+session is restored first. A portable `ZDGE-1.3.2-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="The ZDGE installer: a frameless, see-through window with a spinning rotor, the ZDGE Game Booster title and a lime Install button" width="70%" />
@@ -212,7 +212,7 @@ python zdge.py bench a.csv b.csv  # A/B test with 95 % confidence intervals
 python zdge.py bench --timer      # timer resolution at which Sleep(1) wakes most precisely (--apply, --undo)
 python zdge.py dpc                # which driver steals the most CPU with DPCs and ISRs (ETW, admin)
 python zdge.py irq --tune-gpu     # pick the GPU interrupt CPU from your own sessions (--tune-status, --tune-stop)
-python -m unittest test_zdge test_release  # tests, no admin needed
+python -m unittest test_zdge test_release test_hardening  # tests, no admin needed
 ```
 
 To test a tweak, play the same route twice before and twice after, then run `bench`. If the confidence interval
@@ -222,9 +222,11 @@ crosses zero, the tweak does nothing you can prove: revert it.
 
 - **Pause, don't disable.** Windows 11 re-enables what you disable. Services are stopped for the session and started
   again after it, never reconfigured.
-- **Third-party software only.** Nothing under `C:\Windows` is moved: shifting audiodg, dwm or csrss causes audio
-  dropouts and stutter.
-- **Wait for the anti-cheat.** Nothing is paused until 45 seconds after the game starts.
+- **Third-party processes only.** No process under `C:\Windows` is moved to other cores, lowered or frozen: shifting
+  audiodg, dwm or csrss causes audio dropouts and stutter. The exception is a fixed list of Windows *services*
+  (search indexer, Windows Update, telemetry, diagnostics and similar, listed in `gamemode.py`), which are stopped
+  for the match and started again after it. Network, audio, security and anti-cheat services are never stopped.
+- **Wait for the anti-cheat.** No app is frozen and no service is stopped until 45 seconds after the game starts. Until then background apps are only moved to the efficiency cores.
 - **Back off when Windows insists.** If Windows restarts a service three times in one session, ZDGE leaves it alone.
 - **Never guess a number.** Caps, cores and culprits come from measurements on your PC, with the data shown.
 

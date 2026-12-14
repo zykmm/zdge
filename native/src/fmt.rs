@@ -124,6 +124,21 @@ pub fn fmt_date_time(t: f64, en: bool) -> String {
     format!("{}, {}", fmt_date(t, en), fmt_time(t, en, false))
 }
 
+/// «Hoy 15:06», «Ayer 22:03» o «11 dic, 22:03»: lo que se lee de un vistazo en una lista de partidas.
+pub fn fmt_when(t: f64, en: bool) -> String {
+    let Some(d) = local(t) else { return String::new() };
+    let today = Local::now().date_naive();
+    let day = d.date_naive();
+    let time = fmt_time(t, en, false);
+    if day == today {
+        format!("{} {time}", if en { "Today" } else { "Hoy" })
+    } else if today.pred_opt() == Some(day) {
+        format!("{} {time}", if en { "Yesterday" } else { "Ayer" })
+    } else {
+        fmt_date_time(t, en)
+    }
+}
+
 pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }

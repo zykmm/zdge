@@ -34,12 +34,15 @@ PM_API = "https://api.github.com/repos/GameTechDev/PresentMon/releases/latest"
 
 
 def _signer(path: Path) -> tuple[str, str]:
-    """(estado Authenticode, firmante) vía Get-AuthenticodeSignature."""
-    ps = (f"$s=Get-AuthenticodeSignature -LiteralPath '{path}'; "
+    """(estado Authenticode, firmante) vía Get-AuthenticodeSignature. La ruta va en una variable de entorno y nunca
+    dentro del texto del comando: un nombre de archivo con comillas no puede inyectar órdenes (el motor corre con
+    administrador)."""
+    ps = ("$s=Get-AuthenticodeSignature -LiteralPath $env:ZDGE_SIG_PATH; "
           "\"$($s.Status)|$($s.SignerCertificate.Subject)\"")
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
-                             text=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=60).stdout.strip()
+                             text=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=60,
+                             env={**os.environ, "ZDGE_SIG_PATH": str(path)}).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         out = ""
     status, _, subject = out.partition("|")
@@ -47,35 +50,79 @@ def _signer(path: Path) -> tuple[str, str]:
 
 
 INTEL_SIGNER = "O=Intel Corporation"
+PM_NAME = re.compile(r"PresentMon-\d+(?:\.\d+){1,3}-x64\.exe", re.I)  # solo nombres de versión: nada de comillas ni ;
+_TRUST: dict[tuple[str, int, int], bool] = {}  # (ruta, tamaño, fecha) -> firma comprobada: PowerShell una vez, no cada partida
 
 
 def _trusted(path: Path) -> bool:
-    status, subject = _signer(path)
-    return status == "Valid" and INTEL_SIGNER in subject
+    try:
+        st = path.stat()
+        key = (str(path).lower(), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return False
+    if key not in _TRUST:
+        status, subject = _signer(path)
+        _TRUST[key] = status == "Valid" and INTEL_SIGNER in subject
+    return _TRUST[key]
+
+
+def _versions(d: Path) -> list[Path]:
+    """PresentMon-x.y.z-x64.exe de la carpeta, de la versión más nueva a la más vieja (por número, no por texto)."""
+    try:
+        found = [p for p in d.iterdir() if PM_NAME.fullmatch(p.name) and p.is_file()]
+    except OSError:
+        return []
+    return sorted(found, key=lambda p: tuple(int(x) for x in re.findall(r"\d+", p.name)), reverse=True)
 
 
 def find_presentmon(dirs: list[Path]) -> list[str]:
     """PresentMon listo para usar. El de la carpeta del programa (la primera) viene en el instalador y solo lo cambia
-    un administrador; el de cualquier otra carpeta se vuelve a comprobar (firma de Intel) antes de cada uso, porque el
-    motor lo lanza con permisos de administrador."""
+    un administrador; el de cualquier otra carpeta (solo sin administrador: paths.tool_dirs) se comprueba (firma de
+    Intel) antes de usarlo."""
     for i, d in enumerate(dirs):
-        for exe in sorted(d.glob("PresentMon-*-x64.exe"), reverse=True):
+        for exe in _versions(d):
             if i == 0 or _trusted(exe):
                 return [str(exe)]
     return []
 
 
-def ensure_presentmon(dirs: list[Path] | Path) -> Path:
-    """Devuelve PresentMon; si no está, descarga la última versión de consola (Intel). Verifica el SHA-256 que publica
-    GitHub y la firma Authenticode de Intel antes de dejarlo en la última carpeta; si algo no cuadra, no lo instala."""
+def _adopt(src_dir: Path | None, tools: Path) -> Path | None:
+    """PresentMon que bajó una versión anterior en la carpeta de datos: se COPIA a la carpeta protegida y se verifica la
+    copia (que ya nadie sin administrador puede cambiar). Así no hay ventana entre comprobar y ejecutar."""
+    if not src_dir or src_dir.resolve() == tools.resolve():
+        return None
+    for exe in _versions(src_dir):
+        staging = tools / ".download"
+        try:
+            staging.mkdir(parents=True, exist_ok=True)
+            tmp = staging / exe.name
+            tmp.write_bytes(exe.read_bytes())
+        except OSError:
+            continue
+        if _trusted(tmp):
+            final = tools / exe.name
+            tmp.replace(final)
+            with contextlib.suppress(OSError):
+                staging.rmdir()
+            return final
+        tmp.unlink(missing_ok=True)
+    return None
+
+
+def ensure_presentmon(dirs: list[Path] | Path, adopt: Path | None = None) -> Path:
+    """Devuelve PresentMon; si no está, adopta el de una versión anterior (adopt, copiado y verificado) o descarga la
+    última versión de consola (Intel). Verifica el SHA-256 que publica GitHub y la firma Authenticode de Intel antes de
+    dejarlo en la última carpeta; si algo no cuadra, no lo instala."""
     dirs = [dirs] if isinstance(dirs, Path) else list(dirs)
     if have := find_presentmon(dirs):
         return Path(have[0])
     tools = dirs[-1]
+    if got := _adopt(adopt, tools):
+        return got
     req = urllib.request.Request(PM_API, headers={"Accept": "application/vnd.github+json", "User-Agent": "zdge"})
     with urllib.request.urlopen(req, timeout=30) as r:
         rel = json.load(r)
-    asset = next((a for a in rel["assets"] if re.fullmatch(r"PresentMon-[\d.]+-x64\.exe", a["name"])), None)
+    asset = next((a for a in rel["assets"] if PM_NAME.fullmatch(a["name"])), None)
     if not asset:
         raise RuntimeError(f"la release {rel.get('tag_name')} no trae PresentMon-x.y.z-x64.exe")
     digest = asset.get("digest") or ""
@@ -106,14 +153,16 @@ def load_frametimes(path: Path) -> list[float]:
     return load_frames(path)[0]
 
 
-def load_frames(path: Path) -> tuple[list[float], dict[str, int], dict[str, list[float]]]:
+def load_frames(path: Path, info: dict | None = None) -> tuple[list[float], dict[str, int], dict[str, list[float]]]:
     """(frametimes, {PresentMode: frames}, {"cpu": MsCPUBusy, "gpu": MsGPUBusy}) de la swapchain con más frames.
-    Las listas de ocupación solo traen los frames con ambos valores (PresentMon 2.x)."""
+    Las listas de ocupación solo traen los frames con ambos valores (PresentMon 2.x).
+    info (opcional) recibe "runtime": la API de esa swapchain según PresentMon (DXGI, D3D9 u Other = OpenGL/Vulkan)."""
+    runtimes: dict[str, dict[str, int]] = {}
     by_chain: dict[str, list[float]] = {}
     modes: dict[str, dict[str, int]] = {}
     busy: dict[str, dict[str, list[float]]] = {}
     with frames.reader(path, [*FT_COLUMNS, "ProcessID", "SwapChainAddress", "PresentMode", "MsCPUBusy",
-                              "MsGPUBusy"]) as reader:  # .csv de PresentMon o la misma captura comprimida (.zcsv)
+                              "MsGPUBusy", "Runtime"]) as reader:  # .csv de PresentMon o la misma captura comprimida (.zcsv)
         col = next((c for c in FT_COLUMNS if c in (reader.fieldnames or [])), None)
         if not col:
             raise ValueError(f"{path}: no hay columna MsBetweenPresents (¿es un CSV de PresentMon?)")
@@ -128,6 +177,9 @@ def load_frames(path: Path) -> tuple[list[float], dict[str, int], dict[str, list
                 m = modes.setdefault(key, {})
                 mode = row.get("PresentMode") or "?"
                 m[mode] = m.get(mode, 0) + 1
+                if info is not None and (rt := row.get("Runtime")):
+                    rr = runtimes.setdefault(key, {})
+                    rr[rt] = rr.get(rt, 0) + 1
                 try:
                     c, g = float(row["MsCPUBusy"]), float(row["MsGPUBusy"])
                 except (KeyError, TypeError, ValueError):
@@ -140,6 +192,8 @@ def load_frames(path: Path) -> tuple[list[float], dict[str, int], dict[str, list
     if not by_chain:
         return [], {}, {"cpu": [], "gpu": []}
     key = max(by_chain, key=lambda k: len(by_chain[k]))
+    if info is not None and runtimes.get(key):
+        info["runtime"] = max(runtimes[key], key=runtimes[key].get)
     return by_chain[key], modes[key], busy.get(key, {"cpu": [], "gpu": []})
 
 
@@ -352,21 +406,57 @@ def metrics(ft: list[float]) -> dict:
             "ft_variance_ms2": statistics.pvariance(ft), "valid": secs >= MIN_VALID_S, "mv": METRICS_VERSION}
 
 
-def analyze(ft: list[float], game: str, segs: list[tuple[float, float, str]] | None = None) -> tuple[dict, dict]:
+AWAY = "away"
+
+
+def without_away(ft: list[float], segs: list[tuple[float, float, str]] | None,
+                 away: list | None) -> list[tuple[float, float, str]] | None:
+    """Los tramos de partida sin los ratos con el juego detrás ([desde ms, hasta ms], hasta None = hasta el final):
+    by_segments ya quita 2 s en cada borde (la transición). Sin log, la partida es toda la captura."""
+    spans = sorted((float(a), float(b) if b is not None else float("inf")) for a, b in (away or []) if b is None or b > a)
+    if not spans:
+        return segs
+    total = sum(ft) + 1
+    out: list[tuple[float, float, str]] = []
+    for a, b, st in (segs or [(0.0, total, matchlog.MATCH)]):
+        if st != matchlog.MATCH:
+            out.append((a, b, st))
+            continue
+        cur = a
+        for x, y in spans:
+            if y <= cur or x >= b:
+                continue
+            if x > cur:
+                out.append((cur, x, st))
+            out.append((max(cur, x), min(b, y), AWAY))
+            cur = min(b, y)
+        if cur < b:
+            out.append((cur, b, st))
+    return out
+
+
+def analyze(ft: list[float], game: str, segs: list[tuple[float, float, str]] | None = None,
+            away: list | None = None) -> tuple[dict, dict]:
     """(selección, sesión entera). Solo un log permite excluir menús/cargas.
 
     Sin log se conserva todo y la segmentación queda sin verificar. Un frame
     largo o una meseta de FPS no demuestran que el jugador estuviera en un menú.
+    away: los ratos con el juego en segundo plano (no cuentan: muchos juegos se limitan solos a 30 FPS ahí).
     """
+    logged = bool(segs)
+    whole = by_segments(ft, segs) if segs else [ft]  # las partidas tal cual (para contarlas: un Alt+Tab no es otra)
+    segs = without_away(ft, segs, away)
     ms = by_segments(ft, segs) if segs else [ft]
     long = pauses(ft)
     m = metrics([x for g in ms for x in g]) | {
         "pauses": 0, "pause_s": 0.0,
         "long_frames": long["pauses"], "long_frames_s": long["pause_s"],
-        "phases": phases(ms), "matches": sum(sum(g) >= MIN_MATCH_S * 1000 for g in ms),
-        "split": "log" if segs else "unverified"}
-    if segs:
-        m["lobby_s"] = round(sum(b - a for a, b, st in segs if st != matchlog.MATCH) / 1000)
+        "phases": phases(ms), "matches": sum(sum(g) >= MIN_MATCH_S * 1000 for g in whole),
+        "split": "log" if logged else "unverified"}
+    if logged:
+        m["lobby_s"] = round(sum(b - a for a, b, st in segs if st not in (matchlog.MATCH, AWAY)) / 1000)
+    if away_ms := sum(b - a for a, b, st in segs or [] if st == AWAY):
+        m["away_s"] = round(away_ms / 1000)
     return m, metrics(ft)
 
 

@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import re
 import subprocess
 import time
 import winreg
@@ -242,9 +243,12 @@ def hibernate(names: list[str], path, skipped: dict[str, str] | None = None) -> 
             skipped[n] = "lo usan " + ", ".join(dep[:3])
             continue
         running.append(n)
-    pending = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []  # lo que wake() no pudo reanudar
+    try:
+        pending = list(paths.read_state(path, []))  # lo que wake() no pudo reanudar
+    except paths.Untrusted:
+        pending = []  # una lista que no escribió el motor elevado no decide qué servicios se arrancan luego
     path.parent.mkdir(parents=True, exist_ok=True)
-    paths.atomic_json(path, sorted({*running, *pending}))
+    paths.write_state(path, sorted({*running, *pending}))
     stopped, failed = [], []
     for n in running:
         (stopped if _run("sc.exe", "stop", n).returncode == 0 else failed).append(n)
@@ -254,29 +258,37 @@ def hibernate(names: list[str], path, skipped: dict[str, str] | None = None) -> 
 def wake_one(path, name: str) -> bool:
     """Arranca uno solo de los servicios que hibernate() detuvo y lo quita del diario. False si no estaba parado
     por ZDGE o no arrancó (en ese caso sigue en el diario y wake() lo reintenta al acabar la partida)."""
-    if not path.exists():
+    try:
+        names = paths.read_state(path)
+    except paths.Untrusted:
         return False
-    names = json.loads(path.read_text(encoding="utf-8"))
-    if name not in names:
+    if not names or name not in names:
         return False
     rc = _run("sc.exe", "start", name).returncode
     if rc not in (0, 1056, 1058, 1060):  # arrancado / ya corría / deshabilitado / no existe
         return False
     rest = [n for n in names if n != name]
     if rest:
-        paths.atomic_json(path, rest)
+        paths.write_state(path, rest)
     else:
-        path.unlink(missing_ok=True)
+        paths.drop_state(path)
     return rc in (0, 1056)
 
 
 def wake(path) -> list[str]:
-    """Arranca de nuevo lo que hibernate() detuvo (también tras un cierre forzado)."""
-    if not path.exists():
+    """Arranca de nuevo lo que hibernate() detuvo (también tras un cierre forzado). Solo servicios que existen y que
+    ZDGE puede tocar: el diario nunca sirve para arrancar cualquier cosa."""
+    try:
+        names = paths.read_state(path)
+    except paths.Untrusted as e:
+        print(f"[restore] {e}")
         return []
-    names = json.loads(path.read_text(encoding="utf-8"))
+    if not names:
+        return []
     ok, failed = [], []
     for n in names:
+        if not isinstance(n, str) or not re.fullmatch(r"[\w.\-]{1,80}", n) or not stoppable(n):
+            continue
         for attempt in range(5):  # tras una sesión corta el servicio aún puede estar en STOP_PENDING
             rc = _run("sc.exe", "start", n).returncode
             if rc in (0, 1056, 1058, 1060):  # arrancado / ya corría / deshabilitado / no existe
@@ -287,10 +299,10 @@ def wake(path) -> list[str]:
         elif rc not in (1058, 1060):
             failed.append(n)
     if failed:  # se reintenta en el próximo arranque de ZDGE
-        paths.atomic_json(path, failed)
+        paths.write_state(path, failed)
         print(f"[!] No se pudieron reanudar ahora: {', '.join(failed)}")
     else:
-        path.unlink()
+        paths.drop_state(path)
     return ok
 
 

@@ -1,14 +1,21 @@
 // Inicio (home.jsx, gains.jsx, effort.jsx): estado de Game Mode, última partida, tu evolución, lo que ZDGE está haciendo,
 // revisión del PC y el PC en directo. GPL-3.0-only.
-import { Theme, L, Motion, Api, Tile, CutPanel, Tag, Icon, GhostButton, Rotor, Mark, Spark, Readout, HeroCopy, SectionTitle, Small,
-         AppIcon, SolidButton, Soft, Spinner, Gauge, Progress, Lead } from "theme.slint";
+import { Theme, L, Motion, Api, Tile, CutPanel, Tag, Icon, GhostButton, BoostButton, Rotor, Mark, SectionTitle, Small,
+         AppIcon, SolidButton, Soft, Spinner, Gauge, Progress, Lead, Switch, LinkText, IconBox, VerdictChip, PageTitle, Warn } from "theme.slint";
 
 export struct Step { icon: string, title: string, value: string, sub: string, bar: float, pulse: bool }
 export struct FeedItem { text: string, time: string, tone: string }
 // state: wait (aún no) | run (comprobándose) | done (con su resultado en tone/text)
 export struct ScanStep { title: string, text: string, tone: string, clean: bool, state: string }
 // state: "" (listo para jugar) | opening | running | error | off (no se puede abrir desde aquí)
-export struct GameTile { title: string, sub: string, icon: image, has-icon: bool, state: string, button: string }
+// glow: el brillo de la tarjeta, hecho con los colores de su icono (ya difuminado: no cuesta nada pintarlo)
+// score/label/tone: el veredicto de su última partida (has-score: hay alguna medida)
+export struct GameTile { title: string, sub: string, icon: image, has-icon: bool, icon-cut: bool, glow: image, state: string, button: string, gm-off: bool,
+    has-score: bool, score: int, label: string, tone: string }
+// una partida en la ficha del juego
+export struct GameSession { when: string, meta: string, score: int, label: string, tone: string, culprit: string, culprit-icon: image, has-culprit-icon: bool }
+// lo que conviene hacer ahora (Inicio, abajo): kind culprit | clean | scan
+export struct Todo { kind: string, title: string, text: string, button: string, app-icon: image, has-app-icon: bool }
 
 export global HomeData {
     in property <string> mode: "loading";
@@ -55,15 +62,33 @@ export global HomeData {
     in property <float> scan-pct;
     in property <string> scan-current;
     in property <[ScanStep]> scan-steps;
+    in property <int> scan-reveal;  // sube en cada «Revisar»: la página baja hasta el panel
     // tu PC ahora
     in property <[Tile]> tiles;
 
     in property <[GameTile]> games;
     in property <string> games-note;
+    in property <[Todo]> todos;
+
+    // la ficha de un juego (al tocar su tarjeta)
+    in property <bool> drawer-open;
+    in property <int> drawer-index: -1;
+    in property <GameTile> drawer-game;
+    in property <string> drawer-store;
+    in property <bool> drawer-gm;          // Game Mode encendido para este juego
+    in property <bool> drawer-gm-ready;    // los ajustes ya llegaron del motor: el interruptor se puede usar
+    in property <string> drawer-gm-text;
+    in property <[GameSession]> drawer-sessions;
+    in property <string> drawer-count;
+    in property <string> drawer-tip;
 
     callback run(string);
     callback play(int);
     callback scan-start();
+    callback open-game(int);
+    callback close-game();
+    callback game-gm(bool);
+    callback game-stats();
 }
 
 export component TileIcon inherits Icon {
@@ -84,7 +109,6 @@ component Activity inherits CutPanel {
                 alignment: center;
                 Rectangle {
                     width: 10px; height: 10px; border-radius: 5px; background: Theme.volt;
-                    opacity: Motion.on ? 0.55 + 0.45 * abs(sin(animation-tick() / 1.2s * 180deg)) : 1;
                 }
             }
             if !HomeData.act-active: VerticalLayout { alignment: center; Icon { source: @image-url("icons/shield-check.svg"); tint: Theme.volt; width: 20px; height: 20px; } }
@@ -108,7 +132,7 @@ component Activity inherits CutPanel {
                         Text { text: s.title; color: Theme.ash; font-size: 14px; overflow: elide; }
                     }
                     Text { text: s.value; color: Theme.paper; font-size: 30px; font-weight: 700; }
-                    Text { text: s.sub; color: Theme.ash; font-size: 12px; overflow: elide; min-height: 20px; }
+                    Text { text: s.sub; color: Theme.ash; font-size: 13px; overflow: elide; min-height: 20px; }
                     Rectangle { height: 16px; }
                     Gauge { value: s.bar; pulse: s.pulse; }
                 }
@@ -117,7 +141,7 @@ component Activity inherits CutPanel {
         if HomeData.act-legacy: HorizontalLayout {
             padding-top: 20px; spacing: 8px; alignment: start;
             VerticalLayout { alignment: center; Icon { source: @image-url("icons/info.svg"); } }
-            Small { text: L.t("The step-by-step list of what ZDGE does will appear when you restart Game Mode after this session.",
+            Small { text: L.t("The step-by-step list of what ZDGE does will appear when you restart Game Mode after this match.",
                               "La lista paso a paso de lo que hace ZDGE aparecerá cuando reinicies Game Mode tras esta partida."); }
         }
         if !HomeData.act-legacy && HomeData.act-items.length > 0: VerticalLayout {
@@ -135,7 +159,7 @@ component Activity inherits CutPanel {
                             }
                         }
                         Text { text: it.text; color: Theme.paper; font-size: 14px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                        Text { text: it.time; color: Theme.graphite; font-size: 12px; vertical-alignment: center; }
+                        Text { text: it.time; color: Theme.graphite; font-size: 13px; vertical-alignment: center; }
                     }
                 }
             }
@@ -169,7 +193,7 @@ component ScanRow inherits Rectangle {
         }
         VerticalLayout {
             horizontal-stretch: 1; alignment: center; spacing: 3px;
-            Text { text: st.title; color: root.done ? #b5b5b5 : #8a8a8a; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; overflow: elide; }
+            Text { text: st.title; color: root.done ? #b5b5b5 : #8a8a8a; font-size: 13px; font-weight: 700; letter-spacing: 0.6px; overflow: elide; }
             Text {
                 text: root.done ? st.text : st.state == "run" ? L.t("Checking…", "Comprobando…") : "";
                 color: root.done ? Theme.paper : #9a9a9a; font-size: 14px; font-weight: 600; overflow: elide;
@@ -179,10 +203,7 @@ component ScanRow inherits Rectangle {
         }
         if st.clean && root.done: VerticalLayout {
             alignment: center;
-            Text {
-                text: L.t("Clean →", "Limpiar →"); color: Theme.volt; font-size: 13px; font-weight: 700;
-                TouchArea { mouse-cursor: pointer; clicked => { Api.go("clean"); } }
-            }
+            LinkText { text: L.t("Clean", "Limpiar"); clicked => { Api.go("clean"); } }
         }
     }
 }
@@ -206,7 +227,8 @@ component Scan inherits CutPanel {
                 alignment: center;
                 // ancho fijo: «37 %» y «Revisar otra vez» no mueven la cabecera
                 width: 200px;
-                SolidButton {
+                GhostButton {
+                    width: 200px;  // todo el hueco: «6 %» y «Revisar otra vez» con el mismo botón, pegado al borde
                     text: HomeData.scan-button; busy: HomeData.scan-running; has-icon: true; icon: @image-url("icons/scan-search.svg");
                     enabled: !HomeData.scan-running;
                     clicked => { HomeData.scan-start(); }
@@ -232,184 +254,410 @@ component Scan inherits CutPanel {
     }
 }
 
+/// Jugar en píldora oscura (las demás tarjetas): se llena de lima al pasar el ratón.
+component PillPlay inherits Rectangle {
+    in property <string> state;
+    in property <string> text;
+    callback clicked();
+    property <bool> active: root.state != "opening" && root.state != "running";
+    property <bool> lit: root.active && ta.has-hover;
+    border-radius: self.height / 2;
+    // al pasar el ratón: borde y texto lima, sin relleno (un relleno lima sería otro botón principal)
+    background: root.state == "running" ? #d4ff3d24 : root.state == "error" ? (ta.has-hover ? #ffd27a : Theme.amber)
+        : ta.pressed ? #d4ff3d33 : root.lit ? #d4ff3d1a : #0000006b;
+    border-width: 1px;
+    border-color: root.state == "running" ? #d4ff3d80 : root.state == "error" ? transparent : root.lit ? #d4ff3dcc : #ffffff38;
+    animate background, border-color { duration: 120ms; }
+    property <color> ink: root.state == "error" ? #000 : root.state == "running" || root.lit ? Theme.volt : Theme.paper;
+    HorizontalLayout {
+        alignment: center; spacing: 8px;
+        if root.state == "opening": VerticalLayout { alignment: center; Spinner { tint: Theme.paper; } }
+        if root.state == "running": VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.volt; } }
+        if root.state != "opening" && root.state != "running": VerticalLayout {
+            alignment: center;
+            Icon { source: root.state == "error" ? @image-url("icons/refresh.svg") : @image-url("icons/play.svg"); tint: root.ink; }
+        }
+        Text { text: root.text; color: root.ink; font-size: 13.5px; font-weight: 800; vertical-alignment: center; }
+    }
+    ta := TouchArea { enabled: root.active; mouse-cursor: root.active ? pointer : default; clicked => { root.clicked(); } }
+}
+
+/// Jugar dentro de una tarjeta o de la ficha: ancho completo y caja fija (Jugar, Abriendo…, Reintentar y Jugando ocupan
+/// lo mismo). primary: el botón lima (la tarjeta del último juego y la ficha), el único de la pantalla.
+component CardPlay inherits Rectangle {
+    in property <string> state;
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> big;
+    callback clicked();
+    height: root.big ? 52px : 40px;
+    property <bool> active: root.state != "opening" && root.state != "running";
+    if root.primary && root.state != "running" && root.state != "error": BoostButton {
+        width: root.width; height: root.height; big: root.big;
+        text: root.text; busy: root.state == "opening"; arrow: false;
+        has-icon: true; icon: @image-url("icons/play.svg");
+        clicked => { root.clicked(); }
+    }
+    if !root.primary || root.state == "running" || root.state == "error": PillPlay {
+        width: root.width; height: root.height;
+        state: root.state; text: root.text;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.active;
+    accessible-action-default => { if root.active { root.clicked(); } }
+}
+
+/// El icono de un juego con esquinas redondas y su sombra.
+component GameIcon inherits Rectangle {
+    in property <image> source;
+    in property <bool> has;
+    // forma propia (el círculo de Deadlock, el marco de VALORANT): sin casilla, ni borde, ni sombra cuadrada detrás
+    in property <bool> cut: false;
+    in property <length> size: 56px;
+    in property <bool> dim: false;
+    width: root.size; height: root.size;
+    // el mismo radio que traen ya recortado los iconos cuadrados (app.rs, shape_icon)
+    border-radius: root.size * 0.22;
+    background: root.has ? transparent : #0a0a0a;
+    drop-shadow-color: root.has && root.cut ? transparent : #0000008c; drop-shadow-blur: 16px; drop-shadow-offset-y: 6px;
+    if root.has: Image { width: parent.width; height: parent.height; source: root.source; image-fit: contain; opacity: root.dim ? 0.55 : 1; }
+    if !root.has: Rectangle {
+        border-radius: root.border-radius; clip: true;
+        background: @linear-gradient(180deg, #ffffff1f 0%, #ffffff08 100%);
+        Icon { source: @image-url("icons/gamepad.svg"); width: parent.width * 0.5; height: parent.height * 0.5; tint: Theme.ash; }
+    }
+    if !root.cut: Rectangle { border-radius: root.border-radius; border-width: 1px; border-color: #ffffff1a; }
+}
+
+/// Una tarjeta de juego: tocarla abre sus partidas; «Jugar» (abajo) es lo único que abre el juego.
+component GameCard inherits Rectangle {
+    in property <GameTile> g;
+    in property <bool> first;
+    in property <int> index;
+    callback open();
+    callback play();
+    // esquinas cortadas como el resto de paneles: el brillo ya viene recortado (app.rs) y el velo y el borde son trazos
+    property <float> w: self.width / 1px;
+    property <float> h: self.height / 1px;
+    property <float> c: 16;
+    // el fondo entero (brillo, velo oscuro y esquinas cortadas) es una sola imagen opaca hecha en app.rs: sin capas
+    // semitransparentes que se sumen al repintar un trozo (el rectángulo oscuro al pasar el ratón por «Jugar»)
+    Image { width: parent.width; height: parent.height; source: root.g.glow; image-fit: fill; }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.open(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+    // el nombre y la línea de debajo tienen todo el alto hasta el veredicto: un nombre largo nunca se corta
+    HorizontalLayout {
+        x: 14px; y: 14px; width: parent.width - 28px;
+        height: parent.height - 14px - 14px - 40px - 10px - (root.g.has-score || root.g.gm-off ? 34px : 0px);
+        spacing: 12px; alignment: start;
+        GameIcon { source: root.g.icon; has: root.g.has-icon; cut: root.g.icon-cut; size: 56px; dim: root.g.gm-off; }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: start; spacing: 4px;
+            Text { text: root.g.title; color: Theme.paper; font-size: 15px; font-weight: 800; wrap: word-wrap; }
+            Text {
+                text: root.g.sub; font-size: 12px; wrap: word-wrap; max-height: 32px;
+                color: root.g.state == "error" ? #ffb3a3 : root.g.state == "running" ? Theme.volt : #e2e2e2;
+            }
+        }
+    }
+    // Game Mode apagado en este juego: lo dice en el sitio del veredicto (los dos no caben en una tarjeta estrecha)
+    if root.g.has-score && !root.g.gm-off: VerdictChip {
+        x: 14px; y: parent.height - 14px - 40px - 10px - self.height;
+        value: root.g.score; label: root.g.label; tone: root.g.tone;
+    }
+    if root.g.gm-off: Rectangle {
+        x: 14px; y: parent.height - 14px - 40px - 10px - self.height;
+        width: off-t.preferred-width + 20px; height: 26px; border-radius: 13px; background: #ffffffe6;
+        off-t := Text { text: L.t("NO GAME MODE", "SIN GAME MODE"); color: #000; font-size: 10px; font-weight: 800; letter-spacing: 0.8px; }
+    }
+    CardPlay {
+        x: 14px; y: parent.height - self.height - 14px; width: parent.width - 28px;
+        state: root.g.state; text: root.g.button; primary: root.first;
+        clicked => { root.play(); }
+    }
+    // el borde: lima en la del último juego, más claro al pasar el ratón por las demás
+    Path {
+        width: root.width; height: root.height; viewbox-width: root.w; viewbox-height: root.h;
+        stroke: root.g.state == "running" || root.first ? #d4ff3d8c : hit.has-hover ? #ffffff59 : #ffffff1f;
+        stroke-width: 1px;
+        MoveTo { x: 0.5; y: 0.5; } LineTo { x: root.w - root.c - 0.2; y: 0.5; } LineTo { x: root.w - 0.5; y: root.c + 0.2; }
+        LineTo { x: root.w - 0.5; y: root.h - 0.5; } LineTo { x: root.c + 0.2; y: root.h - 0.5; } LineTo { x: 0.5; y: root.h - root.c - 0.2; } Close { }
+    }
+    accessible-role: button;
+    accessible-label: L.t("See the matches of ", "Ver las partidas de ") + root.g.title;
+    accessible-action-default => { root.open(); }
+    if fs.has-focus: Path {
+        width: root.width; height: root.height; viewbox-width: root.w; viewbox-height: root.h;
+        stroke: Theme.volt; stroke-width: 2px;
+        MoveTo { x: 1; y: 1; } LineTo { x: root.w - root.c - 0.4; y: 1; } LineTo { x: root.w - 1; y: root.c + 0.4; }
+        LineTo { x: root.w - 1; y: root.h - 1; } LineTo { x: root.c + 0.4; y: root.h - 1; } LineTo { x: 1; y: root.h - root.c - 0.4; } Close { }
+    }
+}
+
+/// Lo que conviene hacer ahora: el culpable de los tirones, lo que se puede limpiar y revisar el PC.
+component TodoCard inherits CutPanel {
+    in property <Todo> it;
+    cut: 14px;
+    live: false;
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px; spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            IconBox {
+                tone: root.it.kind == "culprit" ? "heat" : root.it.kind == "clean" ? "amber" : "volt";
+                icon: root.it.kind == "culprit" ? @image-url("icons/circle-alert.svg") : root.it.kind == "clean" ? @image-url("icons/trash.svg") : @image-url("icons/scan-search.svg");
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px; alignment: start;
+                if root.it.has-app-icon: VerticalLayout { alignment: start; padding-top: 1px; Image { source: root.it.app-icon; width: 18px; height: 18px; } }
+                Text { text: root.it.title; color: Theme.paper; font-size: 13.5px; font-weight: 700; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+            Text { text: root.it.text; color: Theme.ash; font-size: 12.5px; wrap: word-wrap; }
+            Rectangle { min-height: 7px; vertical-stretch: 1; }  // el botón, abajo del todo en las tres tarjetas
+            HorizontalLayout {
+                alignment: start;
+                GhostButton {
+                    sm: true; text: root.it.button;
+                    icon: root.it.kind == "clean" ? @image-url("icons/brush.svg") : root.it.kind == "scan" ? @image-url("icons/scan-search.svg") : @image-url("icons/chart.svg");
+                    clicked => {
+                        if root.it.kind == "scan" { HomeData.scan-start(); }
+                        else if root.it.kind == "clean" { Api.go("clean"); }
+                        else { Api.go("stats"); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component HomePage inherits VerticalLayout {
     in property <length> page-width;
-    property <bool> wide: root.page-width >= 1180px;
-    // la web: font-size clamp(1.75rem, 10.5cqi, 2.75rem) sobre la columna del texto
-    property <length> hero-w: root.page-width * 1.4 / 2.4 - 80px - (root.wide ? 208px : 0px);
-    property <length> title-size: max(28px, min(44px, root.hero-w * 0.105));
-    spacing: 24px;
+    in-out property <length> scroll-y;  // el desplazamiento de la página (app.slint), para llevarte al análisis
+    property <int> reveal: HomeData.scan-reveal;
+    changed reveal => {
+        // la página baja hasta el panel del análisis (24 px de aire encima); nunca sube si ya se ve
+        root.scroll-y = min(root.scroll-y, -(root.y + scan-anchor.absolute-position.y - root.absolute-position.y - 24px));
+    }
+    spacing: 14px;
 
-    // ------------------------------------------ hero + última partida
-    CutPanel {
-        live: HomeData.mode == "active";
+    // Game Mode sin activar o parado: lo primero que se ve, con su botón
+    if HomeData.mode == "setup" || HomeData.mode == "stopped": CutPanel {
+        live: false;
         HorizontalLayout {
+            padding: 20px; spacing: 18px;
+            VerticalLayout { alignment: center; Rotor { width: 64px; height: 64px; mode: HomeData.rotor-mode; still: true; Mark { width: 22px; height: 22px; dim: true; } } }
             VerticalLayout {
-                horizontal-stretch: 1.4; preferred-width: 0px;
-                padding: 32px; alignment: start;
-                if !root.wide: VerticalLayout {
-                    spacing: 24px;
-                    HorizontalLayout {
-                        alignment: start;
-                        Rotor {
-                            width: 128px; height: 128px;
-                            mode: HomeData.rotor-mode;
-                            if HomeData.mode == "loading": Spinner { width: 28px; height: 28px; }
-                            if HomeData.mode != "loading": Mark { width: 40px; height: 40px; dim: HomeData.mode == "off"; }
-                        }
-                    }
-                    HeroCopy {
-                        badge-text: HomeData.badge-text; badge-kind: HomeData.badge-kind; live: HomeData.mode == "active";
-                        title: HomeData.hero-title; title-size: root.title-size; lead: HomeData.hero-lead; chips: HomeData.chips;
-                        mode: HomeData.mode; busy: HomeData.busy; note: HomeData.note; show-outdated: HomeData.show-outdated;
-                        run(c) => { HomeData.run(c); }
-                        go(r) => { Api.go(r); }
-                        scan => { HomeData.scan-start(); }
-                    }
-                }
-                if root.wide: HorizontalLayout {
-                    spacing: 48px; alignment: start;
-                    VerticalLayout {
-                        alignment: center;
-                        Rotor {
-                            width: 128px; height: 128px;
-                            mode: HomeData.rotor-mode;
-                            if HomeData.mode == "loading": Spinner { width: 28px; height: 28px; }
-                            if HomeData.mode != "loading": Mark { width: 40px; height: 40px; dim: HomeData.mode == "off"; }
-                        }
-                    }
-                    HeroCopy {
-                        horizontal-stretch: 1;
-                        badge-text: HomeData.badge-text; badge-kind: HomeData.badge-kind; live: HomeData.mode == "active";
-                        title: HomeData.hero-title; title-size: root.title-size; lead: HomeData.hero-lead; chips: HomeData.chips;
-                        mode: HomeData.mode; busy: HomeData.busy; note: HomeData.note; show-outdated: HomeData.show-outdated;
-                        run(c) => { HomeData.run(c); }
-                        go(r) => { Api.go(r); }
-                        scan => { HomeData.scan-start(); }
-                    }
-                }
+                horizontal-stretch: 1; alignment: center; spacing: 4px;
+                Text { text: HomeData.hero-title; color: Theme.paper; font-size: 17px; font-weight: 800; wrap: word-wrap; }
+                Text { text: HomeData.hero-lead; color: Theme.ash; font-size: 13px; wrap: word-wrap; }
             }
-            Rectangle { width: 1px; background: #ffffff0f; }
-            Rectangle {
-                horizontal-stretch: 1; preferred-width: 0px;
-                background: #ffffff05;
-                VerticalLayout {
-                    padding: 32px; alignment: start;
-                    Text { text: L.t("Last session", "Última partida"); color: Theme.ash; font-size: 14px; font-weight: 600; }
-                    if !HomeData.has-last: Lead {
-                        text: L.t("Play with Game Mode on and your FPS, stutters and smoothness show up here.", "Juega con Game Mode activo y aquí verás tus FPS, tirones y fluidez.");
-                    }
-                    if HomeData.has-last: VerticalLayout {
-                        padding-top: 16px;
-                        HorizontalLayout {
-                            spacing: 12px; alignment: start;
-                            AppIcon { source: HomeData.last-icon; has: HomeData.has-icon; }
-                            VerticalLayout {
-                                alignment: center; spacing: 4px;
-                                Text { text: HomeData.last-game; color: Theme.paper; font-size: 20px; font-weight: 900; overflow: elide; }
-                                Text { text: HomeData.last-when; color: Theme.ash; font-size: 12px; }
-                            }
-                        }
-                        Rectangle { height: 24px; }
-                        Text { text: L.t("Smoothness", "Fluidez"); color: Theme.ash; font-size: 14px; }
-                        HorizontalLayout {
-                            spacing: 8px; alignment: start; padding-top: 4px;
-                            Text { text: HomeData.last-score; color: Theme.volt; font-size: 36px; font-weight: 900; vertical-alignment: bottom; }
-                            VerticalLayout { padding-bottom: 7px; Text { text: "/ 100"; color: Theme.ash; font-size: 14px; vertical-alignment: bottom; } }
-                            VerticalLayout { padding-bottom: 7px; padding-left: 8px; Text { text: HomeData.last-score-label; color: Theme.paper; font-size: 14px; font-weight: 600; vertical-alignment: bottom; } }
-                        }
-                        VerticalLayout {
-                            padding-top: 20px;
-                            Readout { first: true; label: L.t("Average FPS", "FPS medio"); value: HomeData.last-avg; unit: "FPS"; }
-                            Readout { label: L.t("1% low", "1 % bajo"); value: HomeData.last-p1; unit: "FPS"; }
-                            Readout { label: L.t("Stutters", "Tirones"); value: HomeData.last-stutter; unit: "/min"; warn: HomeData.stutter-warn; }
-                        }
-                        HorizontalLayout {
-                            alignment: start; padding-top: 20px;
-                            GhostButton {
-                                text: L.t("All sessions", "Todas las partidas"); icon: @image-url("icons/chart.svg");
-                                clicked => { Api.go("stats"); }
-                            }
-                        }
-                    }
+            VerticalLayout {
+                alignment: center;
+                BoostButton {
+                    text: HomeData.mode == "stopped" ? L.t("Start Game Mode", "Arrancar Game Mode") : L.t("Activate Game Mode", "Activar Game Mode");
+                    busy: HomeData.busy;
+                    clicked => { HomeData.run("gm_install"); }
                 }
             }
         }
     }
+    if HomeData.note != "": Warn { text: HomeData.note; }
+    if HomeData.show-outdated: Warn {
+        tone: Theme.ash;
+        text: L.t("ZDGE was updated. The new version takes effect as soon as you finish this match.", "ZDGE se actualizó. Lo nuevo empezará a funcionar en cuanto termines esta partida.");
+    }
 
-    // ------------------------------------------ tus juegos: abrirlos desde aquí
-    if HomeData.games.length > 0: VerticalLayout {
-        spacing: 12px;
+    // ------------------------------------------ tus juegos: tocar uno abre sus partidas; Jugar lo abre
+    if HomeData.games.length == 0: CutPanel {
         HorizontalLayout {
-            spacing: 12px; alignment: start;
+            padding: 20px; spacing: 14px;
+            VerticalLayout { alignment: center; IconBox { icon: @image-url("icons/gamepad.svg"); } }
             Text {
-                text: L.t("Your games", "Tus juegos"); color: Theme.paper;
-                font-family: "Archivo"; font-size: 22px; font-weight: 900; vertical-alignment: bottom;
-            }
-            if HomeData.games-note != "": Text {
-                text: HomeData.games-note; color: Theme.ash; font-size: 12px; vertical-alignment: bottom; overflow: elide;
-            }
-        }
-        grid := Rectangle {
-            property <length> gap: 12px;
-            property <int> cols: max(1, Math.floor((root.page-width + self.gap) / (258px + self.gap)));
-            property <length> tile-w: (root.page-width - (self.cols - 1) * self.gap) / self.cols;
-            property <length> tile-h: 76px;
-            height: Math.ceil(HomeData.games.length / self.cols) * (self.tile-h + self.gap) - self.gap;
-            for g[i] in HomeData.games: Rectangle {
-                x: Math.mod(i, grid.cols) * (grid.tile-w + grid.gap);
-                y: Math.floor(i / grid.cols) * (grid.tile-h + grid.gap);
-                width: grid.tile-w; height: grid.tile-h;
-                border-radius: 14px; border-width: 1px;
-                border-color: g.state == "running" ? #d4ff3d66 : hover.has-hover ? #ffffff33 : #ffffff1a;
-                background: g.state == "running" ? #d4ff3d0f : hover.has-hover ? #ffffff0d : #ffffff06;
-                animate background, border-color { duration: 160ms; }
-                hover := TouchArea { mouse-cursor: g.state == "" || g.state == "error" ? pointer : default; clicked => { if g.state == "" || g.state == "error" { HomeData.play(i); } } }
-                HorizontalLayout {
-                    padding: 14px; spacing: 12px;
-                    VerticalLayout { alignment: center; AppIcon { source: g.icon; has: g.has-icon; } }
-                    VerticalLayout {
-                        alignment: center; spacing: 3px; horizontal-stretch: 1; min-width: 0px;
-                        Text { text: g.title; color: Theme.paper; font-size: 15px; font-weight: 700; overflow: elide; }
-                        Text {
-                            text: g.sub; font-size: 12px; overflow: elide;
-                            color: g.state == "error" ? #ffa08a : g.state == "running" ? Theme.volt : Theme.ash;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        // el botón redondo: deja sitio al nombre del juego (con el texto «Jugar» se cortaba a 4 columnas)
-                        if g.state == "opening": Rectangle {
-                            width: 40px; height: 40px; border-radius: 20px; background: #d4ff3d1f;
-                            Spinner { tint: Theme.volt; }
-                        }
-                        if g.state == "running": Tag { text: g.button; kind: "volt"; dot: true; pulse: true; }
-                        if g.state == "" || g.state == "error": Rectangle {
-                            width: 40px; height: 40px; border-radius: 20px;
-                            background: g.state == "error" ? Theme.amber : pta.has-hover ? #e4ff6e : Theme.volt;
-                            drop-shadow-color: #d4ff3d55; drop-shadow-blur: pta.has-hover ? 16px : 0px;
-                            animate background, drop-shadow-blur { duration: 160ms; }
-                            Icon {
-                                source: g.state == "error" ? @image-url("icons/refresh.svg") : @image-url("icons/play.svg");
-                                tint: #000; width: 18px; height: 18px; x: g.state == "error" ? 11px : 12px;
-                            }
-                            pta := TouchArea { mouse-cursor: pointer; clicked => { HomeData.play(i); } }
-                        }
-                    }
-                }
+                horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; color: Theme.ash; font-size: 13.5px;
+                text: L.t("Looking for your games… Steam, Epic, Riot, Battle.net, Xbox and Minecraft show up here on their own.",
+                          "Buscando tus juegos… Los de Steam, Epic, Riot, Battle.net, Xbox y Minecraft salen aquí solos.");
             }
         }
     }
+    if HomeData.games.length > 0: deck := Rectangle {
+        property <length> gap: 12px;
+        property <int> cols: max(1, Math.floor((root.page-width + self.gap) / (220px + self.gap)));
+        property <length> tile-w: (root.page-width - (self.cols - 1) * self.gap) / self.cols;
+        property <length> tile-h: 190px;
+        height: Math.ceil(HomeData.games.length / self.cols) * (self.tile-h + self.gap) - self.gap;
+        for g[i] in HomeData.games: GameCard {
+            x: Math.mod(i, deck.cols) * (deck.tile-w + deck.gap);
+            y: Math.floor(i / deck.cols) * (deck.tile-h + deck.gap);
+            width: deck.tile-w; height: deck.tile-h;
+            g: g; first: i == 0; index: i;
+            open => { HomeData.open-game(i); }
+            play => { HomeData.play(i); }
+        }
+    }
 
-    if HomeData.act-show: Activity { }
+    // ------------------------------------------ lo que conviene hacer (fuera de partida)
+    // alto según el texto más largo (un culpable de dos líneas no se sale): las tarjetas de una fila, iguales
+    if !HomeData.act-active && HomeData.todos.length > 0 && root.page-width >= 760px: HorizontalLayout {
+        spacing: 12px;
+        for it in HomeData.todos: TodoCard { it: it; horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
+    }
+    if !HomeData.act-active && HomeData.todos.length > 0 && root.page-width < 760px: VerticalLayout {
+        spacing: 12px;
+        for it in HomeData.todos: TodoCard { it: it; }
+    }
+
+    // ------------------------------------------ revisar mi PC (se abre al pulsar «Revisar»)
+    scan-anchor := Rectangle { height: 0px; }
     if HomeData.scan-show: Scan { wide: root.page-width >= 900px; }
 
-    HorizontalLayout {
-        padding-top: 8px; spacing: 8px; alignment: start;
-        Icon { source: @image-url("icons/gamepad.svg"); }
-        Text {
-            text: L.t("ZDGE never touches games with anti-cheat: it only sets everything else aside.", "ZDGE nunca toca juegos con anticheat: solo aparta lo demás.");
-            color: Theme.ash; font-size: 12px; vertical-alignment: center;
+    // ------------------------------------------ durante la partida: lo que ZDGE está haciendo
+    if HomeData.act-show && HomeData.act-active: Activity { }
+
+}
+
+/// Una partida en la ficha: cuándo, cuánto, el veredicto y, si lo hubo, el culpable de los tirones.
+component SessionLine inherits Rectangle {
+    in property <GameSession> s;
+    in property <bool> first;
+    height: lay.preferred-height;
+    if !root.first: Rectangle { y: 0; height: 1px; background: #ffffff12; }
+    lay := VerticalLayout {
+        padding-top: 10px; padding-bottom: 10px; spacing: 6px;
+        HorizontalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                horizontal-stretch: 1; spacing: 6px; alignment: start;
+                Text { text: root.s.when; color: Theme.paper; font-size: 13.5px; font-weight: 700; vertical-alignment: center; }
+                Text { text: "· " + root.s.meta; color: Theme.ash; font-size: 12px; vertical-alignment: center; }
+            }
+            VerdictChip { value: root.s.score; label: root.s.label; tone: root.s.tone; }
         }
+        if root.s.culprit != "": HorizontalLayout {
+            spacing: 8px; alignment: start;
+            if root.s.has-culprit-icon: VerticalLayout { alignment: center; Image { source: root.s.culprit-icon; width: 18px; height: 18px; } }
+            if !root.s.has-culprit-icon: VerticalLayout { alignment: center; Icon { source: @image-url("icons/cpu.svg"); tint: #ffb3a3; } }
+            Text { text: root.s.culprit; color: #ffb3a3; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+        }
+    }
+}
+
+/// La ficha de un juego: entra por la derecha encima de todo. Esc, la X o tocar fuera la cierran.
+export component GameDrawer inherits Rectangle {
+    property <bool> open: HomeData.drawer-open;
+    property <length> panel-w: 460px;
+    changed open => { if self.open { fs.focus(); } }
+    init => { if HomeData.drawer-open { fs.focus(); } }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { HomeData.close-game(); return accept; }
+            return reject;
+        }
+    }
+    scrim := Rectangle {
+        background: #00000099;
+        TouchArea { clicked => { HomeData.close-game(); } }
+    }
+    panel := Rectangle {
+        x: root.width - root.panel-w; width: root.panel-w; height: root.height;
+        background: @linear-gradient(180deg, #121212 0%, #070707 100%);
+        drop-shadow-color: #00000099; drop-shadow-blur: 60px; drop-shadow-offset-x: -30px;
+        clip: true;
+        TouchArea { }  // los clics dentro de la ficha no la cierran
+        // cabecera: el brillo del juego, su icono y su nombre
+        Rectangle {
+            y: 0; height: 178px;
+            Image { width: parent.width; height: parent.height; source: HomeData.drawer-game.glow; image-fit: cover; }
+            Rectangle { background: @linear-gradient(180deg, #1212121a 0%, #121212 100%); }
+            HorizontalLayout {
+                x: 22px; y: 40px; width: parent.width - 80px; height: 124px; spacing: 16px; alignment: start;
+                VerticalLayout { alignment: center; GameIcon { source: HomeData.drawer-game.icon; has: HomeData.drawer-game.has-icon; cut: HomeData.drawer-game.icon-cut; size: 76px; } }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 6px;
+                    Text {
+                        text: HomeData.drawer-game.title; color: Theme.paper; wrap: word-wrap;
+                        font-family: "Archivo Expanded"; font-weight: 900; font-italic: true; font-size: 26px; letter-spacing: -0.5px;
+                    }
+                    Text { text: HomeData.drawer-store; color: #e2e2e2; font-size: 12.5px; wrap: word-wrap; }
+                }
+            }
+            close := Rectangle {
+                x: parent.width - 50px; y: 14px; width: 36px; height: 36px; border-radius: 18px;
+                background: #00000073; border-width: 1px; border-color: close-ta.has-hover ? #ffffff : #ffffff33;
+                Icon { source: @image-url("icons/x.svg"); tint: Theme.paper; }
+                accessible-role: button; accessible-label: L.t("Close", "Cerrar");
+                accessible-action-default => { HomeData.close-game(); }
+                close-ta := TouchArea { mouse-cursor: pointer; clicked => { HomeData.close-game(); } }
+            }
+        }
+        VerticalLayout {
+            y: 178px; height: parent.height - 178px; alignment: start;
+            padding-left: 22px; padding-right: 22px; padding-top: 6px; padding-bottom: 18px; spacing: 14px;
+            CardPlay {
+                big: true; primary: true;
+                state: HomeData.drawer-game.state; text: HomeData.drawer-game.button;
+                clicked => { HomeData.play(HomeData.drawer-index); }
+            }
+            if HomeData.drawer-game.state == "opening" || HomeData.drawer-game.state == "error": Text {
+                text: HomeData.drawer-game.sub; wrap: word-wrap; font-size: 12.5px;
+                color: HomeData.drawer-game.state == "error" ? #ffb3a3 : Theme.ash;
+            }
+            Rectangle {
+                height: gm-row.preferred-height; border-radius: 14px;
+                background: #ffffff0d; border-width: 1px; border-color: #ffffff17;
+                gm-row := HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px; spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        Text { text: L.t("Game Mode in this game", "Game Mode en este juego"); color: Theme.paper; font-size: 13.5px; font-weight: 700; }
+                        Text { text: HomeData.drawer-gm-text; color: Theme.ash; font-size: 12px; wrap: word-wrap; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Switch {
+                            on: HomeData.drawer-gm; enabled: HomeData.drawer-gm-ready;
+                            label: L.t("Game Mode in ", "Game Mode en ") + HomeData.drawer-game.title;
+                            toggled(v) => { HomeData.game-gm(v); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: L.t("Your matches", "Tus partidas"); color: Theme.paper; font-size: 15px; font-weight: 800; horizontal-stretch: 1; vertical-alignment: bottom; }
+                Text { text: HomeData.drawer-count; color: Theme.graphite; font-size: 12px; font-weight: 600; vertical-alignment: bottom; }
+            }
+            if HomeData.drawer-sessions.length == 0: Text {
+                text: L.t("No matches measured yet. Play it with Game Mode on and its FPS and stutters show up here.",
+                          "Aún no hay partidas medidas. Juégalo con Game Mode encendido y aquí verás sus FPS y tirones.");
+                color: Theme.ash; font-size: 12.5px; wrap: word-wrap;
+            }
+            VerticalLayout {
+                for s[i] in HomeData.drawer-sessions: SessionLine { s: s; first: i == 0; }
+            }
+            if HomeData.drawer-tip != "": Rectangle {
+                height: tip.preferred-height; border-radius: 12px;
+                background: #ffffff0d; border-width: 1px; border-color: #ffffff1a;
+                tip := HorizontalLayout {
+                    padding: 12px; spacing: 10px;
+                    VerticalLayout { alignment: start; Icon { source: @image-url("icons/info.svg"); tint: Theme.ash; } }
+                    Text { text: HomeData.drawer-tip; color: Theme.paper; font-size: 12.5px; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                LinkText { text: L.t("Full analysis in Matches", "Análisis completo en Partidas"); clicked => { HomeData.game-stats(); } }
+            }
+        }
+        Rectangle { x: 0; width: 1px; background: #d4ff3d59; }
     }
 }

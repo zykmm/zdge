@@ -14,7 +14,8 @@ import re
 import winreg
 from pathlib import Path
 
-# Nombres exactos: se detectan aunque la ventana no esté en primer plano (y aunque vivan fuera de las carpetas de juegos).
+# Nombres exactos: se reconocen vivan donde vivan (fuera de las carpetas de juegos también), siempre con la ventana en
+# primer plano (un juego abierto de fondo no activa nada) y sin tener que esperar a que la GPU se ponga a dibujar.
 KNOWN = {
     # shooters / competitivos
     "fortniteclient-win64-shipping.exe", "valorant-win64-shipping.exe", "cs2.exe", "csgo.exe", "r5apex.exe",
@@ -489,6 +490,11 @@ class Library:
         if self.mode == "library":
             return self.targets
         return self.names | self.windows | set(self.learned)
+
+    def needs_gpu(self, name: str) -> bool:
+        """Solo está en la lista de la Game Bar (que también marca apps que no son juegos): para contar como juego
+        además tiene que estar dibujando con la GPU."""
+        return name in self.windows and name not in self.names and name not in self.learned
 
     def learn(self, exe: str) -> None:
         """Un juego detectado por su comportamiento (pantalla completa + GPU): la próxima vez, por su nombre."""

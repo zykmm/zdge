@@ -34,16 +34,27 @@ pub fn zdge_root() -> Option<PathBuf> {
     None
 }
 
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(alg: isize, buf: *mut u8, len: u32, flags: u32) -> i32;
+}
+
+/// La llave de la API local: 32 bytes del generador criptográfico de Windows (BCRYPT_USE_SYSTEM_PREFERRED_RNG).
 fn token() -> String {
-    let mut out = String::new();
-    for i in 0..4u64 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u64(i);
-        h.write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        h.write_u32(std::process::id());
-        out.push_str(&format!("{:016x}", h.finish()));
+    let mut buf = [0u8; 32];
+    // SAFETY: buf vive durante la llamada y su longitud es la que se pasa.
+    let ok = unsafe { BCryptGenRandom(0, buf.as_mut_ptr(), buf.len() as u32, 2) } == 0;
+    if !ok {
+        // sin el generador de Windows (no debería pasar): lo de antes, mezclado con la dirección de pila
+        for (i, chunk) in buf.chunks_mut(8).enumerate() {
+            let mut h = RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            h.write_usize(chunk.as_ptr() as usize);
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
     }
-    out
+    buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn free_port() -> std::io::Result<u16> {
@@ -188,5 +199,15 @@ impl Engine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tokens_are_long_and_unique() {
+        let (a, b) = (super::token(), super::token());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
     }
 }

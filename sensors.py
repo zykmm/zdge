@@ -403,6 +403,19 @@ class Monitor:
 
 
 # ---------------------------------------------------------------- overlay en el juego (OSD)
+GRAPH_POINTS = 300  # la gráfica del overlay mide ~200 px de ancho: más puntos no se ven y cuestan JSON y CPU
+
+
+def graph_points(frames: list, n: int = GRAPH_POINTS) -> list:
+    """Hasta n puntos para la gráfica de tiempos de fotograma. Cada punto es el tramo de fotogramas que representa:
+    su suma (lo que dura, para el eje del tiempo) no hace falta; se envía el peor (máximo) para que un tirón no se
+    pierda al reducir. Con la gráfica apagada, el motor no envía ninguno."""
+    if len(frames) <= n:
+        return list(frames)
+    step = len(frames) / n
+    return [max(frames[int(i * step):max(int(i * step) + 1, int((i + 1) * step))]) for i in range(n)]
+
+
 OSD_ITEMS = ("fps", "p1", "ft", "gpu_util", "gpu_temp", "cpu_util", "cpu_core_max", "vram", "ram")  # «Columna precisa»
 
 
@@ -418,7 +431,7 @@ def osd_prefs(path: Path | None = None) -> dict:
         d = json.loads((path or prefs_path()).read_text(encoding="utf-8")).get("osd") or {}
     items = [i for i in d.get("items") or OSD_ITEMS if isinstance(i, str)]
     return {"on": bool(d.get("on")), "corner": d.get("corner") if d.get("corner") in ("tl", "tr", "bl", "br") else "tl",
-            "items": items or list(OSD_ITEMS)}
+            "items": items or list(OSD_ITEMS), "hotkey_on": d.get("hotkey_on") is not False}
 
 
 def toggle_osd(path: Path | None = None) -> bool:
@@ -460,7 +473,6 @@ class Feed:
         with contextlib.suppress(Exception):
             self.sampler = Sampler(None, None)
         time.sleep(1.0)
-        frames_sent = 0.0
         while self.running:
             t0 = time.monotonic()
             with contextlib.suppress(Exception):
@@ -470,7 +482,8 @@ class Feed:
                     s["m"][k] = lv.get(k)
                 p = self.prefs()
                 doc = {"t": time.time(), "m": s["m"], "info": s.get("info", {}), "api": lv.get("api"),
-                       "frames": lv.get("span", []), "items": p["items"], "corner": p["corner"],
+                       "frames": graph_points(lv.get("span", [])) if "ft_graph" in p["items"] else [],
+                       "items": p["items"], "corner": p["corner"],
                        "hotkey": bool(p.get("hotkey")),  # el overlay recuerda Ctrl+Mayús+O solo si funciona
                        "why": None if lv else self.why()}  # por qué aún no hay FPS (p. ej. sin administrador)
                 tmp = self.out.with_name(self.out.name + ".tmp")

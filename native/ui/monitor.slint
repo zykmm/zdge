@@ -39,9 +39,20 @@ export global MonData {
     in property <bool> snap;
     // overlay en el juego
     in property <bool> osd-on;
+    in property <bool> osd-hotkey: true;   // Ctrl+Mayús+O en partida
     in property <string> osd-corner: "tl";
     in property <[MonPick]> osd-catalog;
+    // ¿se ve el overlay encima del juego? (medido en las partidas) y qué se puede hacer con un clic
+    in property <string> fix-text;
+    in property <string> fix-tone;         // ok · warn · info
+    in property <string> fix-action;       // «Hacerlo visible», «Encender MPO»… (vacío: sin botón)
+    in property <string> fix-undo;         // «Quitar», «Deshacer»… (vacío: sin botón)
+    in property <bool> fix-busy;
+    in property <string> fix-msg;          // tras pulsar: «Hace falta tu permiso…», un error
+    callback fix-run();
+    callback fix-undo-run();
     callback osd-toggle(bool);
+    callback osd-hotkey-toggle(bool);
     callback osd-set-corner(string);
     callback osd-item(string);
     callback set-range(int);
@@ -100,7 +111,7 @@ component Slide inherits Rectangle {
 component Card inherits Rectangle {
     in property <MonCard> c;
     property <float> shown: root.c.value;
-    animate shown { duration: 650ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    // el número cambia de golpe: sin cifras rodando (ni repintados extra en plena partida)
     border-radius: 16px;
     background: @linear-gradient(170deg, #161616e6 0%, #070707f0 100%);
     border-width: 1px;
@@ -126,7 +137,7 @@ component Card inherits Rectangle {
         }
         Text {
             text: root.c.has ? root.c.sub : root.c.hint;
-            color: root.c.has ? Theme.graphite : Theme.ash; font-size: 11.5px;
+            color: root.c.has ? Theme.graphite : Theme.ash; font-size: 13px;
             wrap: root.c.has ? no-wrap : word-wrap; overflow: elide;
         }
         Rectangle { height: 6px; }
@@ -140,7 +151,7 @@ component RangeTabs inherits Rectangle {
     pill := Rectangle {
         y: 3px; height: parent.height - 6px; border-radius: self.height / 2; background: Theme.paper;
         x: 3px + MonData.range * 70px; width: 70px;
-        animate x { duration: 280ms; easing: cubic-bezier(0.34, 1.3, 0.64, 1); }
+        animate x { duration: 200ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     }
     lay := HorizontalLayout {
         padding-left: 3px; padding-right: 3px;
@@ -148,9 +159,9 @@ component RangeTabs inherits Rectangle {
             width: 70px;
             Text {
                 text: label; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
-                color: MonData.range == i ? #000 : Theme.ash;
+                color: MonData.range == i ? #000 : rta.has-hover ? Theme.paper : Theme.ash;
             }
-            TouchArea { mouse-cursor: pointer; clicked => { MonData.set-range(i); } }
+            rta := TouchArea { mouse-cursor: pointer; clicked => { MonData.set-range(i); } }
         }
     }
 }
@@ -160,11 +171,11 @@ component Stat inherits VerticalLayout {
     in property <string> value;
     in property <string> unit;
     spacing: 2px;
-    Text { text: root.label; color: Theme.ash; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+    Text { text: root.label; color: Theme.ash; font-size: 13px; font-weight: 700; letter-spacing: 1px; }
     HorizontalLayout {
         spacing: 4px; alignment: start;
         Text { text: root.value; color: Theme.paper; font-size: 22px; font-weight: 800; vertical-alignment: bottom; }
-        if root.value != "–": VerticalLayout { padding-bottom: 3px; Text { text: root.unit; color: Theme.ash; font-size: 12px; vertical-alignment: bottom; } }
+        if root.value != "–": VerticalLayout { padding-bottom: 3px; Text { text: root.unit; color: Theme.ash; font-size: 13px; vertical-alignment: bottom; } }
     }
 }
 
@@ -189,18 +200,58 @@ component OsdBar inherits HorizontalLayout {
         alignment: center; spacing: 2px; horizontal-stretch: 1;
         Text { text: L.t("Show over the game", "Ver encima del juego"); color: Theme.paper; font-size: 13.5px; font-weight: 700; }
         Text {
-            text: MonData.osd-on ? L.t("In a match, Ctrl+Shift+O turns it off and on again.", "En partida, Ctrl+Mayús+O lo quita y lo vuelve a poner.")
+            text: !MonData.osd-hotkey ? L.t("FPS and your data in a corner of the game, nothing injected.", "FPS y tus datos en una esquina del juego, sin inyectar nada.")
+                : MonData.osd-on ? L.t("In a match, Ctrl+Shift+O turns it off and on again.", "En partida, Ctrl+Mayús+O lo quita y lo vuelve a poner.")
                                  : L.t("FPS and your data in a corner of the game, nothing injected. In a match: Ctrl+Shift+O.", "FPS y tus datos en una esquina del juego, sin inyectar nada. En partida: Ctrl+Mayús+O.");
-            color: Theme.ash; font-size: 11.5px; overflow: elide;
+            color: Theme.ash; font-size: 13px; overflow: elide;
         }
     }
     if MonData.osd-on: VerticalLayout { alignment: center; CornerPick { } }
 }
 
+// El atajo de teclado del overlay: si choca con uno del juego o de otra app, se apaga aquí.
+component OsdHotkeyBar inherits HorizontalLayout {
+    spacing: 12px;
+    VerticalLayout { alignment: center; Switch { on: MonData.osd-hotkey; toggled(v) => { MonData.osd-hotkey-toggle(v); } } }
+    VerticalLayout {
+        alignment: center; spacing: 2px; horizontal-stretch: 1;
+        Text { text: L.t("Ctrl+Shift+O shortcut", "Atajo Ctrl+Mayús+O"); color: Theme.paper; font-size: 13.5px; font-weight: 700; }
+        Text {
+            text: L.t("Turn it off if the game or another app uses that shortcut.", "Apágalo si el juego u otra app usan ese atajo.");
+            color: Theme.ash; font-size: 13px; overflow: elide;
+        }
+    }
+}
+
+// Debajo del panel de la partida, solo con el overlay encendido: si se ve encima del juego y el arreglo de un clic
+component OverlayNote inherits Rectangle {
+    property <color> tint: MonData.fix-tone == "ok" ? Theme.volt : MonData.fix-tone == "warn" ? Theme.amber : Theme.ash;
+    border-radius: 12px;
+    background: MonData.fix-tone == "warn" ? #fcd34d0f : #ffffff08;
+    border-width: 1px;
+    border-color: MonData.fix-tone == "warn" ? #fcd34d40 : #ffffff14;
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px; spacing: 12px;
+        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.tint; } }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1; spacing: 2px;
+            Text { text: MonData.fix-text; color: Theme.paper; font-size: 13px; wrap: word-wrap; }
+            if MonData.fix-msg != "": Text { text: MonData.fix-msg; color: Theme.amber; font-size: 13px; wrap: word-wrap; }
+        }
+        if MonData.fix-action != "": VerticalLayout {
+            alignment: center;
+            SmallGhost { text: MonData.fix-action; busy: MonData.fix-busy; enabled: !MonData.fix-busy; clicked => { MonData.fix-run(); } }
+        }
+        if MonData.fix-undo != "": VerticalLayout {
+            alignment: center;
+            SmallGhost { text: MonData.fix-undo; busy: MonData.fix-busy && MonData.fix-action == ""; enabled: !MonData.fix-busy; clicked => { MonData.fix-undo-run(); } }
+        }
+    }
+}
+
 component GamePanel inherits CutPanel {
     in property <length> page-width;
     property <float> fps-shown: MonData.fps;
-    animate fps-shown { duration: 450ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
     live: MonData.has-game;
     HorizontalLayout {
         padding: 24px; spacing: 28px;
@@ -212,16 +263,16 @@ component GamePanel inherits CutPanel {
                 if MonData.api != "": Tag { text: MonData.api; }
             }
             Text { text: MonData.game-text; color: Theme.paper; font-size: 15px; font-weight: 700; wrap: word-wrap; }
-            HorizontalLayout {
+            if MonData.has-game: HorizontalLayout {
                 spacing: 8px; alignment: start;
                 Text {
                     text: MonData.has-game ? round(root.fps-shown) : "–";
                     color: MonData.has-game ? Theme.volt : Theme.graphite;
-                    font-family: "Archivo Display"; font-size: 64px; letter-spacing: -1px; vertical-alignment: bottom;
+                    font-family: "Archivo Display"; font-size: 40px; letter-spacing: -1px; vertical-alignment: bottom;
                 }
                 VerticalLayout { padding-bottom: 12px; Text { text: "FPS"; color: Theme.ash; font-size: 15px; font-weight: 700; vertical-alignment: bottom; } }
             }
-            HorizontalLayout {
+            if MonData.has-game: HorizontalLayout {
                 spacing: 20px;
                 Stat { label: L.t("FRAME TIME", "FOTOGRAMA"); value: MonData.ft; unit: "ms"; }
                 Stat { label: L.t("1% LOW", "1 % BAJO"); value: MonData.p1; unit: "FPS"; }
@@ -231,9 +282,10 @@ component GamePanel inherits CutPanel {
         VerticalLayout {
             horizontal-stretch: 1; spacing: 10px;
             OsdBar { }
+            if MonData.osd-on: OsdHotkeyBar { }
             HorizontalLayout {
-                Text { text: L.t("Frame time · each line is a frame", "Tiempo de fotograma · cada línea es un fotograma"); color: Theme.ash; font-size: 12px; horizontal-stretch: 1; }
-                Text { text: MonData.ft-top; color: Theme.graphite; font-size: 11px; }
+                Text { text: L.t("Frame time · each line is a frame", "Tiempo de fotograma · cada línea es un fotograma"); color: Theme.ash; font-size: 13px; horizontal-stretch: 1; }
+                Text { text: MonData.ft-top; color: Theme.graphite; font-size: 13px; }
             }
             Rectangle {
                 vertical-stretch: 1; min-height: 120px;
@@ -277,13 +329,13 @@ component CoresCard inherits Rectangle {
             spacing: 8px;
             VerticalLayout { alignment: center; MonIcon { name: "cpu"; tint: Theme.ash; } }
             Text { text: L.t("Processor threads", "Hilos del procesador"); color: Theme.ash; font-size: 13px; horizontal-stretch: 1; }
-            Text { text: MonData.cores-sub; color: Theme.graphite; font-size: 11.5px; }
+            Text { text: MonData.cores-sub; color: Theme.graphite; font-size: 13px; }
         }
         bars := Rectangle {
             vertical-stretch: 1;
             for v[i] in MonData.cores: Rectangle {
+                // cambia de golpe con cada lectura, como los números: sin barras que suben y bajan solas
                 property <float> h: v / 100;
-                animate h { duration: 600ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
                 property <length> w: bars.width / max(1, MonData.cores.length);
                 x: i * self.w; width: self.w - 4px;
                 Rectangle { y: 0; height: parent.height; border-radius: 3px; background: #ffffff0a; }
@@ -308,7 +360,7 @@ component PickRow inherits Rectangle {
         VerticalLayout {
             alignment: center; horizontal-stretch: 1; spacing: 2px;
             Text { text: root.p.label; color: root.p.can ? Theme.paper : Theme.graphite; font-size: 13.5px; font-weight: 600; overflow: elide; }
-            if !root.p.can: Text { text: root.p.reason; color: Theme.graphite; font-size: 11px; overflow: elide; }
+            if !root.p.can: Text { text: root.p.reason; color: Theme.graphite; font-size: 13px; overflow: elide; }
         }
         if root.p.can: VerticalLayout { alignment: center; Switch { on: root.p.on; toggled => { MonData.toggle(root.p.id); } } }
     }
@@ -331,7 +383,7 @@ component OsdPickRow inherits Rectangle {
 }
 
 component GroupTitle inherits Text {
-    color: Theme.graphite; font-size: 11px; font-weight: 700; letter-spacing: 1px;
+    color: Theme.graphite; font-size: 13px; font-weight: 700; letter-spacing: 1px;
 }
 
 component Group inherits VerticalLayout {
@@ -380,7 +432,7 @@ component Customize inherits CutPanel {
             HorizontalLayout {
                 spacing: 10px; alignment: start;
                 GroupTitle { text: L.t("OVER THE GAME", "ENCIMA DEL JUEGO"); vertical-alignment: center; }
-                Text { text: L.t("What the overlay shows, top to bottom.", "Lo que enseña el overlay, de arriba abajo."); color: Theme.graphite; font-size: 11.5px; vertical-alignment: center; }
+                Text { text: L.t("What the overlay shows, top to bottom.", "Lo que enseña el overlay, de arriba abajo."); color: Theme.graphite; font-size: 13px; vertical-alignment: center; }
             }
             ogrid := Rectangle {
                 property <int> cols: 4;
@@ -404,11 +456,7 @@ export component MonitorPage inherits VerticalLayout {
     spacing: 0;
     HorizontalLayout {
         spacing: 16px;
-        VerticalLayout {
-            horizontal-stretch: 1; spacing: 10px;
-            PageTitle { text: "Monitor"; }
-            Lead { text: L.t("Everything your PC does while you play, live. No drivers and nothing injected into the game.", "Todo lo que hace tu PC mientras juegas, en directo. Sin drivers y sin tocar el juego."); }
-        }
+        Rectangle { horizontal-stretch: 1; }
         VerticalLayout {
             alignment: end; spacing: 0;
             HorizontalLayout {
@@ -421,9 +469,11 @@ export component MonitorPage inherits VerticalLayout {
             }
         }
     }
-    Rectangle { height: 24px; }
+    Rectangle { height: 14px; }
     GamePanel { page-width: root.page-width; height: 224px; }
     Rectangle { height: 12px; }
+    if MonData.osd-on && MonData.fix-text != "": OverlayNote { }
+    if MonData.osd-on && MonData.fix-text != "": Rectangle { height: 12px; }
     if MonData.custom: Customize { page-width: root.page-width; }
     if MonData.custom: Rectangle { height: 12px; }
     grid := Rectangle {

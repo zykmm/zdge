@@ -10,6 +10,8 @@ import json
 import winreg
 from pathlib import Path
 
+import paths
+
 ENUM = r"SYSTEM\CurrentControlSet\Enum\PCI"
 POLICY = r"Device Parameters\Interrupt Management\Affinity Policy"
 MSI = r"Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
@@ -91,11 +93,14 @@ def _snapshot(path: str) -> dict:
 
 def apply(devs: list[dict], cpu: int, backup: Path) -> list[str]:
     """Fija los `devs` a la CPU `cpu`. Guarda antes lo que había (se acumula). Requiere Administrador y reiniciar."""
-    prev = json.loads(backup.read_text(encoding="utf-8")) if backup.exists() else []
+    try:
+        prev = list(paths.read_state(backup, []))
+    except paths.Untrusted:
+        prev = []
     known = {p["path"] for p in prev}
     backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_text(json.dumps(prev + [{"path": d["path"], "name": d["name"], "values": _snapshot(d["path"])}
-                                         for d in devs if d["path"] not in known], indent=1), encoding="utf-8")
+    paths.write_state(backup, prev + [{"path": d["path"], "name": d["name"], "values": _snapshot(d["path"])}
+                                      for d in devs if d["path"] not in known], flush=True)
     done = []
     for d in devs:
         with winreg.CreateKeyEx(HIVE, rf"{d['path']}\{POLICY}", 0, winreg.KEY_SET_VALUE) as k:
@@ -106,9 +111,15 @@ def apply(devs: list[dict], cpu: int, backup: Path) -> list[str]:
 
 
 def undo(backup: Path) -> list[str]:
-    if not backup.exists():
-        return []
-    items = json.loads(backup.read_text(encoding="utf-8"))
+    items = paths.read_state(backup, [])
+    names = _undo_items(items)
+    paths.drop_state(backup)
+    return names
+
+
+def _undo_items(items: list[dict]) -> list[str]:
+    """Devuelve los valores guardados. Solo claves de dispositivos (Enum): el diario no sirve para escribir otra cosa."""
+    items = [it for it in items if str(it.get("path", "")).upper().startswith(ENUM.upper() + "\\")]
     for it in items:
         with winreg.CreateKeyEx(HIVE, rf"{it['path']}\{POLICY}", 0, winreg.KEY_SET_VALUE) as k:
             for n, v in it["values"].items():
@@ -120,7 +131,6 @@ def undo(backup: Path) -> list[str]:
                 else:
                     data = bytes.fromhex(v[0]) if v[1] == winreg.REG_BINARY else v[0]
                     winreg.SetValueEx(k, n, 0, v[1], data)
-    backup.unlink()
     return [it["name"] for it in items]
 
 
@@ -157,17 +167,14 @@ def gpu_candidates(game_cpus: list[int], bg_cpus: list[int]) -> list[int | None]
 
 def restore_devices(backup: Path, paths: set[str]) -> list[str]:
     """Como undo(), pero solo para estos dispositivos (lo demás que fijaras con --cpu se queda)."""
-    if not backup.exists():
-        return []
-    items = json.loads(backup.read_text(encoding="utf-8"))
+    import paths as zpaths  # el parámetro `paths` tapa el módulo
+    items = zpaths.read_state(backup, [])
     mine, rest = [i for i in items if i["path"] in paths], [i for i in items if i["path"] not in paths]
-    tmp = backup.with_suffix(".gpu.json")
-    tmp.write_text(json.dumps(mine), encoding="utf-8")
-    names = undo(tmp)
+    names = _undo_items(mine)
     if rest:
-        backup.write_text(json.dumps(rest, indent=1), encoding="utf-8")
+        zpaths.write_state(backup, rest, flush=True)
     else:
-        backup.unlink(missing_ok=True)
+        zpaths.drop_state(backup)
     return names
 
 
@@ -175,7 +182,7 @@ def tune_start(state: Path, candidates: list[int | None]) -> dict:
     st = {"candidates": candidates, "i": 0, "applied_at": 0, "game": None,
           "results": {}, "done": False, "winner": None}
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    paths.write_state(state, st)
     return st
 
 
@@ -201,9 +208,12 @@ def pick(st: dict) -> int | None:
 def tune_on_session(state: Path, backup: Path, record: dict, boot_time: float, now: float) -> str | None:
     """Tras cada partida. Devuelve un aviso para la interfaz (o None): 'next:<cpu>' (aplicada la siguiente prueba,
     vale tras reiniciar) o 'done:<cpu|default>'."""
-    if not state.exists():
+    try:
+        st = paths.read_state(state)
+    except paths.Untrusted:
         return None
-    st = json.loads(state.read_text(encoding="utf-8"))
+    if st is None:
+        return None
     m = record.get("metrics") or {}
     if st["done"] or not m.get("valid") or not m.get("p1_low"):
         return None
@@ -234,5 +244,5 @@ def tune_on_session(state: Path, backup: Path, record: dict, boot_time: float, n
                 apply(gpus, win, backup)
             st["done"], st["winner"], st["applied_at"] = True, _key(win), now
             msg = f"done:{_key(win)}"
-    state.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    paths.write_state(state, st)
     return msg

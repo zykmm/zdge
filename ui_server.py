@@ -29,6 +29,10 @@ import psutil
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import paths  # noqa: E402
+import rules  # noqa: E402
+# lanzado como script (__main__): que `import ui_server` en sus partes (ui_stats, ui_apps...) sea ESTE módulo,
+# no una segunda copia con sus propios hilos
+sys.modules.setdefault("ui_server", sys.modules[__name__])
 
 DATA = paths.DATA
 DIST = ROOT / "ui" / "dist"
@@ -188,7 +192,10 @@ def mon_sample(a=None):
     if _MONITOR is None:
         _MONITOR = sensors.Monitor(DATA / "live.json", DATA / "live.want", ping=lambda: PING["ms"])
     # osd_on: el overlay puede encenderse o apagarse en partida con Ctrl+Mayús+O; el interruptor del monitor lo sigue
-    return dict(_MONITOR.latest(float((a or {}).get("since") or 0)), osd_on=sensors.osd_prefs()["on"])
+    out = dict(_MONITOR.latest(float((a or {}).get("since") or 0)), osd_on=sensors.osd_prefs()["on"])
+    with paths.logged("ui_server.mon_sample"):  # ¿se ve el overlay encima del juego? (nunca tumba el monitor)
+        out["overlay"] = _overlay_status()
+    return out
 
 
 def system_stats(_a):
@@ -229,12 +236,14 @@ def _settings() -> dict:
         "freeze_apps": s.get("freeze_apps", [{"name": n, "path": ""} for n in cfg.get("suspend", [])]),
         "priority": s.get("priority", bool(cfg.get("touch_game"))),
         "p_cores": cfg.get("isolate", True),
+        "compare": bool(cfg.get("compare")),
+        "rules": rules.clean(cfg.get("game_rules")),  # reglas por juego  # modo comparación: con y sin ZDGE, partida a partida
         "services_basic": bool(cfg.get("hibernate_services", True)),
         # "Más a fondo" = modo ligero (encendido por defecto en todos los PCs)
         "services_aggressive": bool(cfg.get("aggressive_services")) or cfg.get("light_mode", "on") == "on",
         "standby": s.get("standby", {"mode": "gaming" if cfg.get("purge_standby") else "off", "list_mb": 1024,
                                      "free_below_mb": 2048, "interval_secs": 5}),
-        "detection": {**DETECTION, **s.get("detection", {}), "check_ms": int(cfg.get("poll_seconds", 2) * 1000)},
+        "detection": {**DETECTION, **s.get("detection", {}), "check_ms": _check_ms(cfg)},
     }
 
 
@@ -249,13 +258,19 @@ def _apply_settings(s: dict) -> None:
     cfg["targets"] = names
     cfg["trigger"] = "library" if s.get("trigger") == "library" else "any_fullscreen"  # el motor lo lee de aquí
     cfg["isolate"] = bool(s.get("p_cores", True))
+    cfg["compare"] = bool(s.get("compare"))
+    cfg["game_rules"] = rules.clean(s.get("rules"))
     cfg["suspend"] = [a["name"] for a in s.get("freeze_apps", [])] if s.get("freeze") else []
     cfg["touch_game"] = sorted({*names, "javaw.exe", "java.exe"}) if s.get("priority") else []
     cfg["hibernate_services"] = SAFE if s.get("services_basic") else []
     cfg["aggressive_services"] = bool(s.get("services_aggressive"))
     cfg["light_mode"] = "on" if cfg["aggressive_services"] else "off"
     cfg["purge_standby"] = s.get("standby", {}).get("mode", "off") != "off"
-    cfg["poll_seconds"] = max(0.5, s.get("detection", {}).get("check_ms", 2000) / 1000)
+    with contextlib.suppress(TypeError, ValueError, AttributeError):  # cuándo: Standby grande Y poca memoria libre
+        cfg["standby_list_mb"] = max(256, int(s["standby"].get("list_mb", 1024)))
+        cfg["standby_free_below_mb"] = max(256, int(s["standby"].get("free_below_mb", 2048)))
+    with contextlib.suppress(TypeError, ValueError):
+        cfg["poll_seconds"] = min(30.0, max(0.5, float(s.get("detection", {}).get("check_ms", 2000)) / 1000))
     _save_cfg(cfg)
     keep = {k: s[k] for k in ("trigger", "games", "profiles", "freeze", "freeze_apps", "priority",
                               "standby", "detection") if k in s}
@@ -293,7 +308,18 @@ def _elevate_target(args: list[str]) -> tuple[str, str]:
         return str(app), " ".join(f'"{a}"' for a in ["--zdge", *args])
     exe = Path(sys.executable).with_name("pythonw.exe")
     exe = exe if exe.exists() else Path(sys.executable)
-    return str(exe), " ".join(f'"{a}"' for a in [str(ROOT / "zdge.py"), *args])
+    # list2cmdline: las reglas de CommandLineToArgvW (comillas y barras invertidas), no comillas a mano: un argumento
+    # que acabe en \ o lleve " no se convierte en otros argumentos en el proceso con administrador
+    return str(exe), subprocess.list2cmdline([str(ROOT / "zdge.py"), *map(str, args)])
+
+
+def _check_ms(cfg: dict) -> int:
+    """poll_seconds de config.json para la interfaz, con los mismos límites que el motor (gamemode.poll_seconds)."""
+    try:
+        v = float(cfg.get("poll_seconds", 2))
+    except (TypeError, ValueError):
+        v = 2.0
+    return int((2.0 if v != v else min(30.0, max(0.5, v))) * 1000)
 
 
 def _runas(args: list[str]) -> bool:
@@ -311,7 +337,7 @@ def _keep_engine() -> None:
     - Deshabilitado y con una partida a medias sin restaurar: se lanza un momento para dejarlo todo como estaba."""
     app, asked, was_on, fixed = ROOT / "ZDGE.exe", False, None, False
     while True:
-        with contextlib.suppress(Exception):
+        with paths.logged("ui_server._keep_engine"):
             if autostart.registered() is None:
                 pass  # First installation is an explicit action in the original UI.
             elif not autostart.task_current():
@@ -348,14 +374,7 @@ def gm_open_taskmgr(_a=None):
 
 
 def _service_running() -> bool:
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", 47653))
-        return False
-    except OSError:
-        return True
-    finally:
-        s.close()
+    return paths.engine_running()
 
 
 def _read_json(p: Path):
@@ -457,114 +476,7 @@ def _run_zdge(args: list[str]) -> int:
     return r.returncode
 
 
-def net_status(_a=None):
-    """Página Red: el tipo de conexión, lo que se puede mejorar, si ya hay cambios de ZDGE (con copia para deshacer)
-    y el resultado de la última vez que se aplicó o deshizo."""
-    import netopt
-    d = netopt.scan()
-    items = netopt.plan(d, netopt.played_games(DATA / "sessions.jsonl"))
-    backup = DATA / "net_backup.json"
-    try:
-        applied = json.loads(backup.read_text(encoding="utf-8")) if backup.exists() else []
-    except ValueError:
-        applied = []
-    # lo que ZDGE cambió y sigue así sale como aplicado. Si vuelve a hacer falta (lo cambió alguien a mano, el driver
-    # se reinstaló o Windows lo restableció con una actualización), sale otra vez como pendiente, marcado: «Optimizar
-    # red» lo vuelve a aplicar y la copia guarda el valor de antes de la primera vez. Todo esto se lee sin
-    # administrador (propiedades de la tarjeta, registro, plan de energía y QoS); si la lectura falla, el plan sale
-    # vacío y nada se marca por error.
-    fresh = {i["id"]: i for i in items}
-    done_ids = {i.get("id") for i in applied}
-    drift = [dict(fresh[i["id"]], drift=True) for i in applied if i.get("id") in fresh]
-    items = [i for i in items if i["id"] not in done_ids] + drift
-    applied = [i for i in applied if i.get("id") not in fresh]
-    return {"adapters": d["adapters"], "gateway": d.get("gateway") or None,
-            "items": [_net_item(i) for i in items], "applied": [_net_item(i) for i in applied],
-            "drift": len(drift), "checked": time.time(),
-            "last": _read_json(DATA / "net_result.json"), "in_game": net_in_game()}
-
-
 NET_SERVICES = ("wuauserv", "bits", "dosvc", "usosvc")  # lo que descarga (y sube) por tu conexión sin pedirlo
-
-
-def net_in_game(path: Path | None = None) -> dict | None:
-    """Lo que Game Mode hizo con tu conexión en la última partida: qué servicios de descargas pausó y cuánto tiempo.
-    Es lo que más ancho de banda libera en Windows, y antes no se veía en ningún sitio."""
-    events = []
-    with contextlib.suppress(OSError):
-        for raw in (path or DATA / "activity.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()[-4000:]:
-            with contextlib.suppress(ValueError):
-                events.append(json.loads(raw))
-    starts = [i for i, e in enumerate(events) if isinstance(e, dict) and e.get("kind") == "start"]
-    if not starts:
-        return None
-    run = events[starts[-1]:]
-    paused = [e for e in run if e.get("kind") == "svc" and e.get("result") == "stopped"
-              and str(e.get("name", "")).lower() in NET_SERVICES]
-    first = min((e["t"] for e in paused), default=None)
-    end = next((e["t"] for e in run if e.get("kind") == "restore"), None)
-    return {"game": _pretty(run[0].get("name", "")), "t": run[0].get("t"),
-            "es": [_svc(e["name"]) for e in paused], "en": [_svc(e["name"], "en") for e in paused],
-            "minutes": round((end - first) / 60) if first and end else None, "running": end is None}
-
-
-def _net_item(i: dict) -> dict:
-    """Los datos, sin frases: la ventana escribe el texto en el idioma elegido."""
-    out = {k: i.get(k) for k in ("id", "kind", "adapter", "exe", "name", "title")}
-    out["drift"] = bool(i.get("drift"))
-    if i.get("exe"):
-        out["game"] = _pretty(i["exe"])
-    return out
-
-
-def net_apply(_a=None):
-    if not _runas(["net", "--apply"]):
-        raise RuntimeError("Permission was not granted / No se concedió el permiso de Windows.")
-    return {"requested": time.time()}
-
-
-def net_undo(_a=None):
-    if not _runas(["net", "--undo"]):
-        raise RuntimeError("Permission was not granted / No se concedió el permiso de Windows.")
-    return {"requested": time.time()}
-
-
-def _probe(send, host: str, n: int = 20, gap: float = 0.1) -> dict:
-    """n pings: media, variación entre pings seguidos (jitter), el peor y los perdidos."""
-    got = []
-    for _ in range(n):
-        ms = None
-        with contextlib.suppress(OSError):
-            ms = send(host)
-        got.append(ms)
-        time.sleep(gap)
-    ok = [x for x in got if x is not None]
-    if not ok:
-        return {"host": host, "avg": None, "jitter": None, "max": None, "loss": 100}
-    jit = statistics.fmean(abs(a - b) for a, b in zip(ok, ok[1:])) if len(ok) > 1 else 0.0
-    return {"host": host, "avg": round(statistics.fmean(ok), 1), "jitter": round(jit, 1), "max": max(ok),
-            "loss": round(100 * (len(got) - len(ok)) / len(got))}
-
-
-def net_test(_a=None):
-    """Prueba de 4 s: ping al router (tu red de casa: cable o Wi-Fi) y a Internet (tu proveedor). Así se ve dónde
-    está el problema, si lo hay."""
-    import netopt
-    try:
-        sends = _icmp(), _icmp()  # uno por hilo: cada uno con su búfer de respuesta
-    except (OSError, AttributeError):
-        raise RuntimeError("ICMP is not available / El ping no está disponible en este PC.") from None
-    gw = netopt.scan().get("gateway") or None
-    res: dict = {}
-    th = []
-    if gw:
-        th.append(threading.Thread(target=lambda: res.__setitem__("router", _probe(sends[0], gw))))
-    th.append(threading.Thread(target=lambda: res.__setitem__("internet", _probe(sends[1], PING["host"]))))
-    for t in th:
-        t.start()
-    for t in th:
-        t.join()
-    return res
 
 
 def _flag(name: str):
@@ -588,203 +500,6 @@ NOT_HOGS = {"system", "dwm.exe", "audiodg.exe", "csrss.exe", "idle", "registry",
 _TELEMETRY = re.compile(r"^\s+([\d.]+) %\s+\d+\s+(\S.*?\.exe)(?: \[([^\]]+)\])?")
 
 
-def _gone(exe: str, svc: str | None) -> bool:
-    """¿Ya no está en el PC? (p. ej. lo desinstalaste después de esa partida)."""
-    if svc:
-        try:
-            psutil.win_service_get(svc)
-            return False
-        except psutil.Error:
-            return True
-    path = (_read_json(APP_PATHS) or {}).get(exe.lower(), "")
-    return bool(path) and not Path(path).exists()
-
-
-def _hogs_by_csv() -> dict[str, list[dict]]:
-    """Lo que más CPU gastó en segundo plano en cada partida (del informe de la sesión, que cita su CSV de frames).
-    Solo lo que pasó del 20 % de un núcleo: por debajo no explica una caída de FPS."""
-    out: dict[str, list[dict]] = {}
-    for rep in REPORTS.glob("session-*.txt") if REPORTS.is_dir() else []:
-        with contextlib.suppress(OSError):
-            text = rep.read_text(encoding="utf-8", errors="ignore")
-            csv_name = re.search(r"(frames-\d{8}-\d{6}\.csv)", text)
-            if not csv_name:
-                continue
-            lines = text.splitlines()
-            game = lines[0].split("·")[1].strip().lower() if "·" in lines[0] else ""
-            hogs = []
-            for line in lines[1:]:
-                if "KERNEL" in line or line.startswith("FRAMES"):
-                    break
-                if (m := _TELEMETRY.match(line)) and float(m.group(1)) >= 20:
-                    exe, svc = m.group(2).strip(), m.group(3)
-                    if exe.lower() in NOT_HOGS or exe.lower() == game:
-                        continue
-                    hogs.append({"name": _app_meta(exe, "")["title"], "exe": exe, "service": svc,
-                                 "pct": round(float(m.group(1))),
-                                 "paused_now": bool(svc) and svc in gamemode_reactive(), "gone": _gone(exe, svc)})
-            out[csv_name.group(1)] = hogs
-    return out
-
-
-def gamemode_reactive() -> set[str]:
-    with contextlib.suppress(Exception):
-        import gamemode
-        return set(gamemode.REACTIVE)
-    return set()
-
-
-def zdge_stats(_a=None):
-    """Todas las partidas medidas, en orden, con lo justo para los gráficos de la pantalla Estadísticas.
-    build/driver/hogs sirven para explicar por qué una partida fue peor que las anteriores."""
-    out = []
-    path = DATA / "sessions.jsonl"
-    if not path.exists():
-        return out
-    hogs, limits = _hogs_by_csv(), {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        with contextlib.suppress(ValueError, KeyError, TypeError):
-            r = json.loads(line)
-            m = r.get("metrics") or {}
-            if not m.get("avg_fps"):
-                continue
-            neck = (m.get("pacing") or {}).get("bottleneck") or {}
-            prov = r.get("provenance") or {}
-            out.append({
-                "t": time.mktime(time.strptime(r["ts"], "%Y-%m-%d %H:%M")),
-                "game": _pretty(r["game"]), "exe": r["game"], "minutes": round(r.get("minutes", 0), 1),
-                "avg": round(m["avg_fps"]), "p1": round(m.get("p1_low") or 0), "p01": round(m.get("p01_low") or 0),
-                "stutter": round(m.get("stutter_per_min") or 0, 1),
-                "cpu_pct": round(100 - neck["gpu_bound_pct"]) if neck.get("gpu_bound_pct") is not None else None,
-                "cpu_fps": round(neck["cpu_ceiling"]) if neck.get("cpu_ceiling") else None,
-                "cap": (m.get("pacing") or {}).get("cap"),
-                "culprits": [c["name"] for c in m.get("culprits") or []],
-                "csv": r.get("csv"), "build": prov.get("game"), "driver": (prov.get("gpu_driver") or [None])[0],
-                "hogs": hogs.get(r.get("csv") or "", []),
-                "limit_now": limits.setdefault(r["game"], _game_limit_now(r["game"])),
-            })
-    return out
-
-
-TIMELINES = DATA / "timeline"
-COMMON_CAPS = (30, 60, 72, 75, 90, 100, 120, 144, 165, 170, 180, 200, 237, 240, 280, 300, 360)
-
-
-def _detect_cap(per_second: list[int]) -> int | None:
-    """Límite de FPS puesto en el juego o el driver: la partida se queda clavada en un valor típico (144, 240...).
-    Sin límite, los FPS suben y bajan con la escena; con límite, el techo es una raya. Se ignoran menús y cargas."""
-    play = sorted(f for f in per_second if f >= 40)
-    if len(play) < 30:
-        return None
-    top = play[int(len(play) * 0.9)]
-    near = sum(1 for f in play if abs(f - top) <= max(2, top * 0.03)) / len(play)
-    cap = min(COMMON_CAPS, key=lambda c: abs(c - top))
-    return cap if near >= 0.5 and abs(cap - top) <= max(2, cap * 0.03) else None
-
-
-def _game_limit_now(exe: str) -> int | None:
-    """El límite de FPS que tiene puesto ahora el juego en su configuración (0 = sin límite), si se sabe leer."""
-    if "fortnite" not in exe.lower():
-        return None
-    ini = Path(os.environ.get("LOCALAPPDATA", "")) / "FortniteGame/Saved/Config/WindowsClient/GameUserSettings.ini"
-    with contextlib.suppress(OSError, ValueError):
-        if m := re.search(r"^FrameRateLimit=([\d.]+)", ini.read_text(encoding="utf-8", errors="ignore"), re.M):
-            return round(float(m.group(1)))
-    return None
-
-
-def _phases(exe: str, csv_name: str, fps_s: list[int]) -> tuple[list[str], str, int]:
-    """Estado de cada segundo (partida, lobby/menús, carga, segundo plano) y de dónde sale: "log" si el propio juego
-    lo apunta (Unreal: Fortnite, Valorant...), "estimate" si se deduce de los FPS."""
-    n = len(fps_s)
-    ph, source = None, "estimate"
-    start = bench.session_start(csv_name)
-    if start:
-        path = _installed_paths().get(exe.lower(), "") or (_read_json(APP_PATHS) or {}).get(exe.lower(), "")
-        with contextlib.suppress(OSError, ValueError):
-            if evs := matchlog.events(exe, path, start, start + n + 5):
-                segs = matchlog.segments(evs, start, start + n + 5)
-                if any(st == matchlog.MATCH for *_, st, _ in segs):
-                    ph = [matchlog.state_at(segs, start + i + 0.5) or matchlog.LOADING for i in range(n)]
-                    source = "log"
-    if ph is None:
-        ph = matchlog.estimate(fps_s)
-    runs, cur = 0, 0
-    for p in ph + [None]:  # partidas: tramos de partida de al menos 30 s (antes de marcar los ratos minimizados,
-        if p == matchlog.MATCH:  # que no parten una partida en dos)
-            cur += 1
-        else:
-            runs += cur >= 30
-            cur = 0
-    i = 0
-    while i < n:  # el limitador de segundo plano (juego minimizado): 30 FPS clavados 5 s o más en plena partida.
-        j = i     # En el lobby no: Fortnite baja a 30 si no tocas nada (ahorro de energía) y sigue siendo lobby.
-        while j < n and 28 <= fps_s[j] <= 31 and ph[j] in (matchlog.MATCH, matchlog.BACKGROUND):
-            j += 1
-        if j - i >= 5:
-            ph[i:j] = [matchlog.BACKGROUND] * (j - i)
-        i = max(j, i + 1)
-    return ph, source, runs
-
-
-def zdge_timeline(a):
-    """La partida segundo a segundo (del CSV de PresentMon): FPS de cada tramo y su segundo más lento, para ver las
-    subidas y bajadas que una media por partida esconde. Se calcula una vez y se guarda en data/timeline/."""
-    src = frames.resolve(REPORTS / Path(str(a.get("csv") or "")).name)  # .csv o ya comprimida (.zcsv)
-    if not src.name.startswith("frames-") or not src.exists():
-        return {"points": [], "seconds": 0}
-    cache = TIMELINES / (src.with_suffix("").name + ".json")
-    growing = src.suffix == ".csv" and time.time() - src.stat().st_mtime < 120  # la partida en curso
-    if (old := _read_json(cache)) and old.get("v") == 5 and not growing:
-        return old
-    per: dict[str, dict[int, list]] = {}  # app -> segundo -> [frames, ms]
-    clock: dict[str, float] = {}  # el tiempo sale de sumar los frames: la columna de tiempo cambia de unidad según
-    first: dict[str, float] = {}  # con la marca de tiempo de cada frame (QPC en ms) el reloj es exacto aunque haya
-    with frames.reader(src, ["Application", "MsBetweenPresents", "CPUStartQPCTimeInMs"]) as rows:  # huecos largos
-        for row in rows:
-            app = row.get("Application")
-            try:
-                ft = float(row["MsBetweenPresents"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not 0 < ft < 60_000:
-                continue
-            try:
-                q = float(row["CPUStartQPCTimeInMs"])
-                t = clock[app] = q - first.setdefault(app, q)
-            except (KeyError, TypeError, ValueError):  # PresentMon 1.x: se suman los frames
-                t = clock[app] = clock.get(app, 0.0) + ft
-            sec = per.setdefault(app, {}).setdefault(int(t / 1000), [0, 0.0])
-            sec[0] += 1
-            sec[1] += ft
-    if not per:
-        return {"points": [], "seconds": 0}
-    # el juego: la app que más frames presenta
-    game_app, secs = max(per.items(), key=lambda kv: sum(v[0] for v in kv[1].values()))
-    t0, t1 = min(secs), max(secs)
-    n = t1 - t0 + 1
-    fps_s = [secs[s][0] if s in secs else 0 for s in range(t0, t1 + 1)]
-    ph, source, n_matches = _phases(str(game_app or ""), src.name, fps_s)
-    step = max(1, -(-n // 360))  # como mucho ~360 puntos: se ve el detalle sin emborronar
-    points = []
-    for start in range(0, n, step):
-        win = [(fps_s[i], ph[i]) for i in range(start, min(n, start + step)) if fps_s[i] > 0]
-        if win:
-            fps = [f for f, _ in win]
-            states = [p for _, p in win]
-            points.append({"s": start, "fps": round(sum(fps) / len(fps)), "low": min(fps),
-                           "ph": max(set(states), key=states.count)})
-    play = [f for f, p in zip(fps_s, ph) if p == matchlog.MATCH and f > 0]
-    out = {"v": 5, "seconds": n, "step": step, "points": points, "source": source, "matches": n_matches,
-           "phases": {k: ph.count(k) for k in (matchlog.MATCH, matchlog.MENU, matchlog.LOADING, matchlog.BACKGROUND)},
-           "match_fps": round(sum(play) / len(play)) if play else None,
-           "cap": _detect_cap(play if len(play) >= 30 else [v[0] for v in secs.values()])}
-    with contextlib.suppress(OSError):
-        TIMELINES.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(out), encoding="utf-8")
-    return out
-
-
 # ---------------------------------------------------------------- lo que ZDGE va haciendo, en palabras sencillas
 SERVICE_NAMES = {  # nombre del servicio -> (español, inglés)
     "wsearch": ("Búsqueda de Windows", "Windows Search"), "dosvc": ("Optimización de distribución", "Delivery Optimization"),
@@ -805,265 +520,9 @@ def _b(es: str, en: str) -> dict:
     return {"es": es, "en": en}
 
 
-def _svc(name: str, lang: str = "es") -> str:
-    es, en = SERVICE_NAMES.get(name.lower(), (name, name))
-    return en if lang == "en" else es
-
-
-def _svc_b(name: str) -> dict:
-    return _b(_svc(name), _svc(name, "en"))
-
-
-def _app(name: str) -> str:
-    return name.rsplit(".", 1)[0] if name.lower().endswith(".exe") else name
-
-
-def _irq_where(e: dict, lang: str) -> str:
-    cpu = str(e.get("cpu", ""))
-    if cpu == "default":
-        return "como estaba" if lang == "es" else "as it was"
-    return f"CPU {cpu}"
-
-
-def _light_why(e: dict, lang: str) -> str:
-    gb = str(e.get("ram_gb", "?"))
-    es, en = {"ram": (f"{gb.replace('.', ',')} GB de RAM", f"{gb} GB RAM"),
-              "cores": (f"{e.get('cores', '?')} núcleos", f"{e.get('cores', '?')} cores"),
-              "hdd": ("disco duro", "hard drive")}, lang == "en"
-    return ", ".join(es[r][en] for r in e.get("reasons", []) if r in es)
-
-
-def _line(e: dict) -> dict | None:
-    k, n = e.get("kind"), e.get("name", "")
-    g, ap, sv, sve = _pretty(n), _app(n), _svc(n), _svc(n, "en")
-    text = {
-        "start": _b(f"{g} detectado: empieza la optimización", f"{g} detected: optimization starts"),
-        "ram": _b(f"Memoria liberada para el juego: {e.get('mb', 0)} MB", f"Memory freed for the game: {e.get('mb', 0)} MB"),
-        "prio": _b(f"Prioridad alta para {g}", f"High priority for {g}"),
-        "prio_next": _b(f"{g} tiene antitrampas: no se toca. La próxima vez que lo abras, Windows le dará prioridad alta",
-                        f"{g} has anti-cheat: left alone. Next time you open it, Windows gives it high priority"),
-        "prio_launch": _b(f"Prioridad alta para {g} (puesta por Windows al abrirlo)",
-                          f"High priority for {g} (set by Windows at launch)"),
-        "prio_denied": _b(f"Windows no dejó subir la prioridad de {g}", f"Windows refused to raise {g}'s priority"),
-        "anticheat": _b("Juego con antitrampas: no se toca, solo se aparta lo demás",
-                        "Anti-cheat game: left untouched, everything else is moved aside"),
-        "measure": _b("Midiendo tus FPS en segundo plano", "Measuring your FPS in the background"),
-        "frames_analyze": _b("Analizando los FPS de la partida", "Analysing the match's FPS"),
-        "saved": _b(f"Partida de {g} guardada: ya aparece en tus sesiones", f"{g} match saved: it's in your sessions now"),
-        "app": _b(f"{ap} → núcleos de ahorro", f"{ap} → efficiency cores"),
-        "frozen": _b(f"{ap} en pausa mientras juegas", f"{ap} paused while you play"),
-        "resumed": _b(f"{ap} vuelve a funcionar (lo quitaste de la lista)", f"{ap} resumed (you removed it from the list)"),
-        "voice": _b(f"{ap} → núcleos de ahorro (sin tocar su audio)", f"{ap} → efficiency cores (audio untouched)"),
-        "svc_wait": _b(f"Los servicios se pausan en {e.get('seconds', 0)} s, cuando el antitrampas ya arrancó",
-                       f"Services pause in {e.get('seconds', 0)} s, once the anti-cheat is up"),
-        "no_admin": _b("Sin permisos de administrador: los servicios no se pueden pausar",
-                       "No administrator rights: services cannot be paused"),
-        "svc_hot": _b(f"{sv} gastaba CPU en plena partida: pausado", f"{sve} was using CPU mid-match: paused"),
-        "released": _b(f"Estás usando {ap}: va a toda velocidad hasta que vuelvas al juego",
-                       f"You're using {ap}: full speed until you go back to the game"),
-        "svc_back": _b(f"Abriste la app de {sv}: su servicio vuelve a funcionar",
-                       f"You opened {sve}'s app: its service is running again"),
-        "light": _b(f"PC modesto ({_light_why(e, 'es')}): modo ligero, Game Mode va más a fondo",
-                    f"Modest PC ({_light_why(e, 'en')}): light mode, Game Mode goes further"),
-        "trim": _b(f"{e.get('mb', 0)} MB de RAM de {e.get('n', 0)} apps de fondo pasan al juego",
-                   f"{e.get('mb', 0)} MB of RAM from {e.get('n', 0)} background apps handed to the game"),
-        "timer": _b(f"Reloj del sistema a {e.get('ms', 0)} ms (el más exacto en tu PC según zdge bench --timer)",
-                    f"System clock at {e.get('ms', 0)} ms (the most precise on your PC per zdge bench --timer)"),
-        "irq_next": _b(f"Interrupciones de la GPU: siguiente prueba ({_irq_where(e, 'es')}). Vale cuando reinicies",
-                       f"GPU interrupts: next test ({_irq_where(e, 'en')}). Takes effect when you restart"),
-        "irq_done": _b(f"Interrupciones de la GPU: elegido {_irq_where(e, 'es')} por tus partidas. Vale cuando reinicies",
-                       f"GPU interrupts: {_irq_where(e, 'en')} chosen from your sessions. Takes effect when you restart"),
-        "gpu_pref": _b(f"{g} usará la tarjeta gráfica rápida desde la próxima vez que lo abras",
-                       f"{g} will use the fast graphics card from the next time you open it"),
-        "battery": _b("Portátil sin cargador: en batería Windows limita la potencia. Enchúfalo para más FPS",
-                      "Laptop on battery: Windows limits power. Plug it in for more FPS"),
-        "power": _b("Modo de energía: máximo rendimiento hasta que cierres el juego",
-                    "Power mode: best performance until you close the game"),
-        "restore": _b(f"Juego cerrado: {e.get('processes', 0)} procesos que seguían abiertos y {e.get('services', 0)} servicios"
-                      " devueltos a la normalidad",
-                      f"Game closed: {e.get('processes', 0)} processes still open and {e.get('services', 0)} services back to normal"),
-    }.get(k)
-    if k == "svc":
-        why = str(e.get("why") or "")
-        text = {"stopped": _b(f"{sv}: pausado", f"{sve}: paused"),
-                "failed": _b(f"{sv}: Windows no dejó pausarlo", f"{sve}: Windows refused to pause it"),
-                "skipped": _b(f"{sv}: se deja en marcha ({why})", f"{sve}: left running ({why})"),
-                "idle": _b(f"{sv}: ya estaba parado", f"{sve}: already stopped")}.get(e.get("result"))
-    if not text:
-        return None
-    tone = "warn" if k in ("prio_denied", "no_admin", "battery") or e.get("result") == "failed" else         "done" if k in ("restore",) else "ok"
-    return {"t": e["t"], "kind": k, "text": text, "tone": tone}
-
-
-def gm_activity(_a=None):
-    """Feed en directo de la sesión (o de la última) y los contadores de las barras de progreso."""
-    path = DATA / "activity.jsonl"
-    events = []
-    with contextlib.suppress(OSError):
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            with contextlib.suppress(ValueError):
-                events.append(json.loads(raw))
-    st = _read_json(DATA / "status.json")
-    active = bool(st) and psutil.pid_exists(st.get("pid", -1))
-    svc = [e for e in events if e.get("kind") == "svc"]
-    svc_try = [e for e in events if e.get("kind") == "svc_try"]
-    total = (svc_try[-1].get("n") if svc_try else None) or next(
-        (e.get("n") for e in events if e.get("kind") == "svc_wait"), 0)
-    start = next((e for e in events if e.get("kind") == "start"), None)
-    current = svc_try[-1]["name"] if svc_try and len(svc_try) > len(svc) else None
-    # cada proceso apartado una vez (por pid): el que se pausa después no cuenta doble; sin pid (motor anterior), por línea
-    touched = {e.get("pid", f"#{i}"): e for i, e in enumerate(events) if e.get("kind") in ("app", "voice", "frozen")}
-    if active and (not start or start["t"] < st.get("started", 0) - 60):
-        # motor de una versión anterior: no deja el detalle paso a paso, pero status.json dice lo esencial
-        return {"active": True, "game": _pretty(st.get("game", "")), "since": st.get("started"), "finished": False,
-                "apps": st.get("processes", 0), "frozen": st.get("frozen", 0), "svc_done": 0, "svc_total": 0,
-                "svc_stopped": 0, "svc_current": None, "svc_wait_until": None, "svc_legacy": bool(st.get("services")),
-                "ram_mb": 0, "items": [], "legacy": True}
-    return {
-        "active": active, "game": _pretty(start["name"]) if start else None, "since": start["t"] if start else None,
-        "finished": any(e.get("kind") == "restore" for e in events),
-        "apps": len(touched), "app_names": len({e.get("name", "").lower() for e in touched.values()}),
-        "frozen": max(0, sum(e.get("kind") == "frozen" for e in events) - sum(e.get("kind") == "resumed" for e in events)),
-        "svc_done": len(svc), "svc_total": total, "svc_stopped": sum(e.get("result") == "stopped" for e in svc),
-        "svc_current": _svc_b(current) if current else None,
-        "svc_wait_until": next((e["t"] + e.get("seconds", 0) for e in events if e.get("kind") == "svc_wait"), None),
-        "ram_mb": sum(e.get("mb", 0) for e in events if e.get("kind") == "ram"),
-        "items": _lines([e for e in events[-1500:] if isinstance(e, dict) and "t" in e])[::-1][:150],
-    }
-
-
 # ---------------------------------------------------------------- "Revisar mi PC": comprobaciones reales, una a una
 SCAN = {"running": False, "steps": [], "done": False}
 SCAN_STEPS = ["pc", "apps", "cores", "services", "ram", "clean", "games", "service"]
-
-
-def _scan_step(key: str) -> dict:
-    """Una comprobación de «Revisar mi PC». Textos de una línea, con el número delante: se leen de un vistazo."""
-    cfg = _cfg()
-    if key == "apps":
-        windir = os.environ.get("SystemRoot", r"C:\Windows").lower()
-        # Sin abrir procesos (puede haber un juego con antitrampas abierto): tabla del sistema dos veces, 1 s aparte
-        t0 = native.procs()
-        procs = []
-        for q in t0.values():
-            exe = native.image_path(q.pid).lower()
-            if exe and not exe.startswith(windir) and q.name.lower() not in PROTECTED:
-                procs.append(q)
-        time.sleep(1)
-        t1 = native.procs()
-        cpu = 0.0
-        for q in procs:
-            if (r := t1.get(q.pid)) is not None and abs(r.ctime - q.ctime) < 0.01:
-                cpu += 100 * max(0.0, r.cpu - q.cpu)  # % de un núcleo en 1 s, como cpu_percent()
-        cpu /= psutil.cpu_count()
-        names = len({(q.name or "").lower() for q in procs})
-        return {"tone": "ok", "text": _b(f"{names} apps abiertas · {cpu:.0f} % de CPU · se apartan al jugar",
-                                         f"{names} open apps · {cpu:.0f}% CPU · set aside while you play")}
-    if key == "pc":
-        hw = native.hardware()
-        disk = {True: ("disco duro", "hard drive"), False: ("SSD", "SSD"), None: ("disco", "disk")}[hw.get("hdd")]
-        ram = f"{hw['ram_gb']:.1f}"
-        base = _b(f"{ram.replace('.', ',')} GB de RAM · {hw['cores']} núcleos · {disk[0]}",
-                  f"{ram} GB RAM · {hw['cores']} cores · {disk[1]}")
-        win = native.windows_gaming_checks()
-        if win["background_recording"]:
-            return {"tone": "warn", "text": _b("Xbox Game Bar graba en segundo plano: quítalo en Configuración › Juegos",
-                                               "Xbox Game Bar records in the background: turn it off in Settings › Gaming")}
-        if not win["windows_game_mode"]:
-            return {"tone": "warn", "text": _b("Modo de juego de Windows apagado: actívalo en Configuración › Juegos",
-                                               "Windows Game Mode is off: turn it on in Settings › Gaming")}
-        if win["pagefile_mb"] == 0 and hw["ram_gb"] <= 16:
-            return {"tone": "warn", "text": _b("Sin archivo de paginación: los juegos pueden cerrarse sin avisar",
-                                               "No page file: games can close without warning")}
-        return {"tone": "ok", "text": base}
-    if key == "cores":
-        try:
-            topo = native.cpu_topology()
-            top = max(e for e, _ in topo.values())
-            fast = len({c for e, c in topo.values() if e == top})
-            slow = len({c for e, c in topo.values() if e != top})
-        except (OSError, ValueError):
-            fast, slow = psutil.cpu_count(False), 0
-        if slow:
-            return {"tone": "ok", "text": _b(f"{fast} núcleos rápidos para el juego · {slow} de ahorro para el resto",
-                                             f"{fast} fast cores for the game · {slow} efficiency cores for the rest")}
-        return {"tone": "ok", "text": _b(f"{fast} núcleos · el resto de apps irá con prioridad baja",
-                                         f"{fast} cores · other apps run at low priority")}
-    if key == "services":
-        names = list(cfg.get("hibernate_services") or [])
-        if cfg.get("aggressive_services") or cfg.get("light_mode", "on") == "on":
-            names += ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "gupdate", "Spooler"]
-        running = []
-        for n in names:
-            with contextlib.suppress(psutil.Error, OSError):
-                if psutil.win_service_get(n).status() == "running":
-                    running.append(n)
-        if not names:
-            return {"tone": "warn", "text": _b("La pausa de servicios está apagada (actívala en Game Mode)",
-                                               "Service pausing is off (turn it on in Game Mode)")}
-        if not running:
-            return {"tone": "ok", "text": _b("Ninguno molesta ahora mismo", "None is in the way right now")}
-        return {"tone": "ok", "text": _b(f"{len(running)} se pausarán mientras juegas (Windows Update y otros)",
-                                         f"{len(running)} will pause while you play (Windows Update and more)")}
-    if key == "ram":
-        vm = psutil.virtual_memory()
-        free, total = vm.available / 2**30, vm.total / 2**30
-        low = free < 4
-        es = f"{free:.1f} GB libres de {total:.1f} GB".replace(".", ",")
-        return {"tone": "warn" if low else "ok",
-                "text": _b(es + (" · va justa: cierra lo que no uses" if low else ""),
-                           f"{free:.1f} GB free of {total:.1f} GB" + (" · tight: close what you don't need" if low else ""))}
-    if key == "clean":
-        import cleanup
-        items = cleanup.find()
-        if not items:
-            return {"tone": "ok", "text": _b("Nada que limpiar ahora", "Nothing to clean right now")}
-        total = cleanup.fmt_size(sum(i["bytes"] for i in items))
-        return {"tone": "info", "action": "clean", "text": _b(f"{total} de temporales que se pueden borrar",
-                                                              f"{total} of temporary files you can delete")}
-    if key == "games":
-        s = [x for x in zdge_stats() if x["minutes"] >= 5]
-        if not s:
-            return {"tone": "info", "text": _b("Juega una partida y aquí verás tus FPS reales",
-                                               "Play a match and your real FPS show up here")}
-        last = s[-1]
-        return {"tone": "ok", "text": _b(f"{last['game']}: {last['avg']} FPS de media · {len(s)} partidas medidas",
-                                         f"{last['game']}: {last['avg']} FPS average · {len(s)} sessions measured")}
-    if key == "service":
-        if _service_running():
-            return {"tone": "ok", "text": _b("Activo y vigilando tus juegos", "On and watching for your games")}
-        if autostart.registered() is None:
-            return {"tone": "warn", "action": "install", "text": _b("Sin activar: actívalo en Inicio", "Not active: turn it on in Overview")}
-        if autostart.is_off():
-            return {"tone": "warn", "text": _b("Apagado: enciéndelo con el interruptor", "Off: turn it on with the switch")}
-        return {"tone": "warn", "text": _b("Parado: enciéndelo con el interruptor", "Stopped: turn it on with the switch")}
-    return {"tone": "info", "text": _b("", "")}
-
-
-def _scan_run() -> None:
-    for key in SCAN_STEPS:
-        SCAN["current"] = key
-        t0 = time.time()
-        try:
-            res = _scan_step(key)
-        except Exception as e:  # una comprobación rota no tumba el resto
-            print(f"[revisar] {key}: {e!r}", file=sys.stderr)  # el detalle va al registro, no a la pantalla
-            res = {"tone": "info", "text": _b("No se pudo comprobar esta vez", "Could not check this time")}
-        time.sleep(max(0.0, 0.5 - (time.time() - t0)))  # que cada paso se vea, sin alargar los que ya tardan
-        SCAN["steps"].append({"key": key, **res})
-    SCAN.update(running=False, done=True, current=None)
-
-
-def pc_scan_start(_a=None):
-    if not SCAN["running"]:
-        SCAN.update(running=True, done=False, steps=[], current=None, started=time.time())
-        threading.Thread(target=_scan_run, daemon=True).start()
-    return pc_scan_status()
-
-
-def pc_scan_status(_a=None):
-    return {"running": SCAN["running"], "done": SCAN["done"], "steps": SCAN["steps"], "total": len(SCAN_STEPS),
-            "current": SCAN.get("current")}
 
 
 def gm_read_log(_a=None):
@@ -1077,21 +536,6 @@ PROTECTED = set(
     "taskmgr.exe,explorer.exe,msedgewebview2.exe,python.exe,pythonw.exe,zdge.exe".split(","))  # ZDGE no se pausa a sí mismo
 
 
-def _window_pids() -> set[int]:
-    pids: set[int] = set()
-    user32 = ctypes.windll.user32
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def cb(hwnd, _):
-        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
-            pid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            pids.add(pid.value)
-        return True
-    user32.EnumWindows(cb, 0)
-    return pids
-
-
 ICON_PATHS: dict[str, list[str]] = {}  # id del icono -> fuentes (solo rutas que la propia interfaz ha listado)
 PRETTY_EXACT = {"osu!": "osu!", "javaw": "Minecraft", "robloxplayerbeta": "Roblox", "r5apex": "Apex Legends",
                 "r5apex_dx12": "Apex Legends", "tslgame": "PUBG: Battlegrounds", "cs2": "Counter-Strike 2",
@@ -1100,162 +544,10 @@ PRETTY_EXACT = {"osu!": "osu!", "javaw": "Minecraft", "robloxplayerbeta": "Roblo
                 "valorant-win64-shipping": "Valorant"}
 
 
-def _app_meta(name: str, path: str = "", icon_src: str = "", icon_alt: str = "") -> dict:
-    """Nombre e icono originales de una app, para enseñarla como en Windows: 'Brave Browser' con su león.
-    icon_src: un icono mejor que el del .exe (Riot guarda el de 256 px aparte; el del .exe es de 32).
-    icon_alt: el de la tienda, solo si el .exe no trae (Steam, GOG)."""
-    base = name.rsplit(".", 1)[0]
-    known = PRETTY_EXACT.get(base.lower()) or PRETTY.get(
-        base.replace("-Win64-Shipping", "").replace("_", " ").lower().replace(" ", ""))
-    title = known or (appinfo.title(path, name) if path else appinfo.pretty_stem(base))
-    inst = _installed_icons().get(name.lower(), ("", ""))
-    sources = [icon_src or inst[0], path, icon_alt or inst[1]]
-    icon = None
-    if any(sources):
-        iid = hashlib.sha1("|".join(sources).lower().encode()).hexdigest()[:16]
-        ICON_PATHS[iid] = sources
-        icon = f"/icon/{iid}.png?t={TOKEN}"
-    return {"title": title, "icon": icon}
-
-
 APP_PATHS = DATA / "app_paths.json"  # nombre del .exe -> ruta: dónde se vio abierta cada app o dónde está instalada
 
 
-def _remember_paths(found: dict[str, str]) -> None:
-    known = _read_json(APP_PATHS) or {}
-    new = {k: v for k, v in found.items() if v and known.get(k) != v}
-    if new:
-        with contextlib.suppress(OSError):
-            DATA.mkdir(parents=True, exist_ok=True)
-            APP_PATHS.write_text(json.dumps({**known, **new}, indent=1), encoding="utf-8")
-
-
-def _game_dirs() -> list[Path]:
-    """Carpetas donde viven los juegos instalados: bibliotecas de Steam, instalaciones de Epic y Riot."""
-    dirs: list[Path] = []
-    for pf in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
-        vdf = Path(pf or "") / "Steam" / "steamapps" / "libraryfolders.vdf"
-        with contextlib.suppress(OSError):
-            for m in re.finditer(r'"path"\s+"([^"]+)"', vdf.read_text(encoding="utf-8", errors="ignore")):
-                dirs.append(Path(m.group(1).replace("\\\\", "\\")) / "steamapps" / "common")
-        dirs.append(Path(pf or "") / "Riot Games")
-    with contextlib.suppress(OSError):
-        import games
-        dirs += [Path(d) for d in games.epic_dirs()]
-    dirs.append(Path(r"C:\Riot Games"))
-    return [d for d in dict.fromkeys(dirs) if d.is_dir()]
-
-
-def _find_installed(name: str, depth: int = 5) -> str:
-    target = name.lower()
-    for root in _game_dirs():
-        top = len(root.parts)
-        for cur, subdirs, files in os.walk(root):
-            hit = next((f for f in files if f.lower() == target), None)
-            if hit:
-                return str(Path(cur) / hit)
-            if len(Path(cur).parts) - top >= depth:
-                subdirs.clear()
-    return ""
-
-
 _INSTALLED: list = [0.0, []]
-
-
-def _installed() -> list[dict]:
-    """Juegos instalados (Steam, Epic, Riot, Xbox, GOG y los que Windows reconoce), releídos cada 2 min como mucho."""
-    import games
-    if time.time() - _INSTALLED[0] > 120:
-        with contextlib.suppress(OSError):
-            _INSTALLED[:] = [time.time(), games.installed()]
-    return _INSTALLED[1]
-
-
-def _installed_icons() -> dict[str, tuple[str, str]]:
-    return {g["exe"].lower(): (g.get("icon", ""), g.get("icon_alt", "")) for g in _INSTALLED[1]}  # sin forzar la búsqueda
-
-
-def _installed_paths() -> dict[str, str]:
-    return {g["exe"].lower(): g["path"] for g in _installed()}
-
-
-def games_installed(_a=None):
-    """Para "Añadir juego" y "Tus juegos": tus juegos instalados con su nombre e icono originales, sin abrirlos, y cómo
-    iniciarlos (games.launch_plan)."""
-    import games
-    out = []
-    for g in _installed():
-        meta = _app_meta(g["exe"], g["path"], g.get("icon", ""), g.get("icon_alt", ""))
-        plan = {}
-        with contextlib.suppress(OSError):
-            plan = games.launch_plan(g)
-        out.append({"name": g["exe"], "path": g["path"], "store": g["store"],
-                    "title": g["title"] if g["store"] != "Windows" and g["title"] else meta["title"],
-                    "icon": meta["icon"], "via": plan.get("via", ""), "can_play": plan.get("kind") != "none",
-                    "why": plan.get("why", "")})
-    return out
-
-
-def game_play(a=None):
-    """«Jugar» en Inicio: si ya está abierto, y si no, cómo pedirle a su tienda que lo abra. Quien lo abre es la
-    ventana de ZDGE, con los permisos del usuario: un juego abierto como administrador molesta a los antitrampas."""
-    import games
-    exe = str((a or {}).get("exe") or "").lower()
-    g = next((x for x in _installed() if x["exe"].lower() == exe), None)
-    if not g:
-        raise ValueError("Ese juego ya no está instalado")
-    running = exe in {q.name.lower() for q in native.procs().values()}  # sin abrir procesos
-    if exe == "javaw.exe":
-        running = False  # cualquier Java se llama así: que el launcher decida
-    return {"running": running, "plan": games.launch_plan(g), "title": g["title"] or g["exe"]}
-
-
-def _apps_meta(names: list[dict]) -> dict:
-    """Para las listas guardadas (juegos, apps en pausa): la ruta guardada, la de la app abierta, la última vez que se
-    vio abierta, o la instalación del juego en Steam/Epic/Riot. Con la ruta salen su nombre y su icono originales."""
-    running = {}
-    for q in native.procs().values():  # sin abrir procesos: rutas leídas del sistema
-        if q.name.lower() not in running and (exe := native.image_path(q.pid)):
-            running[q.name.lower()] = exe
-    known = _read_json(APP_PATHS) or {}
-    inv = _installed_paths() if names else {}
-    out, found = {}, {}
-    for a in names:
-        n = a.get("name", "")
-        k = n.lower()
-        path = a.get("path") or running.get(k) or inv.get(k) or known.get(k, "")
-        if path and not Path(path).exists():
-            path = ""
-        if not path and k not in known:  # se busca una sola vez; "" = no está instalado en sitios conocidos
-            path = found[k] = _find_installed(n)
-            known[k] = path
-        out[k] = _app_meta(n, path)
-    if found:
-        with contextlib.suppress(OSError):
-            DATA.mkdir(parents=True, exist_ok=True)
-            APP_PATHS.write_text(json.dumps(known, indent=1), encoding="utf-8")
-    return out
-
-
-def gm_list_processes(_a=None):
-    win, by = _window_pids(), {}
-    windir = os.environ.get("SystemRoot", r"C:\Windows").lower()
-    for q in native.procs().values():  # sin abrir procesos: nombre, ruta y memoria salen de la tabla del sistema
-        name = q.name
-        if not name or q.pid in (0, 4):
-            continue
-        e = by.get(name.lower())
-        if e is None:
-            e = by[name.lower()] = {"name": name, "path": native.image_path(q.pid), "icon": None, "count": 0,
-                                    "memory": 0, "has_window": False, "protected": False}
-        e["count"] += 1
-        e["memory"] += q.wset  # = rss de psutil (WorkingSetSize)
-        e["has_window"] |= q.pid in win
-        e["protected"] |= name.lower() in PROTECTED or (e["path"] or "").lower().startswith(windir)
-    for e in by.values():
-        e.update(_app_meta(e["name"], e["path"]))
-    _remember_paths({k: e["path"] for k, e in by.items() if e["path"] and not e["protected"]})
-    return sorted(by.values(), key=lambda e: -e["memory"])
 
 
 # ---------------------------------------------------------------- historial: lo que ZDGE cambió y se puede deshacer
@@ -1265,236 +557,10 @@ _CLEAN_LOCK = threading.Lock()
 CLEAN_FRESH_S = 15 * 60
 
 
-def cleanup_preview(_a=None):
-    import cleanup
-    items = cleanup.find()
-    _CLEAN.update(at=time.time(), items=items)
-    return {"items": items, "min_age_hours": cleanup.MIN_AGE_HOURS}
-
-
-def cleanup_apply(a=None):
-    """Borra solo las categorías elegidas en la interfaz (todas si no se elige ninguna). Usa el escaneo que ya ve la
-    interfaz si es reciente (medir todo otra vez tardaba un minuto con la barra parada en 0 %); si no, mide solo las
-    categorías elegidas. Emite cleanup://progress mientras borra."""
-    import cleanup
-    if not _CLEAN_LOCK.acquire(blocking=False):
-        raise RuntimeError("Ya hay una limpieza en marcha")
-    try:
-        return _cleanup_apply(cleanup, set((a or {}).get("ids") or []))
-    finally:
-        _CLEAN_LOCK.release()
-
-
-def _cleanup_apply(cleanup, wanted: set[str]):
-    if time.time() - _CLEAN["at"] < CLEAN_FRESH_S and _CLEAN["items"]:
-        items = [i for i in _CLEAN["items"] if not wanted or i["id"] in wanted]
-    else:
-        emit("cleanup://progress", {"pct": 0, "bytes": 0, "total": 0, "measuring": True})
-        items = cleanup.find(only=wanted or None)
-    if not items:
-        return {"files": 0, "bytes": 0, "errors": 0, "by_id": {}}
-    total = sum(i.get("bytes", 0) for i in items) or 1
-    # carpetas de Windows (Windows Update, C:\Windows\Temp...): esta interfaz corre sin administrador y ahí cada
-    # archivo fallaría con «acceso denegado»; esa parte la hace un proceso elevado, con un solo aviso de UAC
-    adm = [] if native.is_admin() else [i for i in items if i.get("admin")]
-    # la barra se reparte: primero lo tuyo, luego (con permiso) lo de Windows. La primera parte nunca pasa de su
-    # tramo: apply() termina diciendo «100 %» y eso dejaba la barra llena antes de empezar lo de Windows
-    adm_bytes = sum(i.get("bytes", 0) for i in adm)
-    first = total - adm_bytes
-
-    def progress(done_bytes, _total, _pct):
-        d = min(done_bytes, first)
-        emit("cleanup://progress", {"pct": min(100, d * 100 // total), "bytes": d, "total": total})
-
-    emit("cleanup://progress", {"pct": 0, "bytes": 0, "total": total})
-    res = cleanup.apply(items, progress=progress, admin=False if adm else None)
-    denied: list[str] = []
-    if adm:
-        res2 = _clean_elevated([i["id"] for i in adm], first, total)
-        if res2 is None:
-            denied = [i["id"] for i in adm]
-            for i in adm:  # lo que no se borró por no aceptar el aviso cuenta como no borrado
-                res.setdefault(i["id"], {"bytes": 0, "files": 0, "errors": 0})["errors"] += i.get("files", 0)
-        else:
-            for k, v in res2.items():
-                r = res.setdefault(k, {"bytes": 0, "files": 0, "errors": 0})
-                for f in ("bytes", "files", "errors"):
-                    r[f] += v.get(f, 0)
-    out = {"files": sum(v["files"] for v in res.values()), "bytes": sum(v["bytes"] for v in res.values()),
-           "errors": sum(v["errors"] for v in res.values()), "by_id": res, "admin_denied": denied}
-    # el escaneo guardado ya no vale para lo que se acaba de limpiar
-    _CLEAN["items"] = [i for i in _CLEAN["items"] if i["id"] not in res or i["id"] in denied]
-    emit("cleanup://progress", {"pct": 100, "bytes": total, "total": total, "done": True})
-    return out
-
-
-class _SHELLEXECUTEINFOW(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
-                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
-                ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
-                ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
-                ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
-
-
-def _runas_process(args: list[str]):
-    """Como _runas, pero devuelve el proceso elevado (handle) para seguirlo; None si no se aceptó el aviso."""
-    exe, params = _elevate_target(args)
-    SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOASYNC = 0x40, 0x100
-    info = _SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(_SHELLEXECUTEINFOW), fMask=SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-                              lpVerb="runas", lpFile=exe, lpParameters=params, lpDirectory=str(ROOT), nShow=0)
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
-        return None
-    return info.hProcess
-
-
-def _clean_elevated(ids: list[str], done_before: int, total: int) -> dict | None:
-    """Limpia las categorías que piden administrador en un proceso elevado y pasa su avance a la barra.
-    None si el usuario no aceptó el aviso de Windows."""
-    k32 = ctypes.windll.kernel32
-    prog = DATA / f"cleanup-progress-{os.getpid()}.json"
-    prog.unlink(missing_ok=True)
-    emit("cleanup://progress", {"pct": min(100, done_before * 100 // total), "bytes": done_before, "total": total,
-                                "admin_wait": True})
-    h = _runas_process(["clean", "--admin-only", "--ids", ",".join(ids), "--progress", str(prog),
-                        "--total", str(max(1, total - done_before))])
-    if h:  # ya aceptado: el proceso elevado manda desde aquí
-        emit("cleanup://progress", {"pct": min(100, done_before * 100 // total), "bytes": done_before, "total": total})
-    if not h:
-        return None
-    last: dict = {}
-    try:
-        while True:
-            exited = k32.WaitForSingleObject(h, 250) == 0
-            with contextlib.suppress(OSError, ValueError):
-                last = json.loads(prog.read_text(encoding="utf-8"))
-            d = done_before + int(last.get("bytes", 0))
-            emit("cleanup://progress", {"pct": min(100, d * 100 // total), "bytes": min(d, total), "total": total})
-            if last.get("done") or exited:
-                return last.get("by_id") or {}
-    finally:
-        k32.CloseHandle(h)
-        prog.unlink(missing_ok=True)
-
-
 # ---------------------------------------------------------------- apps instaladas: desinstalar por peso y quitar restos
-
-def _icon_url(sources: list[str]) -> str | None:
-    sources = [x for x in sources if x]
-    if not sources:
-        return None
-    iid = hashlib.sha1("|".join(sources).lower().encode()).hexdigest()[:16]
-    ICON_PATHS[iid] = sources
-    return f"/icon/{iid}.png?t={TOKEN}"
-
-
-def apps_list(_a=None):
-    import apps
-    r = apps.list_apps()
-    for a in r["apps"]:
-        a["icon"] = _icon_url(a.pop("icon_srcs", []))
-    return r
-
-
-def apps_uninstall(a):
-    import apps
-    return apps.uninstall(str((a or {}).get("id", "")))
-
-
-def apps_status(a):
-    import apps
-    return apps.status(str((a or {}).get("id", "")))
 
 
 ISOLATE = ("app", "voice", "frozen")
-
-
-def _isolated(run: list[dict]) -> dict:
-    """Una tanda de procesos apartados, en una línea: «148 procesos de 25 apps → núcleos de ahorro: chrome ×40…».
-    Un navegador son decenas de procesos: una línea por proceso llenaba el historial de «git → núcleos de ahorro»."""
-    by_pid = {e.get("pid", f"#{i}"): e for i, e in enumerate(run)}
-    n = len(by_pid)
-    counts = collections.Counter(_app(e.get("name", "")) for e in by_pid.values())
-    frozen = sum(e.get("kind") == "frozen" for e in by_pid.values())
-    top = [f"{a} ×{c}" if c > 1 else a for a, c in counts.most_common(3)]
-    more = len(counts) - len(top)
-    es_top = ", ".join(top) + (f" y {more} más" if more else "")
-    en_top = ", ".join(top) + (f" and {more} more" if more else "")
-    if len(counts) == 1:
-        (only, _), = counts.items()
-        text = _b(f"{n} procesos de {only} → núcleos de ahorro", f"{n} {only} processes → efficiency cores")
-    else:
-        text = _b(f"{n} procesos de {len(counts)} apps → núcleos de ahorro: {es_top}",
-                  f"{n} processes from {len(counts)} apps → efficiency cores: {en_top}")
-    if frozen:
-        text = {k: v + (f" · {frozen} en pausa" if k == "es" else f" · {frozen} paused") for k, v in text.items()}
-    return {"t": run[-1]["t"], "kind": "app", "text": text, "tone": "ok"}
-
-
-def _services(run: list[dict]) -> dict:
-    """La tanda de servicios en una línea: «5 servicios en pausa: Windows Update, BITS… · 9 ya estaban parados»."""
-    def names(result: str, lang: str) -> list[str]:
-        return list(dict.fromkeys(_svc(e.get("name", ""), lang) for e in run if e.get("result") == result))
-
-    def listed(xs: list[str], more: str) -> str:
-        return ", ".join(xs[:4]) + (f" {more} {len(xs) - 4}" if len(xs) > 4 else "")
-    stopped = sum(e.get("result") == "stopped" for e in run)
-    idle = len(run) - stopped
-    if stopped:
-        es = f"{stopped} servicios en pausa: {listed(names('stopped', 'es'), 'y')}" + (" más" if len(names('stopped', 'es')) > 4 else "")
-        en = f"{stopped} services paused: {listed(names('stopped', 'en'), 'and')}" + (" more" if len(names('stopped', 'en')) > 4 else "")
-        if idle:
-            es, en = es + f" · {idle} ya estaban parados", en + f" · {idle} were already stopped"
-    else:
-        es = f"{idle} servicios ya estaban parados: {listed(names('idle', 'es'), 'y')}" + (" más" if len(names('idle', 'es')) > 4 else "")
-        en = f"{idle} services were already stopped: {listed(names('idle', 'en'), 'and')}" + (" more" if len(names('idle', 'en')) > 4 else "")
-    return {"t": run[-1]["t"], "kind": "svc", "text": _b(es, en), "tone": "ok"}
-
-
-def _group(e: dict):
-    """Qué líneas seguidas se juntan: los procesos apartados, y los servicios pausados o ya parados."""
-    k = e.get("kind")
-    if k in ISOLATE:
-        return "isolate"
-    if k == "svc" and e.get("result") in ("stopped", "idle"):
-        return "svc"
-    return None
-
-
-def _lines(events: list[dict]) -> list[dict]:
-    """Los pasos en palabras, en orden; lo que pasa en tanda (procesos, servicios) va junto en una línea."""
-    out: list[dict] = []
-    run: list[dict] = []
-
-    def flush() -> None:
-        if len(run) == 1:
-            out.append(_line(run[0]))
-        elif run:
-            out.append(_isolated(run) if _group(run[0]) == "isolate" else _services(run))
-        run.clear()
-    for e in events:
-        g = _group(e)
-        if g is not None and (not run or _group(run[0]) == g):
-            run.append(e)
-            continue
-        x = None
-        if g is None:
-            with contextlib.suppress(KeyError, TypeError):
-                x = _line(e)
-            if not x:
-                continue  # lo que no se enseña (svc_try entre servicio y servicio) no corta la tanda
-        flush()
-        if g is not None:
-            run.append(e)
-        else:
-            out.append(x)
-    flush()
-    return [x for x in out if x]
-
-
-def apps_remove_leftovers(a):
-    import apps
-    a = a or {}
-    return apps.remove_leftovers(str(a.get("id", "")), [str(i) for i in a.get("ids") or []])
 
 
 def history_list(_a=None):
@@ -1560,6 +626,15 @@ def update_install(_a=None):
     return {"state": "downloading", "pct": 0, "error": ""}
 
 
+# partes de ui_server en sus propios módulos (usan lo compartido como ui_server.X)
+from ui_overlay import _OVERLAY, ENV_EVERY, _mtime, _overlay_status, _overlay_view, overlay_fix  # noqa: E402,F401
+from ui_stats import TIMELINES, COMMON_CAPS, _gone, _hogs_by_csv, gamemode_reactive, zdge_stats, _detect_cap, _game_limit_now, _phases, zdge_timeline  # noqa: E402,F401
+from ui_activity import _svc, _svc_b, _app, _irq_where, _light_why, _line, gm_activity  # noqa: E402,F401
+from ui_scan import _scan_step, _scan_run, pc_scan_start, pc_scan_status  # noqa: E402,F401
+from ui_apps import _window_pids, _app_meta, _remember_paths, _game_dirs, _find_installed, _installed, _installed_icons, _installed_paths, games_installed, game_play, _apps_meta, gm_list_processes, cleanup_preview, cleanup_apply, _cleanup_apply, _SHELLEXECUTEINFOW, _runas_process, _clean_elevated, _icon_url, apps_list, apps_uninstall, apps_status, _isolated, _services, _group, _lines, apps_remove_leftovers  # noqa: E402,F401
+from ui_net import net_status, net_in_game, _net_item, net_apply, net_undo, _probe, net_test  # noqa: E402,F401
+
+
 COMMANDS = {
     "update_check": update_check,
     "update_install": update_install,
@@ -1572,6 +647,7 @@ COMMANDS = {
     "gm_install": gm_install,
     "gm_power": gm_power,
     "mon_sample": mon_sample,
+    "overlay_fix": overlay_fix,
     "net_status": net_status,
     "net_apply": net_apply,
     "net_undo": net_undo,

@@ -19,6 +19,29 @@ pub fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
 }
 
+/// La lista `cur` pasa a ser `v` cambiando solo lo distinto. Devuelve un modelo nuevo solo la primera vez (o si `cur`
+/// no es un VecModel); después, None: la interfaz conserva sus elementos y solo se redibujan las filas cambiadas.
+pub fn sync<T: Clone + PartialEq + 'static>(cur: ModelRc<T>, v: Vec<T>) -> Option<ModelRc<T>> {
+    use slint::Model;
+    let Some(m) = cur.as_any().downcast_ref::<VecModel<T>>() else { return Some(model(v)) };
+    let n = m.row_count();
+    for (i, x) in v.iter().enumerate().take(n) {
+        if m.row_data(i).as_ref() != Some(x) {
+            m.set_row_data(i, x.clone());
+        }
+    }
+    if v.len() > n {
+        for x in v.into_iter().skip(n) {
+            m.push(x);
+        }
+    } else {
+        for i in (v.len()..n).rev() {
+            m.remove(i);
+        }
+    }
+    None
+}
+
 /// La tarjeta de actualización de la barra lateral: solo cuando GitHub tiene una versión más nueva.
 fn render_update(ui: &AppWindow, st: &State) {
     let en = st.en;
@@ -51,31 +74,26 @@ pub fn render(ui: &AppWindow, st: &State) {
 
     // tarjeta de Game Mode de la barra lateral (main.jsx EngineCard); el rotor lo comparte con Inicio
     let mode = home::engine_mode(st);
-    let game = st.status.as_ref().map(|s| crate::fmt::s(s, "game_name")).unwrap_or("");
     let card = match mode {
         "loading" => t(en, "Connecting", "Conectando"),
         "setup" => t(en, "Not active", "Sin activar"),
         "off" => t(en, "Off", "Apagado"),
         "starting" => t(en, "Turning on", "Encendiendo"),
         "stopped" => t(en, "Stopped", "Parado"),
-        "ready" => t(en, "Armed", "Activo"),
-        _ if !game.is_empty() => game.to_string(),
+        "ready" => t(en, "On", "Activo"),
         _ => t(en, "Boosting", "Optimizando"),
     };
     // barra superior: el estado real del Game Mode (antes decía "Motor local conectado", que solo significaba que
     // esta ventana hablaba con su servidor interno, aunque el Game Mode estuviera parado)
     let elevated = st.status.as_ref().is_some_and(|s| crate::fmt::b(s, "elevated"));
     let outdated = st.status.as_ref().is_some_and(|s| crate::fmt::b(s, "outdated"));
+    // el interruptor de arriba ya dice encendido / apagado: aquí solo lo que no cabe en él
     let (top, warn) = match mode {
-        "loading" => (t(en, "Connecting…", "Conectando…"), false),
-        "setup" => (t(en, "Game Mode is not installed", "Game Mode sin instalar"), true),
-        "off" => (t(en, "Game Mode off", "Game Mode apagado"), true),
-        "starting" => (t(en, "Turning Game Mode on…", "Encendiendo Game Mode…"), false),
-        "stopped" => (t(en, "Game Mode stopped", "Game Mode parado"), true),
-        _ if outdated => (t(en, "Game Mode running an old version: restart the PC", "Game Mode con versión antigua: reinicia el PC"), true),
-        _ if !elevated => (t(en, "Game Mode on, without administrator rights", "Game Mode activo, sin permisos de administrador"), true),
-        "active" if !game.is_empty() => (t(en, &format!("Game Mode optimizing {game}"), &format!("Game Mode optimizando {game}")), false),
-        _ => (t(en, "Game Mode on: waiting for a game", "Game Mode activo: esperando un juego"), false),
+        "ready" | "active" if outdated => (t(en, "Game Mode is running an old version: restart the PC to use the new one.",
+            "Game Mode usa una versión antigua: reinicia el PC para usar la nueva."), true),
+        "ready" | "active" if !elevated => (t(en, "Game Mode is on without administrator rights: it can't pause Windows services.",
+            "Game Mode está encendido sin permisos de administrador: no puede pausar servicios de Windows."), true),
+        _ => (String::new(), false),
     };
     render_update(ui, st);
     ui.set_status_text(top.into());

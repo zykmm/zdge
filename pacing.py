@@ -102,12 +102,13 @@ def render_bottleneck(b: dict | None) -> str:
     cpu_pct = round(100 - b["gpu_bound_pct"], 1)
     who = "CPU" if cpu_pct >= 50 else "GPU"
     line = (f"LÍMITE · {who} en el {max(cpu_pct, b['gpu_bound_pct'])} % de los frames · techo CPU ~{b['cpu_ceiling']} FPS"
-            f" · techo GPU ~{b['gpu_ceiling']} FPS")
+            f" · techo GPU ~{b['gpu_ceiling']} FPS (estimados con los tiempos de cada frame)")
     if b["gpu_ceiling"] > 1.3 * b["cpu_ceiling"]:
         line += ("\n       la GPU va sobrada: puedes subir calidad gráfica casi gratis; para más FPS solo ayudan CPU, RAM"
                  " (doble canal, XMP) y quitarle trabajo de fondo a los núcleos P")
     elif b["cpu_ceiling"] > 1.3 * b["gpu_ceiling"]:
-        line += "\n       la CPU va sobrada: bajar resolución/calidad o DLSS sube FPS; optimizar Windows apenas lo hará"
+        line += ("\n       la CPU va sobrada y el límite es la gráfica: optimizar Windows apenas lo subirá; ayuda que nada"
+                 " más use la GPU mientras juegas (overlays, grabación, navegador) y que no se caliente")
     return line
 
 
@@ -133,10 +134,14 @@ def render(p: dict, modes: dict | None = None) -> str:
         L.append(f"       techo VRR {p['ceiling']} FPS (monitor {p['hz']} Hz): fallaría el {c['miss_pct']} % · variación ~{c['jitter_pct']} %"
                  "  <- competitivo: máximo FPS sin salir de G-SYNC/FreeSync")
     if modes:
+        import overlayfix
         mode, share = present_share(modes)
-        warn = "" if mode.startswith("Hardware") and "Independent" in mode and share >= 90 else (
-            "  <- compuesto por Windows (DWM): más latencia y peor ritmo; usa pantalla completa y cierra overlays"
-            if mode.startswith("Composed") or share < 90 else
-            "  <- 'Legacy Flip': juego antiguo/OpenGL; prueba 'Optimizaciones para juegos en ventana' de Windows")
+        k = overlayfix.kind(mode)
+        warn = {
+            "iflip": "" if share >= 90 else "  <- directo a la pantalla casi siempre; el resto lo compuso Windows (Alt+Tab, avisos encima)",
+            "composed": "  <- compuesto por Windows (DWM): unos ms más de latencia; sin bordes con MPO encendido lo evita",
+            "exclusive": "  <- pantalla completa exclusiva: ningún overlay puede verse encima (el monitor de ZDGE lo arregla si se puede)",
+            "blt": "  <- modo de ventana antiguo de DirectX: más latencia; «Optimizaciones para juegos en ventana» de Windows",
+        }.get(k, "")
         L.append(f"       presentación: {mode} {share} %{warn}")
     return "\n".join(L)

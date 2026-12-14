@@ -33,15 +33,27 @@ pub fn run_engine(python: Option<String>) -> i32 {
     } else {
         python.into_iter().chain(["pythonw".into(), "python".into()]).collect()
     };
+    // Si el motor muere a mitad de partida (un fallo, falta de memoria o «Finalizar tarea», que Windows no distingue),
+    // lo que apartó (apps en pausa, servicios, plan de energía) se quedaría así: se ejecuta `zdge.py restore` una vez,
+    // con los mismos permisos, y se termina. No se relanza el motor: si lo cerraste tú, se queda cerrado.
     loop {
         let child = candidates
             .iter()
             .find_map(|exe| quiet(Command::new(exe).arg(&script).args(["service", "--engine"]).current_dir(&root)).spawn().ok());
         let Some(mut child) = child else { return 3 };
         let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
-        if code != EXIT_UPDATED {
-            return code;
+        if code == EXIT_UPDATED {
+            continue;
         }
+        if code != 0 {
+            let restored = candidates.iter().find_map(|exe| {
+                quiet(Command::new(exe).arg(&script).arg("restore").current_dir(&root)).spawn().ok()
+            });
+            if let Some(mut r) = restored {
+                let _ = r.wait();
+            }
+        }
+        return code;
     }
 }
 

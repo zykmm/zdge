@@ -15,7 +15,9 @@ import contextlib
 import ctypes
 import hashlib
 import json
+import os
 import re
+import subprocess
 import time
 import urllib.request
 from pathlib import Path
@@ -127,10 +129,67 @@ def download(info: dict, folder: Path, progress=None) -> Path:
         part.unlink(missing_ok=True)
         raise ValueError("la huella SHA256 del instalador no coincide: no se ejecuta")
     part.replace(dest)
+    _VERIFIED[str(dest).lower()] = expected
     return dest
 
 
+_VERIFIED: dict[str, str] = {}  # instalador descargado -> la huella publicada con la que se comprobó
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _lock(path: Path):
+    """Abre el archivo sin dejar que nadie lo cambie, lo renombre ni lo borre mientras siga abierto (solo comparte
+    lectura): entre comprobar la huella y ejecutarlo, otro programa no puede cambiarlo por otro."""
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                wintypes.DWORD, wintypes.HANDLE]
+    h = k32.CreateFileW(str(path), 0x80000000, 0x1, None, 3, 0x80, None)  # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING
+    if not h or h == wintypes.HANDLE(-1).value:
+        raise OSError(ctypes.get_last_error(), "no se pudo bloquear el instalador")
+    return h
+
+
+def _unlock(h) -> None:
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(h))
+
+
+def signature(path: Path) -> str:
+    """Estado de la firma Authenticode (Valid, NotSigned, HashMismatch...). La ruta va en una variable de entorno,
+    nunca dentro del comando. Sin ventana."""
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                            "(Get-AuthenticodeSignature -LiteralPath $env:ZDGE_SIG_PATH).Status"],
+                           capture_output=True, text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
+                           env={**os.environ, "ZDGE_SIG_PATH": str(path)})
+        return r.stdout.strip() or "Unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "Unknown"
+
+
 def run_setup(exe: Path) -> bool:
-    """Abre el instalador en modo actualización (con el aviso de UAC si ZDGE está instalado para todo el PC)."""
-    r = ctypes.windll.shell32.ShellExecuteW(None, "open", str(exe), "--update", str(exe.parent), 1)
-    return r > 32
+    """Abre el instalador en modo actualización (con el aviso de UAC si ZDGE está instalado para todo el PC).
+    Solo uno que descargó y comprobó download(); con el archivo bloqueado se vuelve a comprobar la huella y, si viene
+    firmado, que la firma sea válida. Se ejecuta sin soltar el bloqueo."""
+    expected = _VERIFIED.get(str(exe).lower())
+    if not expected:
+        raise ValueError("este instalador no lo descargó ni lo comprobó ZDGE: no se ejecuta")
+    h = _lock(exe)
+    try:
+        if _sha256(exe) != expected:
+            raise ValueError("el instalador cambió después de comprobarlo: no se ejecuta")
+        sig = signature(exe)
+        if sig not in ("Valid", "NotSigned", "Unknown"):  # firmado pero con la firma rota o de otro: no
+            raise ValueError(f"la firma del instalador no es válida ({sig}): no se ejecuta")
+        r = ctypes.windll.shell32.ShellExecuteW(None, "open", str(exe), "--update", str(exe.parent), 1)
+        return r > 32
+    finally:
+        _unlock(h)

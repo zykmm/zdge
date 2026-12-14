@@ -1,0 +1,110 @@
+"""Constantes del modo juego: listas de servicios y procesos, umbrales. GPL-3.0-only."""
+import psutil
+
+
+NORMAL, BELOW, ABOVE = psutil.NORMAL_PRIORITY_CLASS, psutil.BELOW_NORMAL_PRIORITY_CLASS, psutil.ABOVE_NORMAL_PRIORITY_CLASS
+
+
+HOSTILE_CPU, HOSTILE_CTX = 0.01, 500  # >1 % de un núcleo o >500 cambios de contexto/s durante la partida
+
+
+PERF_LIMIT = r"\Processor Information(_Total)\% Performance Limit"
+
+
+# Voz/overlay: no se congelan ni se les baja prioridad (cortaría el audio), pero sí se sacan de los núcleos del juego.
+# Discord gastaba 11-23 % de un núcleo P en cada partida sin que ZDGE lo tocara (estaba en games.PROTECT).
+CONFINE = ["discord"]
+
+
+# Mantenimiento de Windows: viven en System32 (no son "de terceros") pero no deben competir con el juego. En una
+# partida de Fortnite wuaucltcore.exe (Windows Update) usaba un núcleo entero y TiWorker instalaba a la vez.
+WINDOWS_BACKGROUND = ["wuaucltcore.exe", "tiworker.exe", "mousocoreworker.exe", "compattelrunner.exe",
+                      "searchindexer.exe", "searchprotocolhost.exe", "searchfilterhost.exe", "dismhost.exe",
+                      "sihclient.exe", "musnotificationux.exe", "usoclient.exe"]
+
+
+REHIBERNATE_S = 30  # Windows Update (UsoSvc, wuauserv) se vuelve a arrancar solo a mitad de partida
+
+
+MAX_RESTOP = 3  # si Windows lo rearranca más veces, algo lo necesita: se deja en paz (pelear solo genera E/S y eventos)
+
+
+ANTICHEAT_GRACE_S = 45  # los servicios se paran cuando el antitrampas ya arrancó (FACEIT/Vanguard miran Update y seguridad)
+
+
+# Por defecto: servicios que despiertan con trabajo pesado y se restauran sin efectos visibles (reports/Servicios de
+# Windows al jugar.md). InventorySvc: traza ETW con un núcleo saturado varios minutos cada 6 h.
+HIBERNATE_SAFE = ["WSearch", "DoSvc", "wuauserv", "UsoSvc", "BITS", "WerSvc", "DiagTrack", "MapsBroker", "InventorySvc"]
+
+
+# Opt-in ("aggressive_services": true): sin beneficio medido o cuestan alguna función (Phone Link, impresora...).
+HIBERNATE_AGGRESSIVE = ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "edgeupdatem", "gupdate", "gupdatem", "Spooler"]
+
+
+# Solo si consumen: StorSvc gastó un 8 % de un núcleo en una partida y nada en las demás.
+# GhostTuneSensors (el servicio de sensores de Ghost Tune, la app anterior del mismo autor): en reposo no gasta nada, pero al detectar un juego
+# lee los sensores con un driver de kernel (PawnIO) y llegó al 68 % de un núcleo; con él instalado, Fortnite pasó de
+# 3,5 a 6,8 ms de CPU por fotograma (de ~250 a ~142 FPS). Pausarlo no rompe nada: Ghost Tune solo deja de ver sensores hasta que acaba la partida.
+REACTIVE = ["StorSvc", "CDPSvc", "GhostTuneSensors"]
+
+
+REACTIVE_CPU, REACTIVE_HOT_S = 0.03, 20  # >3 % de un núcleo durante 20 s seguidos
+
+
+# Modo ligero: lo que Game Mode hace por defecto en todos los PCs (antes, solo en los modestos: ≤ 8 GB de RAM,
+# ≤ 4 núcleos o Windows en disco duro). En un PC potente apenas se nota; en uno de 4 GB con disco duro, SysMain, el
+# indexador o el actualizador de Google se comen la RAM y el disco que el juego necesita. Siempre solo durante la
+# partida y restaurando al salir:
+# también el nivel agresivo de servicios y los servicios de terceros en inicio automático (actualizadores, ayudantes
+# de apps), vacía de la RAM las apps de fondo y pone el modo de energía en "Máximo rendimiento".
+# Nunca se paran los servicios de terceros que controlan algo que se usa al jugar: drivers, audio, periféricos,
+# ventiladores y modos de energía del fabricante del portátil, VPN, antitrampas y las tiendas de juegos (Steam y Epic
+# los necesitan VAC y Easy Anti-Cheat).
+LIGHT_KEEP = ["nvidia", "amd", "radeon", "intel", "realtek", "audio", "sound", "nahimic", "dolby", "waves", "sonic",
+              "logitech", "lghub", "logioptions", "razer", "corsair", "steelseries", "hyperx", "roccat", "wooting",
+              "asus", "armoury", "msi", "lenovo", "vantage", "legion", "dell", "alienware", "hpsvc", "omen", "acer",
+              "predator", "nitro", "gigabyte", "aorus", "synaptics", "elan", "touchpad", "fan", "thermal", "battery",
+              "power", "killer", "vpn", "wireguard", "openvpn", "tailscale", "zerotier", "hamachi", "nord", "proton",
+              "steam", "epic", "battle.net", "blizzard", "ubisoft", "uplay", "eabackground", "origin", "rockstar",
+              "riot", "vgc", "vgk", "anticheat", "battleye", "faceit", "parsec", "anydesk", "teamviewer", "rustdesk",
+              "sunshine", "bluetooth", "defender", "security", "antivirus", "kaspersky", "eset", "avast", "avg",
+              "bitdefender", "norton", "mcafee", "malwarebytes", "printer", "clicktorun", "office", "discord",
+              "obs", "streamlabs", "spotify", "teams", "zoom", "slack", "whatsapp", "telegram", "zdge",
+              # lo que se rompe o pierde trabajo si se para a medias: copias de seguridad, sincronización, máquinas
+              # virtuales, gestores de contraseñas y el equipo de streaming o iluminación
+              "backup", "macrium", "veeam", "acronis", "sync", "dropbox", "googledrive", "onedrive", "nextcloud",
+              "vmware", "virtualbox", "vbox", "docker", "1password", "bitwarden", "keeper", "elgato", "streamdeck",
+              "nzxt", "icue", "openrgb", "signalrgb", "voicemeeter", "vb-audio", "wallpaper"]
+
+
+# carpetas genéricas que no dicen de quién es el servicio (y en las que "rog", "ea"... aparecerían por casualidad)
+_GENERIC = ("program files (x86)", "program files", "common files", "programdata", "windowsapps", "appdata")
+
+
+# Más servicios de Windows que el modo ligero pausa: diagnóstico, telemetría, sincronización de correo y calendario,
+# ubicación, el seguimiento de accesos directos, la salud de Update y la IA de Windows 11 (WSAIFabricSvc). Ninguno
+# está en el camino de un juego, de la red, del audio ni de los mandos (reports/Servicios de Windows al jugar.md);
+# los que no están en marcha no se tocan. Advanced SystemCare y Razer Cortex paran listas parecidas.
+LIGHT_WINDOWS = ["DPS", "WdiServiceHost", "WdiSystemHost", "diagsvc", "TrkWks", "dmwappushservice", "lfsvc",
+                 "WMPNetworkSvc", "uhssvc", "OneSyncSvc", "MessagingService", "WSAIFabricSvc", "SEMgrSvc", "wisvc",
+                 "RetailDemo", "RemoteRegistry", "Fax", "MicrosoftEdgeElevationService"]
+
+
+# Procesos que el modo ligero pausa solos (además de los que elijas): actualizadores, gestores de cierres y los
+# widgets y Enlace Móvil de Windows. Esperan sin hacer nada útil durante la partida y despiertan a descargar o
+# indexar; pausados no gastan CPU, disco ni red, y al cerrar el juego siguen donde estaban. Nada se cierra: no se
+# pierde trabajo. Nunca los de las tiendas de juegos ni los que cuelgan del propio juego.
+LIGHT_SUSPEND = ("update", "updater", "crashhandler", "crashpad", "crashreport", "widgets.exe", "widgetservice.exe",
+                 "phoneexperiencehost.exe", "yourphone", "adobearm", "jusched", "reporter.exe")
+
+
+TRIM_MIN_MB = 30  # apps de fondo con menos RAM no compensan el trabajo de vaciarlas
+
+
+# Se vacían cuando el juego necesita la RAM (memoria disponible por debajo de esto), no nada más empezar: vaciar
+# sin necesidad obliga a releer del disco toda la app al volver a ella o al cerrar el juego, y eso se nota.
+TRIM_LOW_FRACTION, TRIM_LOW_MIN_MB = 0.15, 2048
+
+
+# la ventana de ZDGE y su motor: pausarlos dejaría la app congelada en plena partida
+NEVER_SUSPEND = {"zdge.exe", "pythonw.exe", "msedgewebview2.exe"}

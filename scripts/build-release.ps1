@@ -42,13 +42,20 @@ Expand-Archive -LiteralPath $archive -DestinationPath $runtime
 @('python314.zip','.', '..','Lib/site-packages','import site') | Set-Content (Join-Path $runtime 'python314._pth') -Encoding ascii
 Run-Native $Python @('-m','pip','install','--disable-pip-version-check','--ignore-installed','--no-compile','--only-binary=:all:','--platform','win_amd64','--python-version','3.14','--implementation','cp','--abi','cp314','--abi','abi3','--target',(Join-Path $runtime 'Lib/site-packages'),'-r','requirements.txt')
 
-$modules = @('appinfo','apps','audit','autostart','bench','cleanup','culprit','doctor','dpc','fixes','frames','frametrace','gamemode','games','irq','livefps','matchlog','migrate','native','netopt','noise','pacing','paths','sensors','summary','ui_server','updater','zdge')
+$modules = @('appinfo','apps','audit','autostart','bench','cleanup','compare','culprit','doctor','dpc','fixes','frames','frametrace','gamemode','games','gm_consts','journal','light','session_osd','session_report','session_services','irq','livefps','matchlog','migrate','native','netopt','overlayfix','noise','pacing','persist','rules','paths','sensors','summary','ui_server','ui_activity','ui_apps','ui_net','ui_overlay','ui_scan','ui_stats','updater','zdge')
 foreach ($module in $modules) { Copy-Item -LiteralPath "$module.py" -Destination $stage }
 Copy-Item -LiteralPath 'native/target/release/zdge-native.exe' -Destination (Join-Path $stage 'ZDGE.exe')
 Set-Content -LiteralPath (Join-Path $stage 'version.txt') -Value $version -Encoding ascii -NoNewline  # updater.current_version
 foreach ($file in @('config.default.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.es.md')) { Copy-Item -LiteralPath $file -Destination $stage }
+Copy-Item -LiteralPath 'licenses' -Destination (Join-Path $stage 'licenses') -Recurse  # THIRD_PARTY_NOTICES.md: los textos completos
+# PresentMon dentro del instalador, en la carpeta del programa (solo la cambia un administrador): el motor elevado nunca
+# ejecuta nada de la carpeta de datos del usuario. Versión fijada con el SHA-256 que publica GitHub para ese archivo.
+$pm = Join-Path $cache 'PresentMon-2.6.1-x64.exe'
+Download-Verified 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe' $pm '809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a'
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'tools') | Out-Null
+Copy-Item -LiteralPath $pm -Destination (Join-Path $stage 'tools')
 Copy-Item -LiteralPath 'native/ui/img/icon.png' -Destination (Join-Path $stage 'icon.png')  # icono de las notificaciones (summary.py)
-Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, gamemode, dpc, frametrace, netopt, summary, updater, migrate, livefps, sensors, zdge; print(1)')
+Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, ui_activity, ui_apps, ui_net, ui_overlay, ui_scan, ui_stats, gamemode, compare, gm_consts, journal, light, session_services, session_osd, session_report, dpc, frametrace, netopt, summary, updater, migrate, livefps, sensors, overlayfix, persist, rules, zdge; print(1)')
 
 # Instalador propio (setup/): el paquete va dentro del .exe; ZDGE_PAYLOAD_BYTES alimenta la barra de progreso.
 $payload = Join-Path $root 'build/payload.zip'

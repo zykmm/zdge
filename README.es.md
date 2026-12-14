@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.3.1 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.3.1-000?style=flat-square&labelColor=000" /></a>
+  <a href="https://github.com/zykmm/zdge/releases/latest"><img alt="Descargar ZDGE 1.3.2 para Windows 11" src="https://img.shields.io/badge/descargar-ZDGE%201.3.2-000?style=flat-square&labelColor=000" /></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-000?style=flat-square&labelColor=000" />
   <img alt="Python 3.14+" src="https://img.shields.io/badge/Python-3.14%2B-000?style=flat-square&labelColor=000" />
   <img alt="Rust + Slint" src="https://img.shields.io/badge/Rust-Slint-000?style=flat-square&labelColor=000" />
@@ -163,13 +163,13 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 
 ## Instalar
 
-**Lo más fácil:** descarga [`ZDGE-1.3.1-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
+**Lo más fácil:** descarga [`ZDGE-1.3.2-setup.exe`](https://github.com/zykmm/zdge/releases/latest) desde la
 [última versión](https://github.com/zykmm/zdge/releases/latest) y ejecútalo. Acepta el único aviso de Windows: el
 instalador deja ZDGE en `C:\Program Files\ZDGE`, donde solo un administrador puede cambiar el código que ejecuta el
 motor, registra Game Mode y lo deja activo. Tus partidas y ajustes se guardan en `%LOCALAPPDATA%\ZDGE`. Python va
 dentro, así que no necesitas Git, Node ni Rust. Para quitarlo: Configuración > Aplicaciones > Aplicaciones instaladas >
 ZDGE > Desinstalar; antes se restaura cualquier sesión activa. En la misma página están el
-`ZDGE-1.3.1-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
+`ZDGE-1.3.2-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="El instalador de ZDGE: ventana sin marco y translúcida, con un rotor girando, el título ZDGE Game Booster y el botón Instalar en lima" width="70%" />
@@ -217,7 +217,7 @@ python zdge.py bench a.csv b.csv  # prueba A/B con intervalos de confianza del 9
 python zdge.py bench --timer      # la resolución del reloj con la que Sleep(1) despierta más exacto (--apply, --undo)
 python zdge.py dpc                # qué driver roba más CPU con DPC e ISR (ETW, admin)
 python zdge.py irq --tune-gpu     # elige la CPU de las interrupciones de la GPU con tus partidas (--tune-status, --tune-stop)
-python -m unittest test_zdge test_release  # pruebas, sin administrador
+python -m unittest test_zdge test_release test_hardening  # pruebas, sin administrador
 ```
 
 Para probar un ajuste, juega la misma ruta dos veces antes y dos después, y ejecuta `bench`. Si el intervalo de
@@ -227,9 +227,11 @@ confianza cruza el cero, el ajuste no hace nada que puedas demostrar: deshazlo.
 
 - **Pausar, no desactivar.** Windows 11 reactiva lo que desactivas. Los servicios se detienen durante la partida y se
   arrancan después, sin cambiar su configuración.
-- **Solo software de terceros.** Nada de `C:\Windows` se mueve: apartar audiodg, dwm o csrss provoca cortes de audio y
-  tirones.
-- **Esperar al antitrampas.** No se pausa nada hasta 45 segundos después de que arranque el juego.
+- **Solo procesos de terceros.** Ningún proceso de `C:\Windows` se mueve de núcleo, se baja de prioridad ni se congela:
+  apartar audiodg, dwm o csrss provoca cortes de audio y tirones. La excepción es una lista fija de *servicios* de
+  Windows (indexador de búsqueda, Windows Update, telemetría, diagnóstico y parecidos, en `gamemode.py`), que se
+  detienen durante la partida y se arrancan después. Nunca los de red, audio, seguridad ni antitrampas.
+- **Esperar al antitrampas.** No se congela ninguna app ni se para ningún servicio hasta 45 segundos después de que arranque el juego. Hasta entonces las apps de fondo solo pasan a los núcleos de ahorro.
 - **Ceder cuando Windows insiste.** Si Windows rearranca un servicio tres veces en una partida, ZDGE lo deja en paz.
 - **Nunca adivinar un número.** Los límites, los núcleos y los culpables salen de mediciones en tu PC, con los datos a
   la vista.

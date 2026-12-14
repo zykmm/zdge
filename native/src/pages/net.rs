@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
-use super::model;
-use crate::app::{App, State};
+use crate::app::{game_title, App, State};
 use crate::fmt::{arr, b, num, numz, s, t};
 use crate::{AppWindow, NetData, NetItem, NetProbe};
 
@@ -22,11 +21,15 @@ pub struct NetState {
     pub test_err: String,
     pub checking: bool, // «Volver a revisar» en curso
     pub rechecked: bool, // ya se revisó a mano: se dice el resultado
+    pub fetched: Option<Instant>, // cuándo se leyó la red por última vez
 }
 
 pub fn enter(app: &App) {
     let st = app.st.lock().unwrap();
-    let again = !st.net.loading && st.net.busy.is_none();
+    // leer la red cuesta (el motor pregunta a Windows por cada tarjeta y regla: ~7 s de un núcleo): al volver a la
+    // pestaña se reutiliza lo leído hace menos de 5 minutos. «Volver a revisar» la lee siempre
+    let fresh = st.net.data.is_some() && st.net.fetched.is_some_and(|t| t.elapsed() < Duration::from_secs(300));
+    let again = !st.net.loading && st.net.busy.is_none() && !fresh;
     drop(st);
     if again {
         refresh(app);
@@ -38,11 +41,20 @@ fn refresh(app: &App) {
         st.net.loading = st.net.data.is_none();
         st.net.error.clear();
     });
-    app.call("net_status", json!({}), |st, r| {
+    let a = app.clone();
+    app.call("net_status", json!({}), move |st, r| {
         st.net.loading = false;
         st.net.checking = false;
         match r {
-            Ok(v) => st.net.data = Some(v),
+            Ok(v) => {
+                // los nombres legibles de los juegos de la prioridad de red
+                let exes: Vec<(String, String)> = ["items", "applied"].iter().flat_map(|k| arr(&v, k).iter())
+                    .filter(|i| s(i, "kind") == "qos" && !s(i, "exe").is_empty()).map(|i| (s(i, "exe").to_string(), String::new())).collect();
+                let a = a.clone();
+                std::thread::spawn(move || a.want_meta(exes));
+                st.net.data = Some(v);
+                st.net.fetched = Some(Instant::now());
+            }
             Err(e) => st.net.error = e,
         }
     });
@@ -143,12 +155,16 @@ fn item(en: bool, i: &Value) -> NetItem {
 }
 
 /// Una fila por ajuste, salvo la prioridad de los juegos: una sola fila con todos.
-fn rows(en: bool, items: &[Value]) -> Vec<NetItem> {
+fn rows(st: &State, en: bool, items: &[Value]) -> Vec<NetItem> {
     let mut out: Vec<NetItem> = items.iter().filter(|i| s(i, "kind") != "qos").map(|i| item(en, i)).collect();
     let games: Vec<String> = items
         .iter()
         .filter(|i| s(i, "kind") == "qos")
-        .map(|i| if s(i, "game").is_empty() { s(i, "exe").trim_end_matches(".exe").to_string() } else { s(i, "game").to_string() })
+        // «Geometry Dash», no «GeometryDash»: el mismo nombre que en Inicio
+        .map(|i| {
+            let raw = if s(i, "game").is_empty() { s(i, "exe").trim_end_matches(".exe").to_string() } else { s(i, "game").to_string() };
+            game_title(st, s(i, "exe"), &raw)
+        })
         .collect();
     if !games.is_empty() {
         let mut first = item(en, items.iter().find(|i| s(i, "kind") == "qos").unwrap());
@@ -236,7 +252,7 @@ fn result_text(en: bool, r: &Value) -> (String, bool) {
                                                             "Ya estaba todo aplicado: no hacía falta cambiar nada."), true),
         _ => {
             let n = arr(r, "done").len();
-            (t(en, &format!("Applied {n} settings. If anything feels off, press «Restore network as it was».{errs_txt}"),
+            (t(en, &format!("Applied {n} settings. If anything feels off, press “Restore network as it was”.{errs_txt}"),
                &format!("Aplicados {n} ajustes. Si notas algo raro, pulsa «Restablecer red como estaba».{errs_txt}")), errs == 0)
         }
     }
@@ -257,8 +273,8 @@ pub fn render(ui: &AppWindow, st: &State) {
         .collect::<Vec<_>>()
         .join("  /  ");
     d.set_conn(if conn.is_empty() { t(en, "No connected network card", "Ninguna tarjeta de red conectada") } else { conn }.into());
-    d.set_items(model(rows(en, data.map(|v| arr(v, "items")).unwrap_or(&[]))));
-    d.set_applied(model(rows(en, data.map(|v| arr(v, "applied")).unwrap_or(&[]))));
+    put!(d, set_items, get_items, rows(st, en, data.map(|v| arr(v, "items")).unwrap_or(&[])));
+    put!(d, set_applied, get_applied, rows(st, en, data.map(|v| arr(v, "applied")).unwrap_or(&[])));
     let (during, seen) = in_game(en, data.and_then(|v| v.get("in_game")));
     d.set_during(during.into());
     d.set_during_seen(seen);
@@ -287,7 +303,7 @@ pub fn render(ui: &AppWindow, st: &State) {
         None => String::new(),
     }.into());
     let (res, ok) = if n.busy.is_none() && n.result.is_none() && drift > 0 {
-        (t(en, &format!("{drift} setting(s) changed outside ZDGE (by hand, a driver or a Windows update). Press «Optimize network» to apply them again."),
+        (t(en, &format!("{drift} setting(s) changed outside ZDGE (by hand, a driver or a Windows update). Press “Optimize network” to apply them again."),
            &format!("{drift} ajuste(s) se cambiaron fuera de ZDGE (a mano, un driver o una actualización de Windows). Pulsa «Optimizar red» para volver a aplicarlos.")), false)
     } else if n.busy.is_none() && n.result.is_none() && n.rechecked {
         if applied_n > 0 {
@@ -320,7 +336,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     if let Some(p) = net {
         probes.push(probe(p, "Internet".into(), format!("{} · {}", s(p, "host"), t(en, "your provider", "tu proveedor"))));
     }
-    d.set_probes(model(probes));
+    put!(d, set_probes, get_probes, probes);
     let (v, vok) = if !n.test_err.is_empty() { (n.test_err.clone(), false) } else { verdict(en, wifi, router, net) };
     d.set_verdict(v.into());
     d.set_verdict_ok(vok);

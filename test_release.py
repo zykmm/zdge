@@ -1,4 +1,5 @@
 """Release/onboarding regressions. No administrator rights or system changes."""
+import testenv  # noqa: F401  (lo primero: con administrador, las pruebas tampoco tocan el sistema real)
 import json
 import os
 import tempfile
@@ -276,6 +277,94 @@ class History(unittest.TestCase):
             self.assertEqual(migrate.run(Path("X") / "data"), 0)
 
 
+class OverlayVisible(unittest.TestCase):
+    """¿Se ve el overlay encima del juego? Lo medido por PresentMon decide; el arreglo es por juego y reversible."""
+
+    def env(self, **k):
+        return {"nvidia": False, "mpo_off": False, "fso": [], "windowed": True, **k}
+
+    def test_exclusive_opengl_on_nvidia_offers_the_driver_setting(self):
+        import overlayfix as o
+        e = {"exe": "javaw.exe", "last": {"mode": "Hardware: Legacy Flip", "runtime": "Other", "t": 1}}
+        self.assertEqual(o.diagnose(e, {}, self.env(nvidia=True))["fix"], "nv_dxgi")
+        d = o.diagnose(e, {}, self.env())  # AMD/Intel: no hay ajuste del driver, solo el del juego
+        self.assertEqual((d["state"], d["fix"]), ("hidden", None))
+
+    def test_exclusive_directx_offers_fso_only_when_someone_removed_it(self):
+        import overlayfix as o
+        e = {"exe": "game.exe", "last": {"mode": "Hardware: Legacy Flip", "runtime": "DXGI", "t": 1}}
+        self.assertEqual(o.diagnose(e, {}, self.env(fso=["HKCU"]))["fix"], "fso")
+        self.assertIsNone(o.diagnose(e, {}, self.env())["fix"])
+
+    def test_independent_flip_is_fine_and_composed_with_overlay_offers_mpo(self):
+        import overlayfix as o
+        ok = {"exe": "valorant.exe", "last": {"mode": "Hardware Composed: Independent Flip", "runtime": "DXGI", "t": 1}}
+        self.assertEqual(o.diagnose(ok, {}, self.env())["state"], "ok")
+        comp = {"exe": "x.exe", "last": {"mode": "Composed: Flip", "runtime": "DXGI", "osd": True, "t": 1}}
+        comp["with_osd"] = comp["last"]
+        self.assertEqual(o.diagnose(comp, {}, self.env(mpo_off=True))["fix"], "mpo")
+        self.assertEqual(o.diagnose(comp, {}, self.env())["state"], "composed")  # MPO encendido y aun así compuesto
+
+    def test_applied_fix_waits_for_the_next_match_then_is_verified(self):
+        import overlayfix as o
+        e = {"exe": "javaw.exe", "last": {"mode": "Hardware: Legacy Flip", "runtime": "Other", "t": 100}}
+        fixes = {"javaw.exe": {"ops": [{"op": "nv"}], "t": 200}}
+        self.assertEqual(o.diagnose(e, fixes, self.env(nvidia=True))["state"], "pending")
+        e["last"] = {"mode": "Hardware Composed: Independent Flip", "runtime": "Other", "t": 300}
+        d = o.diagnose(e, fixes, self.env(nvidia=True))
+        self.assertEqual((d["state"], d["verified"]), ("ok", True))
+
+    def test_fix_that_did_not_work_is_undone_by_itself(self):
+        import overlayfix as o
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "overlay_fixes.json").write_text(json.dumps({"javaw.exe": {"exe": "javaw.exe", "ops": [], "t": 100}}))
+            o.record(d, "javaw.exe", "C:/x/javaw.exe", {"Hardware: Legacy Flip": 90, "Composed: Flip": 10}, "Other", True)
+            fixes = json.loads((d / "overlay_fixes.json").read_text())
+            fixes["javaw.exe"]["ops"] = [{"op": "windowed", "path": "C:/x/javaw.exe", "old": None}]
+            (d / "overlay_fixes.json").write_text(json.dumps(fixes))
+            with mock.patch.object(o, "undo", wraps=lambda dd, exe: (o._write(dd / "overlay_fixes.json", {}), {"ok": True})[1]) as u:
+                self.assertEqual(o.after_match(d, "javaw.exe"), "failed")
+                u.assert_called_once()
+            self.assertTrue(json.loads((d / "overlay_fixes.json").read_text())["javaw.exe"]["failed"])
+
+    def test_record_keeps_the_main_mode_and_the_one_with_overlay(self):
+        import overlayfix as o
+        with tempfile.TemporaryDirectory() as d:
+            e = o.record(Path(d), "Game.exe", "C:/g/Game.exe", {"Composed: Flip": 3, "Hardware: Independent Flip": 97}, "DXGI", True, 143.0)
+            self.assertEqual((e["last"]["mode"], e["last"]["share"]), ("Hardware: Independent Flip", 97.0))
+            self.assertEqual(e["with_osd"]["fps"], 143.0)
+            self.assertEqual(o.entry(Path(d))["exe"], "Game.exe")  # sin juego en marcha: el último medido
+
+    def test_live_mode_reads_only_the_tail_of_the_capture(self):
+        import overlayfix as o
+        with tempfile.TemporaryDirectory() as d:
+            csv = Path(d) / "frames.csv"
+            rows = ["Application,ProcessID,SwapChainAddress,Runtime,PresentMode,MsBetweenPresents"]
+            rows += ["javaw.exe,42,0x1,Other,Hardware: Legacy Flip,2.5"] * 50 + ["dwm.exe,7,0x2,DXGI,Composed: Flip,16"] * 5
+            csv.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            mode, rt, hdr = o.tail_mode(csv, 42)
+            self.assertEqual((mode, rt), ("Hardware: Legacy Flip", "Other"))
+            self.assertEqual(o.tail_mode(csv, 999, hdr)[0], None)
+
+    def test_gpu_preference_is_kept_when_windowed_optimization_is_added(self):
+        import overlayfix as o
+        self.assertEqual(o._set_kv("GpuPreference=2;", "SwapEffectUpgradeEnable", "1"), "GpuPreference=2;SwapEffectUpgradeEnable=1;")
+        self.assertEqual(o._set_kv("SwapEffectUpgradeEnable=0;", "SwapEffectUpgradeEnable", "1"), "SwapEffectUpgradeEnable=1;")
+
+    def test_driver_structs_match_what_the_driver_accepts(self):
+        import ctypes
+        import overlayfix as o
+        self.assertEqual(ctypes.sizeof(o._Setting), 12320)  # 12328 (alineado a 8) da -9 en el driver
+        self.assertEqual(o._ver(o._Setting, 1), 0x13020)
+
+    def test_report_text_matches_the_measured_mode(self):
+        import pacing
+        p = {"jitter_pct": 2, "p99_jump_ms": 1, "cap": None, "sim_ceiling": None}
+        self.assertNotIn("compuesto", pacing.render(p, {"Hardware: Independent Flip": 895, "Composed: Flip": 105}))
+        self.assertIn("exclusiva", pacing.render(p, {"Hardware: Legacy Flip": 100}))
+
+
 class Monitor(unittest.TestCase):
     """Monitor y overlay: datos honestos (sin dato, sin número), historial que sobrevive a la partida, preferencias."""
 
@@ -346,7 +435,9 @@ class Monitor(unittest.TestCase):
         import sensors
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "osd.json"
-            feed = sensors.Feed(out, lambda: {"fps": 144.0, "span": [6.9, 7.0]}, lambda: sensors.osd_prefs(Path(d) / "no.json"))
+            prefs = sensors.osd_prefs(Path(d) / "no.json")
+            prefs["items"] = prefs["items"] + ["ft_graph"]  # con la gráfica encendida llegan los fotogramas
+            feed = sensors.Feed(out, lambda: {"fps": 144.0, "span": [6.9, 7.0]}, lambda: prefs)
             with mock.patch.object(sensors, "Sampler") as S, mock.patch.object(sensors.time, "sleep", side_effect=lambda s: None):
                 S.return_value.sample.return_value = {"m": {"gpu_util": 50.0}, "info": {}}
                 feed.running = True
@@ -361,6 +452,20 @@ class Monitor(unittest.TestCase):
             doc = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(doc["m"]["fps"], 144.0)
             self.assertEqual(doc["frames"], [6.9, 7.0])
+            prefs["items"].remove("ft_graph")  # gráfica apagada: el motor no escribe ni un fotograma
+            out.unlink()
+            with mock.patch.object(sensors, "Sampler") as S, mock.patch.object(sensors.time, "sleep", side_effect=lambda s: None):
+                S.return_value.sample.return_value = {"m": {}, "info": {}}
+                feed.running = True
+                th = __import__("threading").Thread(target=feed._loop, daemon=True)
+                th.start()
+                for _ in range(200):
+                    if out.exists():
+                        break
+                    time.sleep(0.01)
+                feed.running = False
+                th.join(timeout=2)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["frames"], [])
             feed.thread = None
             feed.stop()
             self.assertFalse(out.exists())  # sin archivo, el overlay se cierra solo

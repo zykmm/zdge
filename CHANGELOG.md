@@ -7,6 +7,168 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-14
+
+Includes everything from 1.3.2, which was never published on its own.
+
+### Added
+
+- **Compare with and without ZDGE** (Game Mode switch, off by default): match by match in each game, one match gets
+  the full Game Mode and the next is only measured (nothing on the PC changes). A match shorter than 5 minutes or
+  without measured FPS is repeated with the same condition. Statistics shows both averages, the difference and a 95 %
+  range, and says when there are too few matches to tell. `zdge.py compare` prints the same from a terminal.
+  "Only measured" matches don't count for trends or for "why your last session was worse".
+- **Rules per game** (Game Mode page): fast cores, Windows services, high priority and paused apps can be switched
+  per game; everything else follows the general settings. "Reset" goes back to them.
+
+- The overlay over any game, with one click and without touching the game. ZDGE measures how each game reaches the
+  screen (PresentMon) and, in the Monitor, says whether the overlay can show on top. When it can't (exclusive
+  fullscreen), «Make it visible» asks Windows or the driver to present that game with the modern flip model, which
+  goes straight to the screen like exclusive fullscreen (same latency, same FPS) and lets the overlay show:
+  - OpenGL and Vulkan games on NVIDIA (Minecraft Java and others): the driver's «Vulkan/OpenGL present method» set to
+    DXGI for that game only, through NVIDIA's official API.
+  - DirectX games whose fullscreen optimizations were turned off (compatibility box or a global «optimizer» tweak):
+    turned back on.
+  - DirectX 10/11 games in the old windowed mode: Windows' optimizations for windowed games for that game.
+  - With MPO turned off in the registry, Windows composes the image under the overlay (a few ms more): the Monitor
+    offers to turn it back on (needs a restart).
+  Nothing changes while the game is open (it applies the next time you open it, so it can't close or freeze the
+  game), every previous value is saved, «Remove» puts it back exactly, and the next match is measured again: if the
+  game is still in exclusive fullscreen, ZDGE undoes the change by itself. Lower FPS after the change is flagged.
+
+### Changed
+
+- New look for the whole app. A slim side rail has icons and names. Every page has a big title and the same Game Mode
+  switch at the top right. Icons are bolder, and there is one lime button per screen.
+- Home shows your games as cards lit with the colours of their own logo. Each card shows the last match and how
+  smooth it was. Click a card to open its sheet:
+  - Play;
+  - Game Mode on or off for that game only (when off, the game is only measured);
+  - your last matches, with what caused the stutters;
+  - a link to the full analysis.
+- Home now suggests what to do next: close the app that caused most of the stutters in your last match, free space
+  ZDGE can clean, or check your PC.
+- The smoothness score is now a badge with a number, the same in Home, the game sheet and Matches. Matches says the
+  score is the average of all matches, and lists games in the same order and with the same names as Home.
+- Nothing moves on its own: no pulses, no spinning logo, no rolling numbers in the Monitor, no bouncing tabs.
+  The app is fully still when idle, which also saves CPU.
+- Help: frequently asked questions come first, with two new ones: why FPS drops to 30 when the game is minimized, and
+  how to turn Game Mode off for a single game.
+
+- Your games: only the "Play" button opens a game (a click anywhere on the card used to). The button says
+  "Play", "Opening…" or "Retry" at the same width, is soft lime at rest and fills when you point at it or reach it
+  with Tab, so eight games no longer mean eight loud blocks.
+- The overlay's frame-time graph gets at most 300 points (each keeps the worst frame of its stretch, so stutters still
+  show), and none at all while the graph is off: before, up to 1,500 values were written twice a second either way.
+- The largest modules are split by job (`gamemode.py` into constants, journals, light mode, services, overlay and
+  report; `ui_server.py` into overlay, stats, activity, scan, apps and network; uninstall into `persist.py`). Same
+  behaviour; the old names are still re-exported.
+- Fewer resources while you play: the Monitor's overlay check no longer re-reads the NVIDIA driver profile every
+  5 s (about 270 ms of CPU each time; now only when something changes). The standby cache is purged only when free
+  memory is really low and the cache is large, at most every 30 s. The overlay isn't launched over games in
+  exclusive fullscreen, where it can't show.
+- At the end of a match services, power plan and apps come back at once; the report is built in the background and
+  backs off as soon as another game starts.
+- Nothing is frozen until 45 s after the game starts (the anti-cheat grace period now covers apps too).
+- Light mode never stops a third-party service that listens on the network (a media server, database or remote
+  access) nor backup, sync, VM, password-manager or stream-gear services.
+- Apps in the Game Bar list count as games only while drawing in 3D.
+- Statistics: in «All games» FPS and stutter trends are no longer compared across different games; «Smoothness» is
+  labeled as an index; CPU/GPU ceilings are marked as estimates. The GPU-bound tip no longer suggests lowering
+  resolution or quality.
+- Ctrl+Shift+O can be turned off in the Monitor.
+- Keyboard and screen reader support for buttons, switches and tabs (Tab, Space/Enter, arrows); no text under 13 px
+  in the app window.
+- Errors that used to be swallowed silently are now logged (once per 10 min per place).
+
+### Fixed
+
+- The culprit of a match is now an app you can close: parts of Windows (System, dwm, csrss, explorer…), ZDGE
+  itself and the game itself are never blamed. Common apps show their real name (7-Zip, not 7z).
+- Clicking the Game Mode switch quickly twice could make it flip back after the late reply.
+- Long game and app names are never cut off.
+- Matches: the game buttons wrap to a new row instead of running off the right edge, and every score shows on the
+  same line. Games outside your library show a readable name (Silver Palace Client).
+- Monitor with no game: the FPS tiles and the empty dashes are gone (the panel already says to open a game). Charts
+  start after 5 readings. CPU thread bars and numbers change without sliding.
+- Cleanup shows the logo of each app whose cache it cleans, and starts right under the title like the other pages.
+- Network names the games as Home does (Geometry Dash, not GeometryDash).
+- Every button, tab and link now reacts to the mouse the same way: the language switch, the 1/5/15 min tabs, the
+  sort tabs in Apps, the Help questions and links. The selected option in Game Mode is lime, like the rest.
+- Help: removed the extra «Back to home» button.
+- Hovering the lime «Play» on a game card no longer leaves a dark rectangle on the card: the card background is now
+  one opaque image, and the button's glow no longer changes on hover.
+- Game logos with their own shape (Deadlock, osu!, VALORANT, Lunar Client) are cropped to the logo, with no black box
+  behind them. Square logos get rounded corners in the image itself, like Counter-Strike 2.
+- Nothing jumps or blinks on a click any more:
+  - Game Mode switches no longer flash a «Saving…» row that pushed the whole page down and back up.
+  - In Matches, picking another match keeps the current chart until the new one is ready.
+  - Cleanup and Network keep their list while «Scan again» / «Check again» run; the button shows the spinner.
+- Network reuses what it read for 5 minutes when you come back to the page. Reading the network costs several seconds
+  of CPU, and that PowerShell now runs below normal priority, so it never takes CPU from a game.
+
+- The app no longer flickers when you click: lists (games, activity, statistics, apps, network) are updated in place
+  instead of being rebuilt on every refresh, so nothing disappears and comes back.
+- "Check my PC" takes you to the check: the panel now sits right under the main card and the page scrolls to it
+  the moment you click, already showing "Checking…" (before, it appeared at the bottom of Overview, out of sight).
+- Nothing moves when you click: the check button keeps its size from "6 %" to "Check again", the four summary cards
+  in Matches keep their widths when you pick another game, and every row in Apps has the same height.
+- At the smallest window size, Overview stacks "Last session" under the main card instead of cutting it off, and
+  Game Mode shows two columns of cards instead of breaking words in the middle.
+- Live FPS in the Monitor and the overlay no longer get stuck. Windows handed the frame times in a different clock
+  (system time instead of the performance counter), so every frame looked like "the last second": the number shown
+  was the average since the capture started, it kept showing the last value when frames stopped arriving, and the
+  frame list grew without limit (sorted twice a second, more CPU the longer you played: ~12 % of one core after
+  20 minutes). Windows now keeps the raw clock, the windows are measured from the newest frame, "no data" shows
+  3 s after the last frame, the list is capped, and a capture whose ETW session stopped is restarted on its own.
+- `zdge.py stop` really stops the engine: stopping the scheduled task only closed its supervisor, and the engine kept
+  running (holding the "one engine" lock, so a fresh one couldn't start).
+- Time with the game in the background (Alt+Tab, another window on top) no longer counts in a match's FPS: many
+  games cap themselves at 30 FPS there, which dragged the 1 % low down to ~30 FPS in matches where you switched
+  windows. The engine notes when the game isn't in front and the analysis leaves those stretches out (with 2 s of
+  margin at each edge); the report says how many seconds were removed. A real Fortnite match went from "1 % low 30.1"
+  to 113.5 once 99 s in the background were removed.
+- Updating in the middle of a match: services the old engine couldn't resume yet are picked up by the new one (only
+  services ZDGE itself pauses), and its frame recording is stopped instead of growing on disk while you play.
+
+- Uninstalling undoes everything ZDGE applied that outlasts a match (overlay fixes, network, Windows tweaks, GPU
+  interrupts, the preferred GPU on laptops) and removes `HKLM\SOFTWARE\ZDGE`.
+- If the engine dies mid-match, its supervisor runs `zdge restore` so nothing stays frozen or stopped.
+- Overlay fixes are judged by what each one is for, and a request from the app can't be applied twice.
+- The PresentMon tail reader handles quoted commas and half-written lines.
+- `cargo test` for the installer runs without administrator rights (debug builds are asInvoker) and runs in CI.
+
+- Match report: Independent Flip under 90 % was described as «composed by Windows», and Minecraft (exclusive
+  OpenGL) was told to try Windows' windowed-game optimizations, which don't apply to OpenGL.
+
+- The overlay stayed on the desktop when you left the game (Alt+Tab, game minimized). It now shows only while the
+  game is in front.
+- Help: «I don't see the overlay in my game» explains exclusive fullscreen (no window can be drawn on top of it
+  without injecting into the game) and how to switch to borderless, Lunar Client included.
+
+### Security
+
+- What the elevated engine undoes now comes only from what it wrote itself: its journals live in
+  `HKLM\SOFTWARE\ZDGE\State` (only administrators can write there) and the files in `data\` are a copy for the app.
+  A journal file planted by another program is set aside and never obeyed (no process opened, no service started, no
+  registry value written, no file deleted).
+- PresentMon ships inside the program folder with a pinned SHA-256; the elevated engine never runs a copy from the
+  user's data folder, and the signature check no longer builds a PowerShell command from a file name.
+- `config.json` can no longer make the engine stop arbitrary Windows services: only ZDGE's own lists and third-party
+  services. `poll_seconds` is clamped.
+- The Windows-folder cleanup deletes by handle after checking where each file really is: a junction swapped in
+  between listing and deleting can't redirect it elsewhere on the disk. The engine refuses a data folder that is a
+  junction or link.
+- The updater runs only the installer it downloaded and verified, re-checks its SHA-256 with the file locked against
+  changes, and refuses a broken Authenticode signature.
+- The installer never empties a folder that holds anything but ZDGE, only kills processes from its own folder,
+  passes elevated arguments with Windows' quoting rules, and refuses to install when UAC was answered with another
+  account's password (it would have installed for that account).
+- Updating from an older version keeps undo working: at install time (with the administrator's consent) the old
+  journal files are adopted into the protected store once, keeping only entries each module really writes.
+- The local API token comes from Windows' cryptographic RNG. One engine at a time is enforced with a named mutex, not
+  a port another program could take.
+
 ## [1.3.1] - 2026-12-13
 
 ### Fixed

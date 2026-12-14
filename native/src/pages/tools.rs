@@ -6,7 +6,6 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
-use super::model;
 use crate::app::{icon, App, State};
 use crate::fmt::{arr, b, fmt_bytes, fmt_date_year, fmt_num, lt, num, numz, s, t};
 use crate::{AppRow, AppWindow, AppsData, CleanData, CleanItem, Leftover};
@@ -42,21 +41,44 @@ fn scan(app: &App) {
         }
         st.clean.scanning = true;
         st.clean.error.clear();
-        st.clean.data = None;
+        // la lista de antes se queda mientras se revisa (antes desaparecía y volvía a aparecer); llega la nueva y la cambia
         st.clean.done = None;
         st.clean.confirm = false;
     }
     app.repaint();
-    app.call("cleanup_preview", json!({}), |st, r| {
+    let a = app.clone();
+    app.call("cleanup_preview", json!({}), move |st, r| {
         st.clean.scanning = false;
         match r {
             Ok(v) => {
                 st.clean.picked = arr(&v, "items").iter().filter(|i| b(i, "default")).map(|i| s(i, "id").to_string()).collect();
+                // el logo de cada app cuya caché sale en la lista
+                let exes: Vec<(String, String)> = arr(&v, "items").iter().filter_map(|i| owner(s(i, "id")))
+                    .map(|e| (e.to_string(), String::new())).collect();
+                let a = a.clone();
+                std::thread::spawn(move || a.want_meta(exes));
                 st.clean.data = Some(v);
             }
             Err(e) => st.clean.error = e,
         }
     });
+}
+
+/// La app dueña de cada caché de Limpieza, para enseñar su logo (las de Windows llevan una carpeta).
+fn owner(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "chrome" => "chrome.exe",
+        "edge" => "msedge.exe",
+        "brave" => "brave.exe",
+        "opera" => "opera.exe",
+        "firefox" => "firefox.exe",
+        "discord" => "discord.exe",
+        "spotify" => "spotify.exe",
+        "teams" => "ms-teams.exe",
+        "steam_web" => "steam.exe",
+        "epic_web" => "epicgameslauncher.exe",
+        _ => return None,
+    })
 }
 
 fn chosen<'a>(st: &'a State) -> Vec<&'a Value> {
@@ -163,7 +185,7 @@ pub fn render_clean(ui: &AppWindow, st: &State) {
         d.set_job_bytes(format!("{} / {}", fmt_bytes(numz(j, "bytes"), en), fmt_bytes(numz(j, "total"), en)).into());
     }
     let items = c.data.as_ref().map(|x| arr(x, "items")).unwrap_or(&[]);
-    d.set_items(model(
+    put!(d, set_items, get_items, 
         items.iter()
             .map(|i| {
                 let path = match (s(i, "path"), s(i, "group")) {
@@ -171,7 +193,10 @@ pub fn render_clean(ui: &AppWindow, st: &State) {
                     ("", "apps") => t(en, "App cache", "Caché de app"),
                     (p, _) => p.to_string(),
                 };
+                let (logo, has_logo) = owner(s(i, "id")).map(|e| icon(st, e)).unwrap_or_default();
                 CleanItem {
+                    icon: logo,
+                    has_icon: has_logo,
                     title: lt(i.get("title"), en).into(),
                     path: path.into(),
                     size: fmt_bytes(numz(i, "bytes"), en).into(),
@@ -184,7 +209,7 @@ pub fn render_clean(ui: &AppWindow, st: &State) {
                 }
             })
             .collect(),
-    ));
+    );
     let ch = chosen(st);
     let total: f64 = ch.iter().map(|i| numz(i, "bytes")).sum();
     d.set_confirm(c.confirm);
@@ -194,7 +219,7 @@ pub fn render_clean(ui: &AppWindow, st: &State) {
         &format!("Delete {} files for good?{}", fmt_num(files, 0, en), if recycle { " Old installers go to the Recycle Bin." } else { "" }),
         &format!("¿Borrar {} archivos para siempre?{}", fmt_num(files, 0, en), if recycle { " Los instaladores viejos van a la papelera." } else { "" })).into());
     d.set_clean_button(if busy { t(en, "Cleaning…", "Limpiando…") } else { t(en, &format!("Clean {}", fmt_bytes(total, en)), &format!("Limpiar {}", fmt_bytes(total, en))) }.into());
-    d.set_can_clean(!busy && !ch.is_empty());
+    d.set_can_clean(!busy && !c.scanning && !ch.is_empty()); // no se limpia con la lista de antes mientras se revisa
 }
 
 // ---------------------------------------------------------------- Apps
@@ -404,7 +429,7 @@ pub fn render_apps(ui: &AppWindow, st: &State) {
     d.set_sizing(p.data.as_ref().is_some_and(|x| b(x, "sizing")));
     let running = p.job.as_ref().is_some_and(|j| s(j, "state") == "running");
     d.set_job_running(running);
-    d.set_apps(model(
+    put!(d, set_apps, get_apps, 
         shown(st)
             .iter()
             .map(|a| {
@@ -429,7 +454,7 @@ pub fn render_apps(ui: &AppWindow, st: &State) {
                 }
             })
             .collect(),
-    ));
+    );
 
     // desinstalación en curso o terminada
     d.set_job(p.job.is_some());
@@ -454,7 +479,7 @@ pub fn render_apps(ui: &AppWindow, st: &State) {
         "done" => t(en, "These still carry its name. Pick what to remove.", "Esto sigue llevando su nombre. Elige qué quitar."),
         _ => String::new(),
     }.into());
-    d.set_leftovers(model(
+    put!(d, set_leftovers, get_leftovers, 
         left.iter()
             .map(|l| Leftover {
                 path: s(l, "path").into(),
@@ -463,7 +488,7 @@ pub fn render_apps(ui: &AppWindow, st: &State) {
                 picked: p.picked.contains(s(l, "id")),
             })
             .collect(),
-    ));
+    );
     let size: f64 = left.iter().filter(|l| p.picked.contains(s(l, "id"))).map(|l| numz(l, "bytes")).sum();
     d.set_removing(p.removing);
     d.set_remove_button(if p.removing { t(en, "Removing…", "Quitando…") } else { t(en, &format!("Remove leftovers · {}", fmt_bytes(size, en)), &format!("Quitar restos · {}", fmt_bytes(size, en))) }.into());

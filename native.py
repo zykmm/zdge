@@ -1,6 +1,7 @@
 """APIs nativas de Windows vía ctypes: privilegios, purga de la Standby List y topología P/E-core."""
 import contextlib
 import ctypes
+import os
 import struct
 from ctypes import wintypes
 
@@ -91,13 +92,30 @@ _nt.NtSetTimerResolution.argtypes = [wintypes.ULONG, wintypes.BOOLEAN, ctypes.PO
 _k32.Sleep.argtypes = [wintypes.DWORD]
 
 
+_timer_prev_throttling: list[int] | None = None
+
+
 def set_timer_resolution(ms: float | None) -> float:
     """Pide al kernel esta resolución del reloj para este proceso (None = retirar la petición). Devuelve la real, en
-    ms. En Windows 11 solo afecta a este proceso salvo con GlobalTimerResolutionRequests=1 (timer_global())."""
+    ms. En Windows 11 solo afecta a este proceso salvo con GlobalTimerResolutionRequests=1 (timer_global()).
+    Windows 11 ignora la petición de un proceso en EcoQoS o sin ventana visible (el motor, que se pone EcoQoS a sí
+    mismo): mientras dure la petición se apagan las dos cosas (0x1 EcoQoS, 0x4 IGNORE_TIMER_RESOLUTION) y al
+    retirarla vuelve lo que había."""
+    global _timer_prev_throttling
     cur = wintypes.ULONG()
+    me = os.getpid()
     if ms is None:
         _nt.NtSetTimerResolution(0, False, ctypes.byref(cur))
+        if _timer_prev_throttling is not None:
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                set_power_throttling(me, _timer_prev_throttling)
+            _timer_prev_throttling = None
     else:
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            prev = get_power_throttling(me) or [0, 0]
+            if _timer_prev_throttling is None:
+                _timer_prev_throttling = list(prev)
+            set_power_throttling(me, [prev[0] | 0x5, prev[1] & ~0x5])
         _nt.NtSetTimerResolution(int(round(ms * 1e4)), True, ctypes.byref(cur))
     return cur.value / 1e4
 
@@ -320,6 +338,22 @@ def kernel_cpu_by_driver(before: dict, after: dict, mods: list[tuple[int, int, s
     return {k: (v[0], v[1]) for k, v in out.items()}
 
 
+class _MemLists(ctypes.Structure):  # SYSTEM_MEMORY_LIST_INFORMATION
+    _fields_ = [("zero", ctypes.c_size_t), ("free", ctypes.c_size_t), ("modified", ctypes.c_size_t),
+                ("modified_nowrite", ctypes.c_size_t), ("bad", ctypes.c_size_t), ("standby", ctypes.c_size_t * 8),
+                ("repurposed", ctypes.c_size_t * 8), ("modified_pagefile", ctypes.c_size_t)]
+
+
+def memory_lists() -> tuple[int, int] | None:
+    """(MB libres de verdad (listas Free + Zero), MB en Standby). Una llamada al kernel, sin admin: barato cada pocos
+    segundos. None si Windows no lo da."""
+    info, got = _MemLists(), wintypes.ULONG()
+    if _nt.NtQuerySystemInformation(80, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(got)) != 0:
+        return None
+    page = 4096
+    return (info.zero + info.free) * page // 2**20, sum(info.standby) * page // 2**20
+
+
 def purge_standby_list() -> bool:
     """NtSetSystemInformation(SystemMemoryListInformation=80, MemoryPurgeStandbyList=4)."""
     if not enable_privilege("SeProfileSingleProcessPrivilege"):
@@ -532,6 +566,15 @@ def gpus() -> list[str]:
 
 
 _GPU_PREFS = r"Software\Microsoft\DirectX\UserGpuPreferences"
+
+
+def unprefer_gpu(exe: str) -> None:
+    """Deshace prefer_fast_gpu (desinstalación): solo si el valor sigue siendo el que puso ZDGE."""
+    import winreg
+    with contextlib.suppress(OSError):
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _GPU_PREFS, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            if winreg.QueryValueEx(k, exe)[0] == "GpuPreference=2;":
+                winreg.DeleteValue(k, exe)
 
 
 def prefer_fast_gpu(exe: str) -> bool:

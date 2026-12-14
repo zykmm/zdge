@@ -2,7 +2,6 @@
 use serde_json::{json, Value};
 use slint::ComponentHandle;
 
-use super::model;
 use crate::app::{App, State};
 use crate::fmt::{fmt_date_time, lt, numz, s};
 use crate::{AppWindow, HistRow, HistoryData};
@@ -42,9 +41,9 @@ pub fn render_history(ui: &AppWindow, st: &State) {
         return;
     }
     d.set_state("ok".into());
-    d.set_rows(model(
+    put!(d, set_rows, get_rows, 
         rows.iter()
             .map(|r| HistRow { text: lt(r.get("text"), en).into(), time: fmt_date_time(numz(r, "t"), en).into(), tone: s(r, "tone").into() })
             .collect(),
-    ));
+    );
 }

@@ -1,5 +1,5 @@
 // Historial y Ayuda (extras.jsx, help.jsx). GPL-3.0-only.
-import { Theme, L, Api, Tile, Icon, CutPanel, Soft, SectionTitle, Small, Lead, PageTitle, Spark, Loading, SolidButton,
+import { Theme, L, Api, Tile, Icon, CutPanel, Soft, SectionTitle, Small, Lead, PageTitle, Spark, Loading, SolidButton, LinkText,
          Warn } from "theme.slint";
 import { TileIcon } from "home.slint";
 
@@ -20,11 +20,6 @@ export component HistoryPage inherits VerticalLayout {
             bta := TouchArea { mouse-cursor: pointer; clicked => { Api.go("stats"); } }
         }
     }
-    PageTitle { text: L.t("History", "Historial"); }
-    Rectangle { height: 16px; }
-    Lead {
-        text: L.t("Everything ZDGE did in your matches. All of it is undone when the game closes.", "Todo lo que hizo ZDGE en tus partidas. Al cerrar el juego, todo se deshace.");
-    }
     if HistoryData.state == "error": VerticalLayout { padding-top: 32px; Warn { text: HistoryData.error; } }
     if HistoryData.state == "loading": VerticalLayout { padding-top: 40px; Loading { text: L.t("Loading…", "Cargando…"); } }
     if HistoryData.state == "empty": VerticalLayout {
@@ -35,7 +30,7 @@ export component HistoryPage inherits VerticalLayout {
                 padding: 32px; spacing: 8px;
                 Icon { source: @image-url("icons/scroll.svg"); width: 32px; height: 32px; }
                 SectionTitle { text: L.t("Nothing recorded yet", "Todavía no hay nada registrado"); }
-                Small { text: L.t("Play a session with Game Mode on. What ZDGE does, and its restore, will show up here.",
+                Small { text: L.t("Play a match with Game Mode on. What ZDGE does, and its restore, will show up here.",
                                   "Juega una partida con Game Mode activo. Aquí aparecerá lo que hizo ZDGE y su restauración."); }
             }
         }
@@ -59,7 +54,7 @@ export component HistoryPage inherits VerticalLayout {
                             text: r.text; color: Theme.paper; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1;
                             font-weight: r.tone == "done" ? 600 : 400; vertical-alignment: center;
                         }
-                        Text { text: r.time; color: Theme.graphite; font-size: 12px; vertical-alignment: center; }
+                        Text { text: r.time; color: Theme.graphite; font-size: 13px; vertical-alignment: center; }
                     }
                 }
             }
@@ -103,7 +98,7 @@ component Faq inherits Rectangle {
     in property <string> a;
     property <bool> open: false;
     border-radius: 16px;
-    background: root.open ? #ffffff12 : #ffffff0d;
+    background: root.open || fta.has-hover ? #ffffff12 : #ffffff0d;
     VerticalLayout {
         padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 12px;
         HorizontalLayout {
@@ -111,25 +106,56 @@ component Faq inherits Rectangle {
             Text { text: root.q; color: Theme.paper; font-size: 14px; font-weight: 600; wrap: word-wrap; horizontal-stretch: 1; }
             VerticalLayout {
                 alignment: center;
-                Icon {
-                    source: @image-url("icons/plus.svg");
-                    transform-rotation: root.open ? 45deg : 0deg;
-                    animate transform-rotation { duration: 300ms; }
-                }
+                // abierta: una x; cerrada: un +. Se cambia el icono, nada gira ni se mueve
+                Icon { source: root.open ? @image-url("icons/x.svg") : @image-url("icons/plus.svg"); tint: root.open ? Theme.paper : Theme.ash; }
             }
         }
         if root.open: Small { text: root.a; }
     }
-    TouchArea { mouse-cursor: pointer; clicked => { root.open = !root.open; } }
+    fta := TouchArea { mouse-cursor: pointer; clicked => { root.open = !root.open; } }
 }
 
 export component HelpPage inherits VerticalLayout {
     spacing: 24px;
-    VerticalLayout {
-        spacing: 16px;
-        PageTitle { text: L.t("Help", "Ayuda"); }
-        Lead {
-            text: L.t("Quick answers. ZDGE never leaves anything changed on your PC.", "Respuestas rápidas. ZDGE nunca deja nada cambiado en tu PC.");
+    HelpSection {
+        title: L.t("Common questions", "Preguntas frecuentes");
+        VerticalLayout {
+            spacing: 12px;
+            Faq {
+                q: L.t("Why do my FPS drop to 30 when I minimize the game?", "¿Por qué mis FPS bajan a 30 cuando minimizo el juego?");
+                a: L.t("Windows and the game itself slow a minimized game down to save power. It's normal and it isn't ZDGE: your FPS come back as soon as you return. That's why ZDGE only measures while you're actually playing.",
+                       "Windows y el propio juego frenan un juego minimizado para ahorrar. Es normal y no es cosa de ZDGE: tus FPS vuelven en cuanto regresas. Por eso ZDGE solo mide mientras de verdad juegas.");
+            }
+            Faq {
+                q: L.t("Can I turn Game Mode off for just one game?", "¿Puedo apagar Game Mode solo en un juego?");
+                a: L.t("Yes. On Home, tap the game and turn off “Game Mode in this game”. It opens without ZDGE touching anything; its FPS are still measured.",
+                       "Sí. En Inicio, toca el juego y apaga «Game Mode en este juego». Se abre sin que ZDGE toque nada; sus FPS se siguen midiendo.");
+            }
+            Faq {
+                q: L.t("How do I turn Game Mode on or off?", "¿Cómo enciendo o apago Game Mode?");
+                a: L.t("With the switch at the top right, or by right-clicking the ZDGE icon next to the clock. Task Manager › Startup apps only decides whether ZDGE starts with the PC.",
+                       "Con el interruptor de arriba a la derecha, o con clic derecho en el icono de ZDGE junto al reloj. Administrador de tareas › Aplicaciones de arranque solo decide si ZDGE arranca con el PC.");
+            }
+            Faq {
+                q: L.t("Why don't I see my stats on top of the game?", "¿Por qué no veo mis datos encima del juego?");
+                a: L.t("Turn it on with Ctrl+Shift+O during the match. If it still doesn't show, the game is in exclusive fullscreen, where no window can be drawn on top without injecting into the game (ZDGE never does). Use borderless fullscreen or windowed; in Lunar Client and other Minecraft clients, turn on “Borderless Fullscreen”.",
+                       "Enciéndelo con Ctrl+Mayús+O en la partida. Si aun así no sale, el juego está en pantalla completa exclusiva: ahí ninguna ventana puede verse encima sin inyectar en el juego (ZDGE nunca lo hace). Usa pantalla completa sin bordes o ventana; en Lunar Client y otros clientes de Minecraft, activa «Borderless Fullscreen» (pantalla completa sin bordes).");
+            }
+            Faq {
+                q: L.t("What if my game is not detected?", "¿Qué hago si mi juego no se detecta?");
+                a: L.t("Play it in fullscreen once: ZDGE remembers it. Or add it in Game Mode › Only my games.",
+                       "Juégalo una vez a pantalla completa: ZDGE lo recuerda. O añádelo en Game Mode › Solo con mis juegos.");
+            }
+            Faq {
+                q: L.t("What if an app stayed frozen after the game?", "¿Qué hago si una app se quedó congelada tras el juego?");
+                a: L.t("Remove it from Game Mode › Apps paused, or sign out and back in. Nothing stays frozen for good.",
+                       "Quítala en Game Mode › Apps en pausa, o cierra sesión. Nada se queda congelado para siempre.");
+            }
+            Faq {
+                q: L.t("Does it change Windows for good?", "¿Cambia Windows para siempre?");
+                a: L.t("No. It pauses things only during the match. Close the game and everything is as before.",
+                       "No. Solo pausa cosas durante la partida. Cierras el juego y todo queda como antes.");
+            }
         }
     }
     HelpSection {
@@ -144,32 +170,6 @@ export component HelpPage inherits VerticalLayout {
         }
     }
     HelpSection {
-        title: L.t("Common questions", "Preguntas frecuentes");
-        VerticalLayout {
-            spacing: 12px;
-            Faq {
-                q: L.t("How do I turn Game Mode on or off?", "¿Cómo enciendo o apago Game Mode?");
-                a: L.t("With the switch under the menu, or by right-clicking the ZDGE icon next to the clock. Task Manager › Startup apps only decides whether ZDGE starts with the PC.",
-                       "Con el interruptor bajo el menú, o con clic derecho en el icono de ZDGE junto al reloj. Administrador de tareas › Aplicaciones de arranque solo decide si ZDGE arranca con el PC.");
-            }
-            Faq {
-                q: L.t("My game is not detected.", "Mi juego no se detecta.");
-                a: L.t("Play it in fullscreen once: ZDGE remembers it. Or add it in Game Mode › Only my games.",
-                       "Juégalo una vez a pantalla completa: ZDGE lo recuerda. O añádelo en Game Mode › Solo con mis juegos.");
-            }
-            Faq {
-                q: L.t("An app stayed frozen after the game.", "Una app se quedó congelada tras el juego.");
-                a: L.t("Remove it from Game Mode › Apps paused, or sign out and back in. Nothing stays frozen for good.",
-                       "Quítala en Game Mode › Apps en pausa, o cierra sesión. Nada se queda congelado para siempre.");
-            }
-            Faq {
-                q: L.t("Does it change Windows for good?", "¿Cambia Windows para siempre?");
-                a: L.t("No. It pauses things only during the match. Close the game and everything is as before.",
-                       "No. Solo pausa cosas durante la partida. Cierras el juego y todo queda como antes.");
-            }
-        }
-    }
-    HelpSection {
         title: L.t("If something went wrong", "Si algo salió mal");
         VerticalLayout {
             spacing: 12px;
@@ -179,15 +179,8 @@ export component HelpPage inherits VerticalLayout {
             HorizontalLayout {
                 padding-top: 4px; spacing: 6px; alignment: start;
                 Small { text: L.t("More help:", "Más ayuda:"); }
-                Text {
-                    text: "github.com/zykmm/zdge"; color: Theme.volt; font-size: 14px;
-                    TouchArea { mouse-cursor: pointer; clicked => { Api.open-url("https://github.com/zykmm/zdge"); } }
-                }
+                VerticalLayout { alignment: center; LinkText { text: "github.com/zykmm/zdge"; arrow: false; clicked => { Api.open-url("https://github.com/zykmm/zdge"); } } }
             }
         }
-    }
-    HorizontalLayout {
-        alignment: start; padding-top: 16px;
-        SolidButton { text: L.t("Back to overview", "Volver al inicio"); clicked => { Api.go("home"); } }
     }
 }

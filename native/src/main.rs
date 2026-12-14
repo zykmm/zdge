@@ -3,6 +3,18 @@
 // su módulo en pages/, con los mismos datos, cálculos y textos. GPL-3.0-only.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// Una lista de la interfaz se actualiza en su sitio (solo las filas que cambian) en vez de crear otra: con una lista
+/// nueva Slint destruye y vuelve a crear todos sus elementos, y cada clic hacía «desaparecer y aparecer» el panel,
+/// reiniciaba los hover y movía las cosas de sitio. Uso: put!(datos, set_x, get_x, vec).
+macro_rules! put {
+    ($d:expr, $set:ident, $get:ident, $v:expr $(,)?) => {{
+        let v = $v;
+        if let Some(m) = $crate::pages::sync($d.$get(), v) {
+            $d.$set(m);
+        }
+    }};
+}
+
 mod app;
 mod card;
 mod charts;
