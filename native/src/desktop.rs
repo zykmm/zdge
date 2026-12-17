@@ -21,21 +21,49 @@ pub fn start_task() -> i32 {
 /// El motor pide que se le vuelva a lanzar: ZDGE se actualizó y ya no hay ninguna partida en marcha.
 const EXIT_UPDATED: i32 = 75;
 
+/// ¿Está ZDGE en Archivos de programa (solo los administradores pueden cambiarlo)?
+pub(crate) fn protected(root: &std::path::Path) -> bool {
+    let low = root.to_string_lossy().to_lowercase();
+    ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(|v| std::env::var(v).ok()).any(|r| {
+        let r = r.trim_end_matches('\\').to_lowercase();
+        !r.is_empty() && low.starts_with(&format!("{r}\\"))
+    })
+}
+
+/// Con qué Python se ejecuta lo que puede ir con administrador. Nunca el primero que aparezca en el PATH de una
+/// instalación protegida: cualquier programa del usuario puede poner su propio python.exe delante en el PATH.
+/// 1. el de ZDGE (runtime\, dentro de la carpeta protegida);
+/// 2. la ruta absoluta que apuntó la instalación en la tarea (`--engine "C:\...\pythonw.exe"`);
+/// 3. solo desde el código fuente (carpeta sin proteger, donde el código ya lo puede cambiar el usuario y la tarea no
+///    lleva privilegios máximos): pythonw o python del PATH.
+fn pythons(root: &std::path::Path, python: Option<String>) -> Vec<String> {
+    let bundled = root.join("runtime").join("pythonw.exe");
+    if bundled.is_file() {
+        return vec![bundled.to_string_lossy().into_owned()];
+    }
+    if let Some(p) = python.filter(|p| std::path::Path::new(p).is_absolute() && std::path::Path::new(p).is_file()) {
+        return vec![p];
+    }
+    if protected(root) {
+        return Vec::new();
+    }
+    vec!["pythonw".into(), "python".into()]
+}
+
 /// `ZDGE.exe --engine [pythonw]`: lo que ejecuta la tarea. El motor de Python corre oculto debajo de este proceso,
 /// así que en el Administrador de tareas se ve «ZDGE» con su icono. «Finalizar tarea» sobre ZDGE lo apaga: el motor
 /// lo nota, deja todo como estaba y se cierra.
 pub fn run_engine(python: Option<String>) -> i32 {
     let Some(root) = crate::engine::zdge_root() else { return 2 };
     let script = root.join("zdge.py");
-    let bundled = root.join("runtime").join("pythonw.exe");
-    let candidates: Vec<String> = if bundled.is_file() {
-        vec![bundled.to_string_lossy().into_owned()]
-    } else {
-        python.into_iter().chain(["pythonw".into(), "python".into()]).collect()
-    };
-    // Si el motor muere a mitad de partida (un fallo, falta de memoria o «Finalizar tarea», que Windows no distingue),
-    // lo que apartó (apps en pausa, servicios, plan de energía) se quedaría así: se ejecuta `zdge.py restore` una vez,
-    // con los mismos permisos, y se termina. No se relanza el motor: si lo cerraste tú, se queda cerrado.
+    let candidates = pythons(&root, python);
+    // Si el motor muere a mitad de partida (un fallo de Python, falta de memoria), lo que apartó (apps en pausa,
+    // servicios, plan de energía) se quedaría así: se ejecuta `zdge.py restore` con los mismos permisos y el motor se
+    // vuelve a lanzar (al arrancar también restaura, por si `restore` falló). Antes no se relanzaba y Game Mode se
+    // quedaba apagado sin que nadie lo dijera. Como mucho MAX_CRASHES fallos en CRASH_WINDOW: después se para y lo
+    // dice (data/engine_crash.json, que la app enseña). Apagarlo con el botón sale con 0 y no se relanza; «Finalizar
+    // tarea» sobre ZDGE cierra este mismo proceso.
+    let mut crashes: Vec<std::time::Instant> = Vec::new();
     loop {
         let child = candidates
             .iter()
@@ -45,26 +73,38 @@ pub fn run_engine(python: Option<String>) -> i32 {
         if code == EXIT_UPDATED {
             continue;
         }
-        if code != 0 {
-            let restored = candidates.iter().find_map(|exe| {
-                quiet(Command::new(exe).arg(&script).arg("restore").current_dir(&root)).spawn().ok()
-            });
-            if let Some(mut r) = restored {
-                let _ = r.wait();
-            }
+        if code == 0 {
+            return 0;
         }
-        return code;
+        crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
+        crashes.push(std::time::Instant::now());
+        let give_up = crashes.len() >= MAX_CRASHES;
+        let restored = candidates.iter().find_map(|exe| {
+            quiet(Command::new(exe).arg(&script).arg("restore").current_dir(&root))
+                .env("ZDGE_ENGINE_CRASHES", crashes.len().to_string())
+                .env("ZDGE_ENGINE_GAVE_UP", if give_up { "1" } else { "0" })
+                .spawn()
+                .ok()
+        });
+        if let Some(mut r) = restored {
+            let _ = r.wait();
+        }
+        if give_up {
+            return code;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
     }
 }
+
+/// Fallos seguidos del motor que se relanzan solos antes de pararlo y avisar.
+const MAX_CRASHES: usize = 3;
+const CRASH_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// `ZDGE.exe --zdge <args>`: ejecuta `zdge.py <args>` con el Python que trae ZDGE, sin ventanas, y devuelve su código.
 /// La interfaz eleva este ejecutable (y no pythonw.exe) para que el aviso de UAC muestre ZDGE con su icono.
 pub fn run_zdge(args: &[String]) -> i32 {
     let Some(root) = crate::engine::zdge_root() else { return 2 };
-    let bundled = root.join("runtime").join("pythonw.exe");
-    let candidates: Vec<std::path::PathBuf> =
-        if bundled.is_file() { vec![bundled] } else { vec!["pythonw".into(), "python".into()] };
-    for exe in candidates {
+    for exe in pythons(&root, None) {
         if let Ok(mut c) = quiet(Command::new(&exe).arg(root.join("zdge.py")).args(args).current_dir(&root)).spawn() {
             return c.wait().ok().and_then(|s| s.code()).unwrap_or(1);
         }

@@ -42,13 +42,35 @@ and never in the way. When a game starts, ZDGE notices within a few seconds and:
   for the session, without changing their startup type. Windows has nothing to "repair", so nothing drifts.
 - **Watches for anything that wakes up.** Windows restarts Update mid-match. ZDGE checks every 30 seconds and pauses
   it again, and it moves Windows maintenance processes to the background cores too.
-- **Frees standby memory** only when free RAM runs low, so you don't get stutter from page faults.
 - **Restores everything** when you close the game: affinities, priorities, services. Everything it changes is written
   to a state file first, so if ZDGE is killed mid-session, its next start puts it all back.
 
-It never touches the game process when an anti-cheat is present, never reads or writes game memory, and never stops
-networking, audio, Bluetooth, controllers, Defender or anti-cheat services. That list is hard-coded and wins over
-any setting.
+It never touches the game process when an anti-cheat is present, and **never reads or writes game memory** (no
+injection, no hooks, no driver). It never stops networking, audio, Bluetooth, controllers, Defender or anti-cheat
+services. That list is hard-coded and wins over any setting, and `config.json` can't add services to it: the engine
+runs as administrator and that file is writable by any of your programs.
+
+### What ZDGE no longer does
+
+An audit in December 2026 removed every tweak that changed Windows for good without a measured gain, or with a known
+cost. If an older version applied one, the engine undoes it once at its next start (from its own journals only) and
+the app asks for a restart when needed:
+
+- emptying the standby list and app working sets ("Free up RAM"): Windows refills it at once, and the data then has
+  to be read from disk again;
+- pausing SysMain; light mode now pauses only a short allowlist of other apps' updaters, and it is on by default only
+  on modest PCs;
+- the game's priority at launch (IFEO `PerfOptions`): it stayed outside the match and leaked into compare mode;
+- `GlobalTimerResolutionRequests`, which let any app impose 1 ms on the whole system;
+- pinning USB, network and audio interrupts to one CPU, and the GPU interrupt "tuning" (two matches and 3 % is noise);
+- `PnPCapabilities` on laptops (the network card has to be able to sleep on Modern Standby);
+- whole-PC overlay changes: turning MPO back on (it brings back the flicker its owner turned it off for) and the global
+  fullscreen setting. Per-game fixes stay;
+- cleaning crash dumps (`Minidump`, `LiveKernelReports`: the only evidence of a BSOD, TDR or WHEA error), Windows
+  Update downloads and Service Worker storage;
+- freezing crash reporters and any process that has a visible window.
+
+The compare mode's "off" matches apply nothing persistent and run no DPC trace.
 
 ## Stats that only count the match
 
@@ -83,9 +105,10 @@ too, and ZDGE remembers it from then on. Browsers, video players and wallpaper e
 
 ## Clean up, then uninstall with care
 
-**Cleanup** looks for what Windows and your apps rebuild on their own: temp files, crash dumps, browser and app caches
-(Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic), Windows Update downloads that are
-already installed, and developer caches. Only files older than 24 hours. Shader caches and Prefetch stay on purpose:
+**Cleanup** looks for what Windows and your apps rebuild on their own: temp files, app crash dumps, browser and app
+caches (Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic) and developer caches. Only files
+older than 24 hours. System crash dumps and Windows Update downloads are left alone: the first are the only evidence
+of a blue screen, and Windows Update has its own supported cleanup. Shader caches and Prefetch stay on purpose:
 deleting them makes your next sessions stutter while everything recompiles. Old installers in Downloads and the
 Recycle Bin are listed too, unchecked, and the installers go to the Recycle Bin rather than being deleted.
 
@@ -146,7 +169,7 @@ the highest one your PC holds for 99 % of frames, below your monitor's VRR ceili
 | `gamemode.py` | The engine: detects games, isolates everything else on 4 axes (cores, EcoQoS, memory priority, I/O), pauses services, captures frames, restores |
 | `games.py` | Game inventory (Steam, Epic, Riot, Xbox, GOG, Windows GameConfigStore, Minecraft) and the learned-games library |
 | `matchlog.py` | Match, lobby and loading phases from the game's own log (Unreal Engine), or estimated from frame rate |
-| `native.py` | ctypes, no dependencies: CPU sets and P/E topology, EcoQoS, memory priority, standby purge, timer resolution, PDH counters, per-process GPU usage |
+| `native.py` | ctypes, no dependencies: CPU sets and P/E topology, EcoQoS, memory priority, timer resolution, PDH counters, per-process GPU usage |
 | `bench.py` | Frame-time metrics (1 % and 0.1 % lows, stutter), A/B with block bootstrap, session history, regression attribution |
 | `frames.py` | Lossless columnar compression for captures (`.zcsv`: scaled integers, zigzag deltas, byte planes, zstd) |
 | `noise.py` | The osnoise probe, core calibration and app bisection |
@@ -166,6 +189,9 @@ installer puts ZDGE in `C:\Program Files\ZDGE`, where only an administrator can 
 registers Game Mode and leaves it on. Your sessions and settings live in `%LOCALAPPDATA%\ZDGE`. Python is bundled,
 so you do not need Git, Node or Rust. To remove it: Settings > Apps > Installed apps > ZDGE > Uninstall; any active
 session is restored first. A portable `ZDGE-1.3.2-windows-x64.zip` and `SHA256SUMS.txt` are on the same page.
+The in-app updater only installs a release whose `SHA256SUMS.txt` is signed with ZDGE's key
+(`SHA256SUMS.txt.sig`, Ed25519; the public key is built into the app), so a hijacked GitHub account alone can't
+push an installer to you.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="The ZDGE installer: a frameless, see-through window with a spinning rotor, the ZDGE Game Booster title and a lime Install button" width="70%" />
@@ -185,8 +211,10 @@ cd zdge
 .\ZDGE-instalar.bat
 ```
 
-That installs `psutil` and `Pillow`, registers ZDGE to start at sign-in with administrator rights and no window, and
-starts it. PresentMon downloads on first use, and ZDGE verifies its SHA-256 and Intel's Authenticode signature before
+That installs the pinned `psutil` and `Pillow` from `requirements.txt`, registers ZDGE to start at sign-in with no
+window, and starts it. From a folder you own the engine runs **without** administrator rights (no paused services,
+no DPC trace): any of your programs could edit that code, and it would then run as administrator at every sign-in.
+For everything, use the installer. PresentMon downloads on first use, and ZDGE verifies its SHA-256 and Intel's Authenticode signature before
 running it. To turn Game Mode off or on, use the switch in the app or right-click the tray icon; Task Manager > Startup apps
 only decides whether ZDGE starts with Windows. To remove it, run `python zdge.py uninstall`.
 
@@ -209,9 +237,9 @@ python zdge.py blame              # which open app causes the noise
 python zdge.py history            # every session, and what changed when FPS dropped
 python zdge.py pacing             # stable frame cap per game
 python zdge.py bench a.csv b.csv  # A/B test with 95 % confidence intervals
-python zdge.py bench --timer      # timer resolution at which Sleep(1) wakes most precisely (--apply, --undo)
+python zdge.py bench --timer      # timer resolution at which Sleep(1) wakes most precisely (--apply: per match only)
 python zdge.py dpc                # which driver steals the most CPU with DPCs and ISRs (ETW, admin)
-python zdge.py irq --tune-gpu     # pick the GPU interrupt CPU from your own sessions (--tune-status, --tune-stop)
+python zdge.py irq                # list device interrupts (--undo reverts what an older version pinned)
 python -m unittest test_zdge test_release test_hardening  # tests, no admin needed
 ```
 

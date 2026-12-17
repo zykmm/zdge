@@ -42,8 +42,7 @@ fn mem(b: f64, en: bool) -> String {
 pub(crate) fn settings(st: &State) -> Value {
     st.gm.state.as_ref().and_then(|s| s.get("settings")).cloned().unwrap_or_else(|| {
         json!({ "enabled": true, "trigger": "any_fullscreen", "games": [], "freeze": false, "freeze_apps": [],
-                "priority": true, "p_cores": true, "services_basic": true, "services_aggressive": true,
-                "standby": { "mode": "gaming", "list_mb": 1024, "free_below_mb": 2048, "interval_secs": 5 } })
+                "priority": true, "p_cores": true, "services_basic": true, "services_aggressive": false })
     })
 }
 
@@ -225,7 +224,6 @@ pub fn bind(ui: &AppWindow, app: &App) {
                     c["services_aggressive"] = json!(false);
                 }
             }
-            "ram" => c["standby"]["mode"] = json!(if v { "gaming" } else { "off" }),
             "library" => c["trigger"] = json!(if v { "library" } else { "any_fullscreen" }),
             k => c[k] = json!(v),
         });
@@ -324,12 +322,33 @@ fn chip(st: &State, name: &str, title: String, sub: String) -> AppChip {
     AppChip { name: name.into(), title: title.into(), sub: sub.into(), icon: img, has_icon: has }
 }
 
+/// El motor de Game Mode se cerró por un fallo: ZDGE.exe lo dejó todo como estaba y lo volvió a lanzar (o se rindió
+/// tras varios fallos seguidos). Antes no se decía nada y Game Mode se quedaba apagado.
+fn crash_note(state: Option<&Value>, en: bool) -> String {
+    let status = state.and_then(|s| s.get("status"));
+    let Some(c) = status.and_then(|s| s.get("crash")).filter(|c| c.is_object()) else {
+        // ajustes permanentes de una versión anterior que ZDGE ya no hace y deshizo solo (retire.py)
+        if status.and_then(|s| s.get("retired")).is_some_and(|r| r.is_object()) {
+            return t(en, "ZDGE undid permanent tweaks from an older version that it no longer makes (interrupts, timer, MPO…). Restart Windows to finish.",
+                     "ZDGE deshizo ajustes permanentes de una versión anterior que ya no hace (interrupciones, reloj, MPO…). Reinicia Windows para terminar.");
+        }
+        return String::new();
+    };
+    if b(c, "gave_up") {
+        t(en, "Game Mode's engine crashed several times in a row and stopped. Everything was put back as it was. Turn Game Mode off and on again; if it keeps happening, send data/zdge.log.",
+          "El motor de Game Mode falló varias veces seguidas y se detuvo. Todo quedó como estaba. Apaga y enciende Game Mode; si se repite, envía data/zdge.log.")
+    } else {
+        t(en, "Game Mode's engine closed because of an error. ZDGE put everything back as it was and started it again.",
+          "El motor de Game Mode se cerró por un error. ZDGE lo dejó todo como estaba y lo volvió a arrancar.")
+    }
+}
+
 pub fn render(ui: &AppWindow, st: &State) {
     let en = st.en;
     let d = ui.global::<GmData>();
     let g = &st.gm;
     d.set_loaded(g.state.is_some());
-    d.set_note(g.note.clone().into());
+    d.set_note(if g.note.is_empty() { crash_note(g.state.as_ref(), en) } else { g.note.clone() }.into());
     d.set_busy(g.busy);
     let Some(state) = &g.state else { return };
     let c = settings(st);
@@ -337,7 +356,6 @@ pub fn render(ui: &AppWindow, st: &State) {
     d.set_p_cores(b(&c, "p_cores"));
     d.set_services_basic(b(&c, "services_basic"));
     d.set_services_aggressive(b(&c, "services_aggressive"));
-    d.set_ram(c.get("standby").map(|x| s(x, "mode")).unwrap_or("off") != "off");
     d.set_priority(b(&c, "priority"));
     d.set_freeze(b(&c, "freeze"));
     d.set_compare(b(&c, "compare"));

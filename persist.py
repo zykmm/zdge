@@ -22,7 +22,7 @@ def _legacy_validators() -> dict:
     import fixes as fx
     import irq
     import netopt
-    from light import allowed_services
+    from light import wakeable_services
     exe = _re.compile(r"[^\\/:*?\"<>|\x00-\x1f]{1,255}\.exe", _re.I)
     guid = _re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", _re.I)
 
@@ -64,7 +64,7 @@ def _legacy_validators() -> dict:
         # los de la partida en curso: si el motor anterior, al pararse para actualizar, no pudo devolverlo todo (un
         # servicio que no arrancó), el nuevo lo sigue intentando. Solo servicios que ZDGE puede pausar (los de sus
         # listas y de terceros): reanudar uno de esos es devolverlo a lo normal, nunca otra cosa.
-        "hibernated_services.json": lambda v: allowed_services(v) if isinstance(v, list) else [],
+        "hibernated_services.json": lambda v: wakeable_services(v) if isinstance(v, list) else [],
         "power_mode.json": lambda v: ({"prev": v["prev"]} if isinstance(v, dict) and guid.fullmatch(str(v.get("prev", "")))
                                       else {}),
     }

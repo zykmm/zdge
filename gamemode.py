@@ -22,12 +22,12 @@ import culprit
 import dpc
 import frametrace
 import games
-import irq
 import livefps
 import migrate
 import native
 import overlayfix
 import pacing
+import retire
 import sensors
 import summary
 import paths
@@ -100,11 +100,12 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
         self.measure_only, self.ab = bool(cfg.get("measure_only")), None
         self.hw = native.hardware()
         self.light = light_reasons(cfg, self.hw)
-        # con disco duro, vaciar la caché Standby obliga a releer del disco lo que el juego ya tenía en RAM
-        self.purge, self.game_nice = cfg.get("purge_standby", False) and not self.hw.get("hdd"), None
-        self.cfg_purge_list = int(cfg.get("standby_list_mb", 1024) or 1024)
-        self.cfg_purge_free = int(cfg.get("standby_free_below_mb", 2048) or 2048)
-        self.cfg_dpc = cfg.get("dpc_trace", True)
+        # Ni se vacía la caché Standby ni se saca a las apps de la RAM (EmptyWorkingSet): las dos cosas obligan a
+        # releer del disco en plena partida y Windows ya recorta solo cuando hay presión de memoria. Era un mito de
+        # la época de ISLC (un fallo de Windows 10 1803), sin ninguna ganancia medida.
+        self.game_nice = None
+        # la traza DPC corre DENTRO de la partida: en el modo comparación contaminaría las dos condiciones
+        self.cfg_dpc = cfg.get("dpc_trace", True) and not cfg.get("compare") and not cfg.get("measure_only")
         self.all_cpus = list(range(psutil.cpu_count()))
         self.never = never_list(cfg)
         self.suspend = {s.lower() for s in cfg["suspend"]}
@@ -116,8 +117,6 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
         if self.light:
             self.hibernate += [s for s in LIGHT_WINDOWS + light_services(cfg, self.svc_dirs) if s not in self.hibernate]
         self.access_keys: list[str] = []
-        self.trimmed_mb, self.trimmed_n = 0, 0
-        self.to_trim: set[int] = set()  # apartadas que se vaciarán si el juego se queda sin RAM
         # Primer plano: lo aislado vuelve a ir a toda velocidad mientras lo usas (Alt+Tab, abrir una app) y se aparta
         # otra vez al volver al juego. Lo que arranca mientras estás fuera del juego espera a que vuelvas.
         self.front: bool | None = None
@@ -197,56 +196,93 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
 
     def _confine(self, p: psutil.Process) -> None:
         """Solo afinidad a las CPUs de fondo: prioridad, EcoQoS y memoria intactas (la voz no se entrecorta)."""
-        if self.bg_cpus == self.all_cpus:
-            return  # CPU no híbrida: no hay núcleos "de fondo" a los que mandarlo
-        try:
-            ctime, name = p.create_time(), p.name()
-            rec = {"ctime": ctime, "name": name, "affinity": p.cpu_affinity(),
-                   "nice": p.nice(), "suspended": False, "io": None, "mem": None, "eco": False, "confined": True}
-        except psutil.Error:
-            return
-        self.touched[p.pid] = rec
-        self._save()
-        self._place(p, rec)
-        self._act("voice", name, pid=p.pid)
-
-    def _place(self, p: psutil.Process, rec: dict) -> None:
-        """Fondo a las CPUs de fondo: CPU Sets si se puede (se guarda el valor previo), si no afinidad."""
-        if self.set_ids:
-            prev = native.get_cpu_sets(p.pid)
-            if prev is not None:
-                rec["cpusets"] = prev
-                self._save()
-                if native.set_cpu_sets(p.pid, self.set_ids):
-                    return
-        _try(p.cpu_affinity, self.bg_cpus)
+        self._apart([(p, "confine")])
 
     def _isolate(self, p: psutil.Process) -> None:
+        self._apart([(p, "isolate")])
+
+    def _apart(self, todo: list) -> None:
+        """Aparta varios procesos con DOS escrituras del diario en total, no dos o tres por proceso: al arrancar un
+        juego aparecen decenas a la vez y cada escritura es HKLM + JSON con fsync, justo mientras el juego carga.
+        Primero se apunta el estado original de todos (y la intención de congelar) y se guarda una vez; solo después
+        se tocan. Un corte de luz en medio deja apuntado todo lo que se llegó a cambiar."""
+        plan, self._windows = [], None  # ventanas visibles: se leen solo si hace falta, una vez por tanda
+        for p, kind in todo:
+            rec = None
+            with contextlib.suppress(psutil.Error, OSError):
+                rec = self._record_confine(p) if kind == "confine" else self._record_isolate(p)
+            if rec is not None:
+                self.touched[p.pid] = rec
+                plan.append((p, rec, kind))
+        if not plan:
+            return
+        self._save()  # el diario, antes del primer cambio (EcoQoS incluido)
+        for p, rec, kind in plan:
+            with contextlib.suppress(psutil.Error, OSError):
+                if kind == "confine":
+                    self._place(p, rec)
+                    self._act("voice", rec["name"], pid=p.pid)
+                else:
+                    self._apply_isolate(p, rec)
+        self._save()  # lo que de verdad quedó (una congelación que Windows no dejó hacer, por ejemplo)
+
+    def _cpusets_before(self, p: psutil.Process, rec: dict) -> None:
+        if self.set_ids and self.bg_cpus != self.all_cpus:
+            rec["cpusets"] = native.get_cpu_sets(p.pid)
+
+    def _record_confine(self, p: psutil.Process) -> dict | None:
+        if self.bg_cpus == self.all_cpus:
+            return None  # CPU no híbrida: no hay núcleos "de fondo" a los que mandarlo
         try:
-            ctime, name = p.create_time(), p.name()
-            rec = {"ctime": ctime, "name": name, "affinity": p.cpu_affinity(),
+            rec = {"ctime": p.create_time(), "name": p.name(), "affinity": p.cpu_affinity(),
+                   "nice": p.nice(), "suspended": False, "io": None, "mem": None, "eco": False, "confined": True}
+        except psutil.Error:
+            return None
+        self._cpusets_before(p, rec)
+        return rec
+
+    def _record_isolate(self, p: psutil.Process) -> dict | None:
+        try:
+            name = p.name()
+            rec = {"ctime": p.create_time(), "name": name, "affinity": p.cpu_affinity(),
                    "nice": p.nice(), "suspended": False,
                    "io": None, "mem": native.get_memory_priority(p.pid), "eco": False}
             with contextlib.suppress(psutil.Error):
                 rec["io"] = p.ionice()
         except psutil.Error:
-            return
+            return None
         rec["power_throttling"] = native.get_power_throttling(p.pid)
         rec["eco"] = rec["power_throttling"] is not None
-        self.touched[p.pid] = rec
-        self._save()  # durable intent before the first mutation, including EcoQoS
+        self._cpusets_before(p, rec)
+        auto = bool(self.light) and self._noise(p, name)
+        if (name.lower() in self.suspend or auto) and name.lower() not in NEVER_SUSPEND:
+            if time.time() < self.ready_at:
+                self.later[p.pid] = auto  # se congela cuando el antitrampas ya arrancó (ANTICHEAT_GRACE_S)
+            else:
+                rec["suspended"], rec["auto"] = True, auto  # intención de congelar, apuntada ANTES de hacerlo
+        return rec
+
+    def _apply_isolate(self, p: psutil.Process, rec: dict) -> None:
         if self.bg_cpus != self.all_cpus:
             self._place(p, rec)
         self._lower(p, rec)
-        auto = self.light and self._noise(p, name)
-        if (name.lower() in self.suspend or auto) and name.lower() not in NEVER_SUSPEND:
-            if time.time() < self.ready_at:
-                self.later[p.pid] = bool(auto)  # se congela cuando el antitrampas ya arrancó (ANTICHEAT_GRACE_S)
-            else:
-                self._freeze(p, rec, bool(auto))
-        if self.light:
-            self.to_trim.add(p.pid)
-        self._act("frozen" if rec["suspended"] else "app", name, pid=p.pid)
+        if rec["suspended"]:
+            auto = bool(rec.get("auto"))
+            rec["suspended"] = _try(p.suspend)  # NtSuspendProcess: 0 % CPU, 0 despertares, la RAM queda intacta
+            rec["auto"] = auto and rec["suspended"]
+        self._act("frozen" if rec["suspended"] else "app", rec["name"], pid=p.pid)
+
+    def _place(self, p: psutil.Process, rec: dict) -> None:
+        """Fondo a las CPUs de fondo: CPU Sets si se puede (con el valor previo ya en el diario), si no afinidad."""
+        if self.set_ids:
+            if "cpusets" not in rec:  # nadie lo apuntó antes (lo apartado de nuevo al volver al juego)
+                prev = native.get_cpu_sets(p.pid)
+                if prev is not None:
+                    rec["cpusets"] = prev
+                    self._save()
+            if rec.get("cpusets") is not None and native.set_cpu_sets(p.pid, self.set_ids):
+                return
+        _try(p.cpu_affinity, self.bg_cpus)
 
 
     def _freeze(self, p: psutil.Process, rec: dict, auto: bool) -> None:
@@ -274,8 +310,10 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
 
     def _lower(self, p: psutil.Process, rec: dict) -> None:
         """Prioridad de CPU, EcoQoS, memoria y E/S de fondo (los valores originales ya están en rec)."""
-        if rec["nice"] in (NORMAL, ABOVE, psutil.HIGH_PRIORITY_CLASS):
-            _try(p.nice, BELOW)  # también las que se suben solas: nada de fondo por encima del juego
+        if rec["nice"] in (NORMAL, ABOVE):
+            # las que van en ALTA no se bajan: casi siempre es audio en directo (Voicemeeter, Equalizer APO, un
+            # reproductor de música) que se subió solo para no cortarse
+            _try(p.nice, BELOW)
         if rec["eco"]:
             control, state = rec["power_throttling"]
             native.set_power_throttling(p.pid, [control | 1, state | 1])
@@ -330,7 +368,6 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
                 continue
             if restore_state({pid: {**rec, "suspended": False}}):
                 self.released.add(pid)
-                self.to_trim.discard(pid)
                 freed.append(rec["name"])
         if freed:
             self._act("released", q.name, n=len(freed))
@@ -342,14 +379,13 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
             with contextlib.suppress(psutil.Error, OSError):
                 if rec and (p := _open(pid, rec["ctime"], table)) is not None:
                     self._reapply(p, rec)
-                    if self.light and not rec.get("confined"):
-                        self.to_trim.add(pid)
         self.released.clear()
-        deferred, self.deferred = self.deferred, {}
+        deferred, self.deferred, todo = self.deferred, {}, []
         for (pid, ctime), kind in deferred.items():
             with contextlib.suppress(psutil.Error, OSError):
                 if (p := _open(pid, ctime, table)) is not None:
-                    self._isolate(p) if kind == "isolate" else self._confine(p)
+                    todo.append((p, kind))
+        self._apart(todo)
 
 
     def _wake_for(self, q, table: dict) -> None:
@@ -381,6 +417,10 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
                 hay = hay.replace(g, " ")
             if any(k in hay for k in LIGHT_KEEP):
                 return False  # el actualizador de Steam, Epic, Riot, los drivers... se deja
+            if getattr(self, "_windows", None) is None:
+                self._windows = native.window_pids()  # una vez por vuelta, y solo si hay un candidato
+            if p.pid in self._windows:
+                return False  # tiene una ventana visible: congelado colgaría a quien le mande un mensaje
             table, pid, seen = native.procs(), p.pid, set()
             while (q := table.get(pid)) is not None and q.ppid and q.ppid not in seen:
                 seen.add(q.ppid)  # el gestor de cierres del juego (o de su launcher) nunca; sin abrir a los padres
@@ -454,9 +494,9 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
             self._osd_tick()
         with paths.logged("gamemode.refresh"):
             self._live_tick()
-        before = len(self.touched)
         table = native.procs()  # una llamada al sistema; antes, un OpenProcess por cada proceso nuevo (juego incluido)
         front = self._game_in_front(table)
+        todo = []
         for q in table.values():
             key = (q.pid, q.ctime)
             if key in self.seen:
@@ -470,23 +510,15 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
                 self.deferred[key] = kind  # arrancó mientras usas otra cosa: se aparta al volver al juego
                 continue
             with contextlib.suppress(psutil.Error, OSError):
-                if (p := _open(q.pid, q.ctime, table)) is None:
-                    continue
-                if kind == "isolate":
-                    self._isolate(p)
-                else:
-                    self._confine(p)
+                if (p := _open(q.pid, q.ctime, table)) is not None:
+                    todo.append((p, kind))
+        self._apart(todo)  # todos los nuevos de esta vuelta con un solo guardado del diario
         if front:
             if self.released or self.deferred:
                 self._reisolate(table)
         else:
             self._release_front(table)
         self._freeze_later()
-        self._purge_if_low()
-        if self.light:
-            self._trim_if_low()
-        if len(self.touched) != before:
-            self._save()
         if native.is_admin():
             self._services()
         if self.perf:
@@ -519,10 +551,9 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
             self._laptop()
             self._timer()
         self._dpc_plan()
-        self._purge_if_low()
         prio = False
         if self.measure_only:
-            pass  # sin ZDGE: ni prioridad del juego ni IFEO
+            pass  # sin ZDGE: ni prioridad del juego
         elif self.touch:
             with contextlib.suppress(psutil.Error):
                 h = psutil.Process(self.game.pid)  # touch_game: juego sin antitrampas, se puede abrir
@@ -533,14 +564,19 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
                 native.set_high_qos(self.game.pid)  # que Windows no lo frene por ahorro de energía
             self._act("prio" if prio else "prio_denied", self.game_name)
         else:
+            # Con antitrampas el juego no se toca. Antes se le ponía prioridad al abrirlo (IFEO PerfOptions) de forma
+            # permanente: sin ninguna ganancia medida, contaminaba la partida «sin ZDGE» del modo comparación y los
+            # antivirus vigilan esas escrituras (MITRE T1546.012). retire.py quita las que quedaron.
             self._act("anticheat", self.game_name)
-            self._prio_at_launch()
         with contextlib.suppress(OSError):
             self.perf = native.PerfCounters(PERF_LIMIT)
         self._start_presentmon()
         if self.pm or self.etw:
             self._act("measure")
-        self.culprit = culprit.Sampler({self.game.pid} | ({self.pm.pid} if self.pm else set()))
+        # CPU no híbrida (AMD, Intel de 11.ª generación o anterior): el motor no tiene núcleos propios y compite con el
+        # juego por los mismos, así que el muestreo de culpables va cada 2 s en vez de cada 0,5 s
+        self.culprit = culprit.Sampler({self.game.pid} | ({self.pm.pid} if self.pm else set()),
+                                       culprit.PERIOD_S if self.bg_cpus != self.all_cpus else culprit.PERIOD_SLOW_S)
         self.culprit.start()
         self.cpu0 = _cpu_snapshot()
         self._kernel_start()
@@ -580,6 +616,9 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
             self.live = None
         if self.culprit:
             self.culprit.stop()
+        if self.perf is not None:
+            with paths.logged("gamemode.stop"):
+                self.perf.close()
         (self.data_dir / "status.json").unlink(missing_ok=True)
         pending = {}
         n = restore_state(self.touched, pending)
@@ -628,7 +667,17 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
     # con él delante, Game Mode habría apartado al juego al que de verdad se está jugando.
     fg = native.foreground_pid()
     table = native.procs()  # sin OpenProcess: ni el juego ni su antitrampas se abren para reconocerlos
-    usage = gpu.read() if gpu and not only_mine else {}  # media desde el sondeo anterior (~2 s)
+    # El contador de GPU por proceso (PDH con comodín: enumera todos los motores de la GPU) solo se lee si la ventana
+    # de delante puede ser un juego (conocido, en una carpeta de juegos o a pantalla completa). Antes, cada 2 s en
+    # reposo, todo el día. Da la media desde la lectura anterior.
+    usage: dict | None = None
+
+    def gpu_use() -> dict:
+        nonlocal usage
+        if usage is None:
+            usage = gpu.read() if gpu and not only_mine else {}
+        return usage
+
     if fg and (q := table.get(fg)) is not None:
         name = q.name.lower()
         # la lista de la Game Bar (GameConfigStore) también marca apps que no son juegos: con ella además tiene que
@@ -637,7 +686,7 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
         if name in ("java.exe", "javaw.exe"):  # Java es Minecraft solo si su línea lo dice (no cualquier app Java)
             if not only_mine or name in lib.targets:
                 java.append(native.Ref(fg, table))
-        elif sure or name in names and (not usage or usage.get(fg, 0.0) >= games.GPU_MIN):
+        elif sure or name in names and (not gpu_use() or gpu_use().get(fg, 0.0) >= games.GPU_MIN):
             return native.Ref(fg, table) if stable.see(fg) else None
     for p in java:
         if _minecraft(p, lib):
@@ -655,10 +704,10 @@ def find_game(lib: games.Library, stable: games.Stable, gpu: native.GpuUsage | N
                 # solo por su carpeta (steamapps, Epic...): además tiene que dibujar con la GPU, como un juego aunque
                 # esté en un menú. Un launcher, un configurador o un informe de errores en esa carpeta, no.
                 if lib.is_game(exe) and (name.lower() in names and lib.needs_gpu(name.lower()) is not True
-                                         or not usage or usage.get(pid, 0.0) >= games.GPU_MIN):
+                                         or not gpu_use() or gpu_use().get(pid, 0.0) >= games.GPU_MIN):
                     found = p
-                elif (not only_mine and usage.get(pid, 0.0) >= games.GPU_MIN and native.fullscreen_pid() == pid
-                      and lib.looks_like_game(name) and (is_third_party(exe) or exe == name)):
+                elif (not only_mine and native.fullscreen_pid() == pid and lib.looks_like_game(name)
+                      and (is_third_party(exe) or exe == name) and gpu_use().get(pid, 0.0) >= games.GPU_MIN):
                     found, generic = p, True
     except (ProcessLookupError, OSError):
         pass
@@ -771,6 +820,9 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
         raise RuntimeError("Restauración pendiente: se conserva el respaldo y no se inicia otra sesión.")
     if woke := audit.wake(data_dir / "hibernated_services.json"):
         print(f"[restore] Servicios reanudados de una sesión interrumpida: {', '.join(woke)}")
+    with paths.logged("gamemode.watch"):  # lo que dejaron las funciones quitadas en la auditoría (retire.py)
+        retire.upgrade_config(cfg_path)  # cambia la fecha del archivo: el bucle lo vuelve a leer en la primera vuelta
+        retire.run(data_dir)
     if native.is_admin():  # para aislar el mantenimiento de Windows (procesos de SYSTEM) y ver los hilos del kernel
         native.enable_privilege("SeDebugPrivilege")
     _, bg_cpus = resolve_cpus(cfg)

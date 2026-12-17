@@ -2,9 +2,12 @@
 
 - check(): cada 6 h como mucho pregunta a GitHub cuál es la última release publicada (no borradores ni previas) y la
   compara con la versión instalada (version.txt, que escribe scripts/build-release.ps1).
-- install(): descarga ZDGE-<versión>-setup.exe de esa release, comprueba su SHA256 con el SHA256SUMS.txt publicado
-  junto a él y abre el instalador con --update: actualiza en su sitio (ajustes y estadísticas se conservan) y vuelve
-  a abrir ZDGE. Si la huella no coincide, el archivo se borra y no se ejecuta nada.
+- install(): descarga ZDGE-<versión>-setup.exe de esa release, comprueba que SHA256SUMS.txt viene firmado con la
+  clave de ZDGE (SHA256SUMS.txt.sig, Ed25519, clave pública en PUBLIC_KEY), comprueba el SHA256 del instalador con esa
+  lista y abre el instalador con --update: actualiza en su sitio (ajustes y estadísticas se conservan) y vuelve a
+  abrir ZDGE. Sin firma, con la firma de otra clave o con la huella distinta, el archivo se borra y no se ejecuta.
+  Antes bastaba la huella, que venía de la misma release que el .exe: quien entrara en la cuenta de GitHub podía
+  cambiar los dos y ZDGE ejecutaba su instalador.
 
 A GitHub solo se le pide la página pública de la release: ningún dato del PC ni del usuario.
 GPL-3.0-only.
@@ -28,6 +31,8 @@ CHECK_EVERY = 6 * 3600
 HEADERS = {"User-Agent": "ZDGE-updater", "Accept": "application/vnd.github+json"}
 TRUSTED = ("https://github.com/", "https://objects.githubusercontent.com/",
            "https://release-assets.githubusercontent.com/")
+# La clave pública de las releases de ZDGE (scripts/sign_release.py). La privada nunca está en el repositorio.
+PUBLIC_KEY = bytes.fromhex("80718aef246dde979955e91b2f2955793e1474c679ecc568b98c423a676680b1")
 
 
 def current_version(root: Path) -> str:
@@ -61,10 +66,13 @@ def _release(rel: dict, current: str) -> dict:
     assets = {a.get("name"): a for a in rel.get("assets") or []}
     setup = assets.get(f"ZDGE-{latest}-setup.exe") or {}
     sums = assets.get("SHA256SUMS.txt") or {}
-    ok = bool(setup.get("browser_download_url")) and bool(sums.get("browser_download_url"))
+    sig = assets.get("SHA256SUMS.txt.sig") or {}
+    # sin firma no se ofrece: una release antigua o una que no publicó quien tiene la clave
+    ok = all(bool(x.get("browser_download_url")) for x in (setup, sums, sig))
     return {"current": current, "latest": latest, "available": ok and newer(latest, current),
             "notes": str(rel.get("body") or "")[:2000], "page": rel.get("html_url") or f"https://github.com/{REPO}/releases",
             "setup": setup.get("browser_download_url"), "sums": sums.get("browser_download_url"),
+            "sig": sig.get("browser_download_url"),
             "size": setup.get("size") or 0, "checked": time.time()}
 
 
@@ -76,7 +84,8 @@ def check(root: Path, data: Path, force: bool = False) -> dict:
     with contextlib.suppress(OSError, ValueError):
         old = json.loads(cache.read_text(encoding="utf-8"))
     if old and not force and time.time() - old.get("checked", 0) < CHECK_EVERY:
-        old.update(current=current, available=bool(old.get("setup")) and newer(old.get("latest", "0"), current))
+        old.update(current=current, available=bool(old.get("setup") and old.get("sig"))
+                   and newer(old.get("latest", "0"), current))
         return old
     try:
         rel = json.loads(_get(API, timeout=10))
@@ -86,7 +95,7 @@ def check(root: Path, data: Path, force: bool = False) -> dict:
     except Exception as e:  # sin internet, GitHub caído, límite de peticiones: no es un error de ZDGE
         info = dict(old) if old else {"current": current, "latest": "", "available": False}
         info.update(current=current, error=str(e), checked=time.time(),
-                    available=bool(info.get("setup")) and newer(info.get("latest", "0"), current))
+                    available=bool(info.get("setup") and info.get("sig")) and newer(info.get("latest", "0"), current))
     with contextlib.suppress(OSError):
         data.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(info), encoding="utf-8")
@@ -101,13 +110,27 @@ def _expected_hash(sums: str, name: str) -> str | None:
     return None
 
 
+def signed_sums(sums: bytes, sig_text: bytes, key: bytes | None = None) -> bool:
+    """¿La lista de huellas la firmó la clave de ZDGE? sig_text: la firma en hexadecimal (SHA256SUMS.txt.sig)."""
+    import zsign
+    try:
+        sig = bytes.fromhex(sig_text.decode("ascii").strip())
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return zsign.verify(PUBLIC_KEY if key is None else key, sums, sig)
+
+
 def download(info: dict, folder: Path, progress=None) -> Path:
     """Descarga el instalador de la release y lo verifica. progress(bytes, total)."""
     url, sums_url, latest = info.get("setup") or "", info.get("sums") or "", info.get("latest") or ""
-    if not (url.startswith(TRUSTED) and sums_url.startswith(TRUSTED)):
-        raise ValueError("la descarga no viene de GitHub")
+    sig_url = info.get("sig") or ""
+    if not (url.startswith(TRUSTED) and sums_url.startswith(TRUSTED) and sig_url.startswith(TRUSTED)):
+        raise ValueError("la descarga no viene de GitHub o la release no está firmada")
     name = f"ZDGE-{latest}-setup.exe"
-    expected = _expected_hash(_get(sums_url, timeout=20).decode("utf-8", "replace"), name)
+    sums = _get(sums_url, timeout=20)
+    if not signed_sums(sums, _get(sig_url, timeout=20)):
+        raise ValueError("la lista de huellas no está firmada con la clave de ZDGE: no se descarga")
+    expected = _expected_hash(sums.decode("utf-8", "replace"), name)
     if not expected:
         raise ValueError("la release no publica la huella del instalador")
     folder.mkdir(parents=True, exist_ok=True)
@@ -186,8 +209,10 @@ def run_setup(exe: Path) -> bool:
     try:
         if _sha256(exe) != expected:
             raise ValueError("el instalador cambió después de comprobarlo: no se ejecuta")
+        # La firma que manda es la Ed25519 de la lista de huellas (download). Si además viene con Authenticode, tiene
+        # que ser válida: firmado pero con la firma rota o de otro, no.
         sig = signature(exe)
-        if sig not in ("Valid", "NotSigned", "Unknown"):  # firmado pero con la firma rota o de otro: no
+        if sig not in ("Valid", "NotSigned", "Unknown"):
             raise ValueError(f"la firma del instalador no es válida ({sig}): no se ejecuta")
         r = ctypes.windll.shell32.ShellExecuteW(None, "open", str(exe), "--update", str(exe.parent), 1)
         return r > 32

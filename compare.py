@@ -18,7 +18,7 @@ from pathlib import Path
 MIN_MINUTES = 5.0
 # lo que la condición "off" apaga: todo lo que Game Mode cambia; la medición se queda
 MEASURE_ONLY = {"isolate": False, "suspend": [], "hibernate_services": [], "hibernate_aggressive": [],
-                "aggressive_services": False, "light_mode": "off", "reactive_services": [], "purge_standby": False,
+                "aggressive_services": False, "light_mode": "off", "reactive_services": [],
                 "touch_game": [], "windows_background": [], "confine": [], "measure_only": True}
 
 

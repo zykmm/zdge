@@ -7,13 +7,13 @@ import psutil
 import audit
 import native
 from audit import is_third_party
-from gm_consts import HIBERNATE_AGGRESSIVE, HIBERNATE_SAFE, LIGHT_KEEP, LIGHT_WINDOWS, REACTIVE, _GENERIC
+from gm_consts import HIBERNATE_AGGRESSIVE, HIBERNATE_SAFE, LIGHT_THIRD_PARTY, LIGHT_WINDOWS, REACTIVE
 
 
 def light_reasons(cfg: dict, hw: dict | None = None) -> list[str]:
-    """Por qué va el modo ligero: 'ram', 'cores', 'hdd' (PC modesto) o 'all' (PC potente: va igual, es la base).
-    Vacío = apagado. config light_mode: on (por defecto, todos los PCs) / auto (solo los modestos) / off."""
-    mode = cfg.get("light_mode", "on")
+    """Por qué va el modo ligero: 'ram', 'cores', 'hdd' (PC modesto) o 'all' (PC potente con «Más a fondo»).
+    Vacío = apagado. config light_mode: auto (por defecto, solo los modestos) / on (todos los PCs) / off."""
+    mode = cfg.get("light_mode", "auto")
     if mode == "off":
         return []
     reasons = native.low_end_reasons(hw if hw is not None else native.hardware())
@@ -21,18 +21,18 @@ def light_reasons(cfg: dict, hw: dict | None = None) -> list[str]:
 
 
 def light_services(cfg: dict, dirs: dict[str, str] | None = None) -> list[str]:
-    """Servicios de terceros en inicio automático que el modo ligero pausa (sin los que controlan algo del juego).
+    """Servicios de otras empresas que el modo ligero pausa: solo los de LIGHT_THIRD_PARTY que estén instalados (una
+    lista de permitidos, no de excluidos: lo que ZDGE no conoce no se para). config.json no añade ninguno: lo puede
+    reescribir cualquier programa del usuario y el motor corre con administrador.
     dirs, si se da, recibe {servicio: carpeta de su app}: si abres esa app en plena partida, su servicio vuelve."""
     try:
         svcs = audit.read_services()
     except OSError:
         return []
+    allow = {n.lower() for n in LIGHT_THIRD_PARTY}
     out, open_apps, serving = [], None, None
-    for n in audit.service_candidates(svcs, list(cfg.get("service_keep", []))):
-        hay = f"{n} {svcs[n]['path']}".lower()
-        for g in _GENERIC:
-            hay = hay.replace(g, " ")
-        if any(k in hay for k in LIGHT_KEEP) or not audit.stoppable(n):
+    for n in sorted(svcs):
+        if n.lower() not in allow or not audit.stoppable(n):
             continue
         if serving is None:
             serving = _listening_pids()
@@ -80,11 +80,24 @@ def _open_app_paths() -> list[str]:
 
 
 def allowed_services(names) -> list[str]:
-    """Los servicios de config.json que el motor (con administrador) puede parar: los de las listas de ZDGE y los de
-    terceros. config.json lo puede reescribir cualquier programa del usuario: nunca decide parar otro servicio de
-    Windows (y audit.stoppable sigue protegiendo red, audio, seguridad y antitrampas)."""
+    """Los servicios de config.json que el motor (con administrador) puede parar: solo los de las listas de ZDGE.
+    config.json lo puede reescribir cualquier programa del usuario: antes también aceptaba cualquier servicio «de
+    terceros», y así un programa sin permisos podía hacer que el motor elevado parara un antivirus que no estuviera en
+    la lista de protegidos. audit.stoppable sigue protegiendo red, audio, seguridad y antitrampas."""
+    return _filter_services(names, third_party=False)
+
+
+def wakeable_services(names) -> list[str]:
+    """Los que se pueden volver a ARRANCAR desde un diario de una versión anterior (que también pausaba servicios de
+    terceros): arrancar uno de esos solo lo devuelve a lo normal."""
+    return _filter_services(names, third_party=True)
+
+
+def _filter_services(names, third_party: bool) -> list[str]:
     import re
-    known = {n.lower() for n in HIBERNATE_SAFE + HIBERNATE_AGGRESSIVE + LIGHT_WINDOWS + REACTIVE}
+    known = {n.lower() for n in HIBERNATE_SAFE + HIBERNATE_AGGRESSIVE + LIGHT_WINDOWS + REACTIVE + LIGHT_THIRD_PARTY}
+    if third_party:
+        known.add("sysmain")  # lo paraban las versiones anteriores: un diario viejo puede tenerlo pendiente
     out = []
     for n in names or []:
         if not isinstance(n, str) or not re.fullmatch(r"[\w.\-]{1,80}", n) or n in out:
@@ -93,7 +106,7 @@ def allowed_services(names) -> list[str]:
         # el de Defender está en ProgramData y contaba como «de terceros»
         if not audit.stoppable(n):
             continue
-        if n.lower() in known or _third_party_service(n):
+        if n.lower() in known or third_party and _third_party_service(n):
             out.append(n)
     return out
 

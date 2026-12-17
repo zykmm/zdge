@@ -15,6 +15,7 @@ import psutil
 import native
 
 PERIOD_S = 0.5
+PERIOD_SLOW_S = 2.0  # CPU no híbrida: sin núcleos E, el muestreo compite con el juego
 MIN_MS = 2.0  # menos de 2 ms de CPU en 0,5 s no se guarda: la memoria no crece con los procesos dormidos
 BURST_MS = 5.0  # una ráfaga: >= 5 ms de CPU en la ventana y >= 3x lo normal de ese proceso
 MIN_HITS, MIN_SHARE, MIN_LIFT = 3, 0.15, 2.0
@@ -152,6 +153,7 @@ def render(res: dict, irq: dict | None, game_cpus: list[int], hybrid: bool) -> s
         line = (f"INTERRUPCIONES · {irq['total_pct']} % de un núcleo en total · {irq['game_share']} % en núcleos del juego"
                 f" · {cpus}")
         if hybrid and irq["total_pct"] >= 1.0 and irq["game_share"] >= 70:
-            line += "\n       caen sobre los núcleos del juego: prueba `python zdge.py irq` para ver qué dispositivo y moverlo"
+            # ZDGE ya no fija interrupciones (sin ganancia medida); se dice de qué dispositivo son, nada más
+            line += "\n       caen sobre los núcleos del juego: `python zdge.py irq` dice de qué dispositivo son"
         L.append(line)
     return "\n".join(L)

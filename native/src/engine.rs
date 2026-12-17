@@ -69,6 +69,10 @@ pub fn start(root: &PathBuf) -> Result<(Engine, Child), String> {
     let bundled = root.join("runtime").join("pythonw.exe");
     let candidates: Vec<PathBuf> = if bundled.is_file() {
         vec![bundled]
+    } else if crate::desktop::protected(root) {
+        // instalación en Archivos de programa sin su runtime: nunca el primer python.exe del PATH (lo puede poner
+        // cualquier programa del usuario delante); solo un .venv dentro de la carpeta protegida
+        vec![root.join(".venv/Scripts/pythonw.exe")]
     } else {
         vec![root.join(".venv/Scripts/pythonw.exe"), "pythonw".into(), "python".into(), "py".into()]
     };

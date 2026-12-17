@@ -42,7 +42,7 @@ Expand-Archive -LiteralPath $archive -DestinationPath $runtime
 @('python314.zip','.', '..','Lib/site-packages','import site') | Set-Content (Join-Path $runtime 'python314._pth') -Encoding ascii
 Run-Native $Python @('-m','pip','install','--disable-pip-version-check','--ignore-installed','--no-compile','--only-binary=:all:','--platform','win_amd64','--python-version','3.14','--implementation','cp','--abi','cp314','--abi','abi3','--target',(Join-Path $runtime 'Lib/site-packages'),'-r','requirements.txt')
 
-$modules = @('appinfo','apps','audit','autostart','bench','cleanup','compare','culprit','doctor','dpc','fixes','frames','frametrace','gamemode','games','gm_consts','journal','light','session_osd','session_report','session_services','irq','livefps','matchlog','migrate','native','netopt','overlayfix','noise','pacing','persist','rules','paths','sensors','summary','ui_server','ui_activity','ui_apps','ui_net','ui_overlay','ui_scan','ui_stats','updater','zdge')
+$modules = @('appinfo','apps','audit','autostart','bench','cleanup','compare','culprit','doctor','dpc','fixes','frames','frametrace','gamemode','games','gm_consts','journal','light','session_osd','session_report','session_services','irq','livefps','matchlog','migrate','native','netopt','overlayfix','noise','pacing','persist','rules','paths','retire','sensors','summary','ui_server','ui_activity','ui_apps','ui_net','ui_overlay','ui_scan','ui_stats','updater','zdge','zsign')
 foreach ($module in $modules) { Copy-Item -LiteralPath "$module.py" -Destination $stage }
 Copy-Item -LiteralPath 'native/target/release/zdge-native.exe' -Destination (Join-Path $stage 'ZDGE.exe')
 Set-Content -LiteralPath (Join-Path $stage 'version.txt') -Value $version -Encoding ascii -NoNewline  # updater.current_version
@@ -55,7 +55,7 @@ Download-Verified 'https://github.com/GameTechDev/PresentMon/releases/download/v
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'tools') | Out-Null
 Copy-Item -LiteralPath $pm -Destination (Join-Path $stage 'tools')
 Copy-Item -LiteralPath 'native/ui/img/icon.png' -Destination (Join-Path $stage 'icon.png')  # icono de las notificaciones (summary.py)
-Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, ui_activity, ui_apps, ui_net, ui_overlay, ui_scan, ui_stats, gamemode, compare, gm_consts, journal, light, session_services, session_osd, session_report, dpc, frametrace, netopt, summary, updater, migrate, livefps, sensors, overlayfix, persist, rules, zdge; print(1)')
+Run-Native (Join-Path $runtime 'python.exe') @('-B','-c','import psutil, PIL, compression.zstd, paths, cleanup, apps, ui_server, ui_activity, ui_apps, ui_net, ui_overlay, ui_scan, ui_stats, gamemode, compare, gm_consts, journal, light, session_services, session_osd, session_report, dpc, frametrace, netopt, summary, updater, migrate, livefps, sensors, overlayfix, persist, retire, rules, zsign, zdge; print(1)')
 
 # Instalador propio (setup/): el paquete va dentro del .exe; ZDGE_PAYLOAD_BYTES alimenta la barra de progreso.
 $payload = Join-Path $root 'build/payload.zip'
@@ -74,5 +74,8 @@ $zip = Join-Path $output "ZDGE-$version-windows-x64.zip"
 Copy-Item -LiteralPath $payload -Destination $zip -Force
 $assets = @((Join-Path $output "ZDGE-$version-setup.exe"), $zip)
 $assets | ForEach-Object { $h=Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLower())  $([IO.Path]::GetFileName($_))" } | Set-Content (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
+# La app solo instala releases cuya lista de huellas viene firmada con la clave de ZDGE (updater.PUBLIC_KEY). La clave
+# privada vive fuera del repositorio: ZDGE_SIGNING_KEY o %USERPROFILE%\.zdge-release\signing.key.
+Run-Native (Join-Path $runtime 'python.exe') @('-B', (Join-Path $root 'scripts/sign_release.py'), (Join-Path $output 'SHA256SUMS.txt'))
 Write-Host "Release built in $output"
 Write-Host "Staged app for smoke testing: $stage"

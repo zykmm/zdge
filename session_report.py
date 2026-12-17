@@ -14,7 +14,6 @@ import bench
 import culprit
 import dpc
 import frametrace
-import irq
 import native
 import overlayfix
 import pacing
@@ -27,7 +26,7 @@ from journal import _open, _try
 
 def _cpu_snapshot() -> dict:
     """{(pid, create_time): (nombre, cpu s, cambios de contexto)} de todo el sistema sin abrir ningún proceso."""
-    return {(p.pid, p.ctime): (p.name, p.cpu, p.ctx) for p in native.procs().values() if p.pid}
+    return {(p.pid, p.ctime): (p.name, p.cpu, p.ctx) for p in native.procs(ctx=True).values() if p.pid}
 
 
 def compress_later(reports: Path, files: list[Path] | None = None) -> None:
@@ -171,8 +170,7 @@ class ReportMixin:
                     paths.drop_state(self.data_dir / "present_live.json")
                 if self.culprit:
                     spans = culprit.stutter_spans(bench.load_timeline(self.pm_csv, self.pm_t0))
-                    res = culprit.analyze(self.culprit.samples, spans)
-                    # no llamarlo `irq`: taparía el módulo irq y irq.tune_on_session() fallaba más abajo
+                    res = culprit.analyze(self.culprit.samples, spans, self.culprit.period)
                     irq_sum = culprit.irq_summary(self.culprit.irq_cpu, time.time() - self.t0, self.game_cpus)
                     m["culprits"], m["irq"] = res["culprits"], irq_sum
                     if txt := culprit.render(res, irq_sum, self.game_cpus, self.bg_cpus != self.all_cpus):
@@ -214,13 +212,6 @@ class ReportMixin:
             entry["dpc"] = dpc_rows[:8]
             with contextlib.suppress(OSError, ValueError):
                 bench.update_session(sessions, entry)
-        if native.is_admin():  # `zdge irq --tune-gpu`: esta partida cuenta como benchmark de la opción a prueba
-            with contextlib.suppress(OSError, ValueError, KeyError):
-                if msg := irq.tune_on_session(self.data_dir / "irq_tune.json", self.data_dir / "irq_backup.json",
-                                              entry, psutil.boot_time(), time.time()):
-                    kind, _, cpu = msg.partition(":")
-                    self._act("irq_" + kind, cpu=cpu)
-                    report += f"\nINTERRUPCIONES GPU · {'probando CPU ' + cpu + ' (reinicia)' if kind == 'next' else 'elegida: ' + cpu}"
         self.report_dir.mkdir(parents=True, exist_ok=True)
         (self.report_dir / time.strftime("session-%Y%m%d-%H%M%S.txt")).write_text(report, encoding="utf-8")
         if self.pm_csv and self.pm_csv.exists():

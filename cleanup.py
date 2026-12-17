@@ -8,6 +8,10 @@ Reglas que no se saltan:
   · Nunca se borra la carpeta raíz (Temp, Cache...), solo su contenido; las subcarpetas solo si quedan vacías.
   · No se siguen enlaces ni uniones de directorio: no se puede salir de la carpeta elegida.
   · Lo que no es regenerable (instaladores de Descargas) va a la papelera, no se borra, y viene sin marcar.
+  · Nunca los volcados del sistema (Minidump, LiveKernelReports): son la única prueba de un pantallazo azul, un TDR
+    de la gráfica o un error WHEA. Nunca SoftwareDistribution\\Download: con Windows Update en marcha no es la forma
+    soportada (para eso están el Sensor de almacenamiento y DISM). Nunca el CacheStorage de los Service Workers: es
+    lo que deja funcionar sin conexión a las apps web.
 """
 from __future__ import annotations
 
@@ -45,7 +49,7 @@ def _glob(base: Path | None, *patterns: str) -> list[Path]:
     return out
 
 
-CHROMIUM_CACHES = ("*/Cache/Cache_Data", "*/Code Cache", "*/GPUCache", "*/Service Worker/CacheStorage")
+CHROMIUM_CACHES = ("*/Cache/Cache_Data", "*/Code Cache", "*/GPUCache")
 
 
 def _chromium(*parts: str) -> list[Path]:
@@ -62,16 +66,12 @@ LOCATIONS = {
     "user_temp": ("system", "Temporales de tu usuario", "Your temporary files", lambda: [_env("TEMP")], True),
     "windows_temp": ("system", "Temporales de Windows", "Windows temporary files",
                      lambda: [_env("SystemRoot", "Temp")], True),
-    "minidumps": ("system", "Volcados de error del sistema", "System crash dumps",
-                  lambda: [_env("SystemRoot", "Minidump"), _env("SystemRoot", "LiveKernelReports")], True),
     "crashdumps": ("system", "Volcados de apps", "App crash dumps", lambda: [_env("LOCALAPPDATA", "CrashDumps")], True),
     "wer": ("system", "Informes de errores de Windows", "Windows error reports",
             lambda: [_env("LOCALAPPDATA", "Microsoft", "Windows", "WER"), _env("ProgramData", "Microsoft", "Windows", "WER")],
             True),
     "thumbnails": ("system", "Caché de miniaturas", "Thumbnail cache",
                    lambda: [_env("LOCALAPPDATA", "Microsoft", "Windows", "Explorer")], True),
-    "update_cache": ("system", "Descargas ya instaladas de Windows Update", "Installed Windows Update downloads",
-                     lambda: [_env("SystemRoot", "SoftwareDistribution", "Download")], True),
     "inet_cache": ("system", "Caché web de Windows", "Windows web cache",
                    lambda: [_env("LOCALAPPDATA", "Microsoft", "Windows", "INetCache")], True),
     "chrome": ("browsers", "Caché de Chrome", "Chrome cache", lambda: _chromium("Google", "Chrome", "User Data"), True),

@@ -167,7 +167,7 @@ class LightMode(unittest.TestCase):
         self.assertEqual(native.low_end_reasons({"ram_gb": 16, "cores": 4, "hdd": None}), ["cores"])
         self.assertEqual(gamemode.light_reasons({"light_mode": "off"}, {"ram_gb": 4, "cores": 2}), [])
         self.assertEqual(gamemode.light_reasons({"light_mode": "on"}, strong), ["all"])
-        self.assertEqual(gamemode.light_reasons({}, strong), ["all"])  # la base, en todos los PCs
+        self.assertEqual(gamemode.light_reasons({}, strong), [])  # por defecto, auto: un PC potente no va en ligero
         self.assertEqual(gamemode.light_reasons({"light_mode": "auto"}, strong), [])  # auto: solo los modestos
         self.assertEqual(gamemode.light_reasons({}, {"ram_gb": 4, "cores": 8}), ["ram"])
 
@@ -193,10 +193,18 @@ class LightMode(unittest.TestCase):
                 "CloudSync": svc('"C:\\Program Files\\CloudSync\\bin\\helper.exe"'),
                 "ClickToRunSvc": svc('"C:\\Program Files\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeClickToRun.exe" /service'),
                 "EasyAntiCheat_EOS": svc('"C:\\Program Files (x86)\\EasyAntiCheat_EOS\\EasyAntiCheat_EOS.exe"')}
+        svcs["MozillaMaintenance"] = svc('"C:\\Program Files (x86)\\Mozilla Maintenance Service\\maintenanceservice.exe"')
+        svcs["WacomTabletService"] = svc('"C:\\Program Files\\Tablet\\Wacom\\WTabletServicePro.exe"')
         with mock.patch.object(audit, "read_services", lambda: svcs), \
                 mock.patch.object(__import__("light"), "_open_app_paths", lambda: ["c:\\program files\\cloudsync\\cloudsync.exe"]):
             out = gamemode.light_services({"service_keep": []})
-        self.assertEqual(sorted(out), ["AdobeARMservice", "GoogleUpdater"])
+        # lista de permitidos: solo los actualizadores que ZDGE conoce por su nombre. Lo que no conoce (la tableta,
+        # GoogleUpdater con su nombre nuevo, un ayudante de nube) no se para aunque sea «de terceros»
+        self.assertEqual(sorted(out), ["AdobeARMservice", "MozillaMaintenance"])
+        with mock.patch.object(audit, "read_services", lambda: svcs), \
+                mock.patch.object(__import__("light"), "_open_app_paths", lambda: []):
+            self.assertEqual(sorted(gamemode.light_services({"service_keep": [], "hibernate_services": ["WacomTabletService"]})),
+                             ["AdobeARMservice", "MozillaMaintenance"])
 
     def test_power_mode_is_restored_even_after_a_crash(self):
         calls = []
@@ -214,8 +222,13 @@ class LightMode(unittest.TestCase):
             self.assertEqual(calls, [native.BEST_PERFORMANCE, "balanced-guid"])
             self.assertFalse((Path(d) / "power_mode.json").exists())
             calls.clear()
-            s.light = []  # PC potente de sobremesa: no se toca el modo de energía
+            s.light = []  # PC potente de sobremesa: también, solo durante la partida y con la misma restauración
             s._power()
+            self.assertEqual(calls, [native.BEST_PERFORMANCE])
+            gamemode.restore_power(Path(d))
+            calls.clear()
+            with mock.patch.object(native, "on_ac_power", lambda: False):  # en batería, nunca
+                s._power()
             self.assertEqual(calls, [])
 
     def test_light_windows_tier_never_touches_protected_services(self):
@@ -231,14 +244,18 @@ class LightMode(unittest.TestCase):
                 return self._exe
 
         s = gamemode.Session.__new__(gamemode.Session)
-        s.game = mock.Mock(pid=4242)
+        s.game, s._windows = mock.Mock(pid=4242), set()
         pf = "C:\\Program Files (x86)\\"
         # el padre se lee de la tabla del sistema: el juego (4242) nunca se abre para mirarlo
         table = {77: _proc(77, "CrashReportClient.exe", ppid=4242), 4242: _proc(4242, "Game.exe", ppid=1),
                  78: _proc(78, "x.exe", ppid=1)}
         self.enterContext(mock.patch.object(gamemode.native, "procs", return_value=table))
         self.assertTrue(s._noise(P(pf + "Google\\Update\\GoogleUpdate.exe"), "GoogleUpdate.exe"))
-        self.assertTrue(s._noise(P(pf + "BraveSoftware\\Update\\BraveCrashHandler.exe"), "BraveCrashHandler.exe"))
+        # los gestores de cierres ya no: congelado, el cierre de una app se convertía en un cuelgue
+        self.assertFalse(s._noise(P(pf + "BraveSoftware\\Update\\BraveCrashHandler.exe"), "BraveCrashHandler.exe"))
+        s._windows = {78}  # con una ventana visible tampoco: congelado colgaría a quien le escriba
+        self.assertFalse(s._noise(P(pf + "Google\\Update\\GoogleUpdate.exe"), "GoogleUpdate.exe"))
+        s._windows = set()
         self.assertFalse(s._noise(P(pf + "Steam\\steamupdater.exe"), "steamupdater.exe"))
         self.assertFalse(s._noise(P("C:\\Users\\a\\AppData\\Local\\Discord\\Update.exe"), "Update.exe"))
         self.assertFalse(s._noise(P("D:\\Games\\X\\CrashReportClient.exe", parents=(4242,)), "CrashReportClient.exe"))
@@ -319,19 +336,36 @@ class LightMode(unittest.TestCase):
             child.kill()
             child.wait()
 
-    def test_trim_only_frees_big_background_apps(self):
-        child = subprocess.Popen([sys.executable, "-c", "b = bytearray(80 * 2**20); import time; time.sleep(30)"],
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
-        try:
-            time.sleep(1.5)
-            s = gamemode.Session.__new__(gamemode.Session)
-            s.trimmed_mb = s.trimmed_n = 0
-            s._trim(psutil.Process(child.pid))
-            self.assertEqual(s.trimmed_n, 1)
-            self.assertGreater(s.trimmed_mb, 40)
-        finally:
-            child.kill()
-            child.wait()
+    def test_sysmain_is_never_paused_any_more(self):
+        """SysMain en un SSD no da nada medible; con disco duro empeora la carga. Ni por defecto ni desde config.json."""
+        self.assertNotIn("SysMain", gamemode.HIBERNATE_AGGRESSIVE)
+        self.assertNotIn("sysmain", [n.lower() for n in gamemode.allowed_services(["SysMain", "DoSvc"])])
+        cfg = json.loads((Path(__file__).parent / "config.default.json").read_text(encoding="utf-8"))
+        self.assertNotIn("SysMain", cfg["hibernate_aggressive"])
+        self.assertEqual(cfg["light_mode"], "auto")
+        self.assertNotIn("purge_standby", cfg)
+
+    def test_more_thorough_switch_off_means_auto_and_the_ram_switch_is_gone(self):
+        import ui_server
+        with tempfile.TemporaryDirectory() as d:
+            store = {"cfg": {"light_mode": "on", "purge_standby": True, "standby_list_mb": 1024}}
+            with mock.patch.object(ui_server, "_cfg", lambda: dict(store["cfg"])), \
+                    mock.patch.object(ui_server, "_save_cfg", lambda c: store.update(cfg=c)), \
+                    mock.patch.object(ui_server, "UI_SETTINGS", Path(d) / "ui.json"), \
+                    mock.patch.object(ui_server, "DATA", Path(d)), \
+                    mock.patch.object(ui_server, "_resume_removed", lambda *a: 0), \
+                    mock.patch.object(ui_server.autostart, "is_off", return_value=False):
+                ui_server._apply_settings({"services_basic": True, "services_aggressive": False,
+                                           "standby": {"mode": "gaming"}})
+                c = store["cfg"]
+                self.assertEqual(c["light_mode"], "auto")  # apagado no es «nunca»: los PCs modestos lo siguen teniendo
+                self.assertFalse({"purge_standby", "standby_list_mb"} & set(c))
+                self.assertNotIn("standby", json.loads((Path(d) / "ui.json").read_text(encoding="utf-8")))
+                st = ui_server._settings()
+                self.assertFalse(st["services_aggressive"])
+                self.assertNotIn("standby", st)
+                ui_server._apply_settings({"services_basic": True, "services_aggressive": True})
+                self.assertEqual(store["cfg"]["light_mode"], "on")
 
 
 class TimerAndDpc(unittest.TestCase):
@@ -953,53 +987,26 @@ class Irq(unittest.TestCase):
         subprocess.run(["reg", "delete", r"HKCU\Software\ZDGETestIrq", "/f"], capture_output=True)
         self.i.HIVE, self.i.ENUM = self.saved
 
-    def test_apply_and_undo(self):
+    def test_lists_devices_and_undoes_what_an_older_version_pinned(self):
+        """ZDGE ya no fija interrupciones; solo deshace, desde su diario, lo que dejó una versión anterior."""
+        import paths
+        self.assertFalse(hasattr(self.i, "apply") or hasattr(self.i, "tune_on_session"))
         devs = self.i.devices()
         self.assertEqual([(d["kind"], d["name"], d["policy"]) for d in devs], [("usb", "Controlador xHCI", 0)])
+        path = devs[0]["path"]
         with tempfile.TemporaryDirectory() as d:
             b = Path(d) / "irq.json"
-            self.i.apply(devs, 3, b)
+            paths.write_state(b, [{"path": path, "name": devs[0]["name"], "values": self.i._snapshot(path)}])
+            with self.w.CreateKeyEx(self.w.HKEY_CURRENT_USER, rf"{path}\{self.i.POLICY}") as k:  # lo de antes
+                self.w.SetValueEx(k, "DevicePolicy", 0, self.w.REG_DWORD, 4)
+                self.w.SetValueEx(k, "AssignmentSetOverride", 0, self.w.REG_BINARY, (1 << 3).to_bytes(8, "little"))
             now = self.i.devices()[0]
             self.assertEqual((now["policy"], now["cpus"]), (4, [3]))
-            self.i.undo(b)
+            self.assertEqual(self.i.undo(b), ["Controlador xHCI"])
             back = self.i.devices()[0]
             self.assertEqual((back["policy"], back["cpus"]), (0, []))
+            self.assertFalse(b.exists())
 
-
-    def _gpu(self):
-        with self.w.CreateKeyEx(self.w.HKEY_CURRENT_USER, r"Software\ZDGETestIrq\PCI\VEN_10DE\inst") as k:
-            self.w.SetValueEx(k, "Class", 0, self.w.REG_SZ, "Display")
-            self.w.SetValueEx(k, "DeviceDesc", 0, self.w.REG_SZ, "NVIDIA GeForce")
-
-    def test_gpu_candidates(self):
-        self.assertEqual(self.i.gpu_candidates(list(range(12)), list(range(12, 16))), [None, 11, 12])
-        self.assertEqual(self.i.gpu_candidates(list(range(8)), list(range(8))), [None, 7, 4])  # sin E-cores
-        self.assertNotIn(0, self.i.gpu_candidates([0, 1], [0, 1]))
-
-    def test_gpu_tune_picks_by_one_percent_low_and_waits_for_reboot(self):
-        self._gpu()
-        rec = lambda game, p1: {"game": game, "metrics": {"valid": True, "p1_low": p1}}
-        with tempfile.TemporaryDirectory() as d:
-            st, back = Path(d) / "tune.json", Path(d) / "irq.json"
-            self.i.tune_start(st, [None, 5, 9])
-            on = lambda r, boot, now: self.i.tune_on_session(st, back, r, boot, now)
-            gpu = lambda: next(x for x in self.i.devices() if x["kind"] == "gpu")
-            self.assertIsNone(on(rec("A.exe", 100), 0, 10))
-            self.assertIsNone(on(rec("B.exe", 50), 0, 11))  # otro juego: no cuenta
-            self.assertEqual(on(rec("A.exe", 104), 0, 12), "next:5")
-            self.assertEqual((gpu()["policy"], gpu()["cpus"]), (4, [5]))
-            self.assertIsNone(on(rec("A.exe", 200), 5, 13))  # arrancó antes de aplicar: aún no vale
-            self.assertIsNone(on(rec("A.exe", 120), 20, 21))
-            self.assertEqual(on(rec("A.exe", 118), 20, 22), "next:9")
-            self.assertIsNone(on(rec("A.exe", 101), 30, 31))
-            self.assertEqual(on(rec("A.exe", 99), 30, 32), "done:5")  # 119 > 102 * 1,03
-            self.assertEqual(gpu()["cpus"], [5])
-            self.i.tune_start(st, [None, 5])
-            on(rec("A.exe", 100), 0, 40); on(rec("A.exe", 100), 0, 41)
-            on(rec("A.exe", 101), 50, 51)
-            self.assertEqual(on(rec("A.exe", 102), 50, 52), "done:default")  # +1,5 %: ruido, como estaba
-            self.assertEqual(gpu()["policy"], 0)
-            self.assertFalse(back.exists())
 
 class Fixes(unittest.TestCase):
     """En HKCU\\Software\\ZDGETest: no toca el registro del sistema ni necesita admin."""
@@ -1380,21 +1387,19 @@ class ForegroundRelease(unittest.TestCase):
             self.assertEqual(s.hibernate, ["DoSvc"])  # ya no se vuelve a pausar en esta partida
             self.assertEqual(s.svc_dirs, {})
 
-    def test_light_mode_trims_only_when_the_game_needs_ram(self):
+    def test_light_mode_never_empties_working_sets_or_the_standby_list(self):
+        """EmptyWorkingSet y vaciar la lista Standby: mitos que obligan a releer del disco en plena partida."""
+        self.assertFalse(hasattr(native, "trim_working_set"))
+        self.assertFalse(hasattr(native, "purge_standby_list"))
         with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", lambda: False):
             s, p = self._setup(d, mb=80)
             s.light = ["all"]
+            rss = p.memory_info().rss
             s._isolate(p)
-            self.assertIn(p.pid, s.to_trim)
-            plenty = mock.Mock(available=8 * 2**30, total=16 * 2**30)
-            low = mock.Mock(available=1 * 2**30, total=16 * 2**30)
-            with mock.patch.object(psutil, "virtual_memory", lambda: plenty):
-                s._trim_if_low()
-            self.assertEqual(s.trimmed_n, 0)
+            low = mock.Mock(available=1 * 2**30, total=16 * 2**30, percent=94.0)
             with mock.patch.object(psutil, "virtual_memory", lambda: low):
-                s._trim_if_low()
-            self.assertEqual(s.trimmed_n, 1)
-            self.assertFalse(s.to_trim)
+                s.refresh()
+            self.assertGreater(p.memory_info().rss, rss * 0.8)  # la app sigue con su RAM
             gamemode.restore_state(s.touched)
 
 
@@ -1540,6 +1545,21 @@ class NetOpt(unittest.TestCase):
             qos=["ZDGE a.exe"])
         ids = [i["id"] for i in self.n.plan(d, ["a.exe", "b.exe"])]
         self.assertEqual(ids, ["prop:Wi-Fi:*EEE", "pm:Wi-Fi", "wifi_power", "qos:b.exe"])
+        # en un portátil (Modern Standby) Windows tiene que poder apagar la tarjeta: PnPCapabilities no se ofrece
+        ids = [i["id"] for i in self.n.plan(dict(d, laptop=True), ["a.exe", "b.exe"])]
+        self.assertEqual(ids, ["prop:Wi-Fi:*EEE", "wifi_power", "qos:b.exe"])
+
+    def test_undo_kind_reverts_only_that_kind(self):
+        import paths
+        with tempfile.TemporaryDirectory() as d:
+            b = Path(d) / "net_backup.json"
+            paths.write_state(b, [{"id": "pm:Wi-Fi", "kind": "pm", "key": "k", "prev": None, "title": "pm"},
+                                  {"id": "wifi_power", "kind": "wifi_power", "scheme": "s", "prev": 2, "title": "w"}])
+            done = []
+            with mock.patch.object(self.n, "_apply_one", lambda it, v: done.append((it["id"], v)) and None):
+                self.assertEqual(self.n.undo_kind(b, "pm"), ["pm"])
+            self.assertEqual(done, [("pm:Wi-Fi", None)])
+            self.assertEqual([i["id"] for i in paths.read_state(b)], ["wifi_power"])
 
     def test_wired_pc_does_not_touch_wifi_power(self):
         d = self.scan(adapters=[{"name": "Ethernet", "wifi": False}])
@@ -1904,7 +1924,7 @@ class AlwaysOn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(self.a.paths, "DATA", Path(d)), \
                 mock.patch.object(ui_server.autostart, "registered", return_value='"C:\\ZDGE\\ZDGE.exe" --start'), \
                 mock.patch.object(ui_server, "_service_running", return_value=False), \
-                mock.patch.object(ui_server.autostart, "task_current", return_value=True), \
+                mock.patch.object(ui_server.autostart, "task_xml", return_value="<Exec>--engine</Exec>"), \
                 mock.patch.object(ui_server.autostart, "start_task", return_value=True) as start:
             st = ui_server.gm_power({"on": False})
             self.assertFalse(st["enabled"])
@@ -1912,6 +1932,20 @@ class AlwaysOn(unittest.TestCase):
             st = ui_server.gm_power({"on": True})
             self.assertTrue(st["enabled"])
             start.assert_called_once()
+
+    def test_keep_engine_reads_the_task_once_not_every_loop(self):
+        """F1: schtasks.exe se lanzaba cada 4 s con la app en la bandeja. Ahora una vez cada 10 min."""
+        import ui_server
+        ui_server._task_forget()
+        with mock.patch.object(ui_server.autostart, "task_xml", return_value="<Exec>--engine</Exec>") as q:
+            for _ in range(50):
+                self.assertTrue(ui_server._task_ok())
+            self.assertEqual(q.call_count, 1)
+            ui_server._task_forget()  # instalar o encender con el botón: se vuelve a leer
+            ui_server._task_ok()
+            self.assertEqual(q.call_count, 2)
+        self.assertGreaterEqual(ui_server.KEEP_ENGINE_SECS, 30)
+        ui_server._task_forget()
 
     def test_engine_stops_and_cleans_up_when_told(self):
         from unittest import mock
@@ -1960,13 +1994,23 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(cleanup.needs_admin(Path(os.environ["TEMP"])))
         self.assertFalse(cleanup.needs_admin(Path(win + "Apps")))  # mismo prefijo, otra carpeta
 
+    def test_crash_dumps_update_downloads_and_service_workers_are_never_cleaned(self):
+        """Minidump y LiveKernelReports son la prueba de un BSOD/TDR/WHEA; SoftwareDistribution no se borra con Update
+        en marcha; el CacheStorage de los Service Workers es lo que deja funcionar sin conexión a las apps web."""
+        import cleanup
+        roots = [str(r).lower() for (_g, _e, _n, loc, _d) in cleanup.LOCATIONS.values() for r in loc() if r]
+        for bad in ("minidump", "livekernelreports", "softwaredistribution", "service worker"):
+            self.assertFalse(any(bad in r for r in roots), bad)
+        self.assertNotIn("minidumps", cleanup.LOCATIONS)
+        self.assertNotIn("update_cache", cleanup.LOCATIONS)
+
     def test_without_admin_only_the_user_part_is_touched(self):
         import cleanup
         with tempfile.TemporaryDirectory() as d:
             user, win = self._tree(Path(d, "user"), 50), self._tree(Path(d, "win"), 50)
-            roots = [("user_temp", "system", "u", "u", True, [user]), ("update_cache", "system", "w", "w", True, [win])]
+            roots = [("user_temp", "system", "u", "u", True, [user]), ("windows_temp", "system", "w", "w", True, [win])]
             with mock.patch.object(cleanup, "_roots", lambda: iter(roots)),                     mock.patch.object(cleanup, "needs_admin", lambda r: Path(r) == win):
-                res = cleanup.apply([{"id": "user_temp", "bytes": 5000}, {"id": "update_cache", "bytes": 5000}], admin=False)
+                res = cleanup.apply([{"id": "user_temp", "bytes": 5000}, {"id": "windows_temp", "bytes": 5000}], admin=False)
             self.assertEqual(res["user_temp"]["files"], 50)
             self.assertEqual(sum(1 for _ in win.rglob("*.bin")), 50)
 
@@ -1986,19 +2030,19 @@ class Cleanup(unittest.TestCase):
         import cleanup
         import ui_server
         items = [{"id": "user_temp", "bytes": 1000, "files": 1, "admin": False},
-                 {"id": "update_cache", "bytes": 9000, "files": 9, "admin": True}]
+                 {"id": "windows_temp", "bytes": 9000, "files": 9, "admin": True}]
         ev, calls = [], []
 
         def elevated(ids, done_before, total):
             calls.append((ids, done_before, total, [e["pct"] for e in ev]))
-            return {"update_cache": {"bytes": 9000, "files": 9, "errors": 0}}
+            return {"windows_temp": {"bytes": 9000, "files": 9, "errors": 0}}
 
         with mock.patch.object(ui_server, "emit", lambda e, p: ev.append(p)),                 mock.patch.object(ui_server.native, "is_admin", lambda: False),                 mock.patch.object(ui_server, "_clean_elevated", elevated),                 mock.patch.object(cleanup, "apply", lambda items, progress=None, admin=None: (
                     progress(1000, 10000, 10), progress(10000, 10000, 100),
                     {"user_temp": {"bytes": 1000, "files": 1, "errors": 0}})[-1]),                 mock.patch.dict(ui_server._CLEAN, {"at": time.time(), "items": items}):
-            res = ui_server._cleanup_apply(cleanup, {"user_temp", "update_cache"})
+            res = ui_server._cleanup_apply(cleanup, {"user_temp", "windows_temp"})
         (ids, done_before, total, before), = calls
-        self.assertEqual((ids, done_before, total), (["update_cache"], 1000, 10000))
+        self.assertEqual((ids, done_before, total), (["windows_temp"], 1000, 10000))
         self.assertLessEqual(max(before), 10)  # la parte de Windows aún no empezó: la barra no puede estar llena
         self.assertEqual(ev[-1]["pct"], 100)
         self.assertEqual(res["files"], 10)
@@ -2284,11 +2328,37 @@ class RecoveryRegression(unittest.TestCase):
                  mock.patch.object(native, "set_cpu_sets", side_effect=mutate) as setter:
                 session._place(proc, record)
                 setter.assert_called_once_with(123, [9])
+                fresh = self.record()
+                fresh.pop("cpusets")  # otro proceso, sin su valor previo apuntado todavía
+                session.touched[124] = fresh
                 with mock.patch.object(paths, "atomic_json", side_effect=OSError("full disk")):
                     with self.assertRaises(OSError):
-                        session._place(proc, record)
-                self.assertEqual(setter.call_count, 1)
+                        session._place(mock.Mock(pid=124), fresh)
+                self.assertEqual(setter.call_count, 1)  # sin diario no se toca nada
                 proc.cpu_affinity.assert_not_called()
+
+    def test_a_batch_of_new_apps_writes_the_journal_twice_not_per_app(self):
+        """F3: al cargar el juego aparecen decenas de apps; antes eran 2-3 escrituras (HKLM + fsync) por cada una."""
+        session = gamemode.Session.__new__(gamemode.Session)
+        session.touched, session.light, session.suspend, session.ready_at = {}, [], set(), 0
+        session.bg_cpus, session.all_cpus, session.set_ids, session.later = [1], [0, 1], None, {}
+        session._act = mock.Mock()
+        order = []
+        session._save = lambda: order.append("save")
+        procs = []
+        for pid in range(200, 230):
+            p = mock.Mock(pid=pid)
+            p.create_time.return_value, p.name.return_value = 1.0, f"app{pid}.exe"
+            p.cpu_affinity.side_effect = lambda *a, _o=order: _o.append("mutate") if a else [0, 1]
+            p.nice.return_value, p.ionice.return_value = gamemode.NORMAL, 2
+            procs.append((p, "isolate"))
+        with mock.patch.object(native, "get_memory_priority", return_value=5), \
+                mock.patch.object(native, "get_power_throttling", return_value=None), \
+                mock.patch.object(native, "set_memory_priority"):
+            session._apart(procs)
+        self.assertEqual(order.count("save"), 2)
+        self.assertEqual(order[0], "save")  # el diario, antes del primer cambio
+        self.assertEqual(len(session.touched), 30)
 
     def test_pending_journal_blocks_new_session(self):
         with tempfile.TemporaryDirectory() as d:

@@ -21,6 +21,7 @@ def net_status(_a=None):
     """Página Red: el tipo de conexión, lo que se puede mejorar, si ya hay cambios de ZDGE (con copia para deshacer)
     y el resultado de la última vez que se aplicó o deshizo."""
     import netopt
+    srv.want_ping()  # la página Red está abierta
     d = netopt.scan()
     items = netopt.plan(d, netopt.played_games(srv.DATA / "sessions.jsonl"))
     backup = srv.DATA / "net_backup.json"

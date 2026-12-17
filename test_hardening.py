@@ -314,9 +314,13 @@ class ConfigLimits(unittest.TestCase):
         """En el CI de GitHub el .exe de Defender vive en ProgramData y contaba como «de terceros»."""
         import audit
         import gamemode
-        with mock.patch.object(__import__("light"), "_third_party_service", return_value=True):
-            got = gamemode.allowed_services(["WinDefend", "vgc", "Audiosrv", "SomeVendorUpdater"])
-        self.assertEqual(got, ["SomeVendorUpdater"])
+        import light
+        with mock.patch.object(light, "_third_party_service", return_value=True):
+            # S3: config.json (lo puede escribir cualquier programa) ya no decide parar ningún servicio de terceros
+            self.assertEqual(gamemode.allowed_services(["WinDefend", "vgc", "Audiosrv", "SomeVendorUpdater"]), [])
+            # arrancar uno que pausó una versión anterior sí: solo lo devuelve a lo normal (y nunca los protegidos)
+            self.assertEqual(light.wakeable_services(["WinDefend", "vgc", "Audiosrv", "SomeVendorUpdater"]),
+                             ["SomeVendorUpdater"])
         self.assertFalse(audit.is_third_party(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe"))
         self.assertTrue(audit.is_third_party(r"C:\Program Files\Vendor\svc.exe"))
 
@@ -371,30 +375,87 @@ class UpdaterRunsOnlyWhatItChecked(unittest.TestCase):
                 run.assert_called_once()
 
 
-class StandbyOnlyWhenNeeded(unittest.TestCase):
-    def _session(self):
+class RetiredTweaksAreUndone(unittest.TestCase):
+    """Lo que la auditoría quitó (IFEO, timer global, IRQ, PnP en portátiles, MPO/FSE global) se deshace una vez al
+    arrancar el motor con administrador, solo desde sus diarios de confianza."""
+
+    def test_nothing_without_admin(self):
+        import retire
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(retire.run(Path(d)), [])
+
+    def test_each_leftover_is_undone_once_and_only_what_zdge_wrote(self):
+        import irq
+        import netopt
+        import native
+        import overlayfix
+        import paths
+        import retire
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", return_value=True), \
+                mock.patch.object(paths, "elevated", return_value=True):
+            data = Path(d)
+            paths.write_state(data / "ifeo.json", ["game.exe", "mine.exe"])
+            (data / "timer.json").write_text(json.dumps({"ms": 0.5, "real": 0.5, "global_prev": None}), encoding="utf-8")
+            paths.write_state(data / "irq_backup.json", [{"path": "x", "name": "USB", "values": {}}])
+            paths.write_state(data / "net_backup.json", [{"id": "pm:W", "kind": "pm", "prev": None, "title": "pm"}])
+            paths.write_state(data / "overlay_fixes.json", {"_mpo": {"old": 5, "t": 1}})
+            prio = {"game.exe": native.IFEO_ABOVE_NORMAL, "mine.exe": 3}  # mine.exe: la cambió quien juega
+            removed, timer = [], []
+            with mock.patch.object(native, "ifeo_get", lambda exe: prio.get(exe)), \
+                    mock.patch.object(native, "ifeo_priority", lambda exe, cls: removed.append((exe, cls)) or True), \
+                    mock.patch.object(native, "timer_global", return_value=True), \
+                    mock.patch.object(native, "set_timer_global", lambda v: timer.append(v)), \
+                    mock.patch.object(irq, "undo", lambda b: (paths.drop_state(b), ["USB"])[1]), \
+                    mock.patch.object(native, "hardware", return_value={"battery": True}), \
+                    mock.patch.object(netopt, "undo_kind", return_value=["pm"]), \
+                    mock.patch.object(overlayfix, "undo_global", return_value=["MPO"]):
+                done = retire.run(data)
+                self.assertEqual(done, ["ifeo", "timer", "irq", "pnp", "overlay"])
+                self.assertEqual(removed, [("game.exe", None)])
+                self.assertEqual(timer, [None])  # sin poner antes de ZDGE: se borra
+                self.assertEqual(json.loads((data / "timer.json").read_text(encoding="utf-8")), {"ms": 0.5, "real": 0.5})
+                self.assertTrue(json.loads((data / "retired.json").read_text(encoding="utf-8"))["reboot"])
+                again = retire.run(data)  # la segunda vez, los diarios ya no están (pnp/overlay van con simulacros)
+                self.assertFalse({"ifeo", "timer", "irq"} & set(again))
+
+    def test_config_upgrade_runs_once_and_keeps_the_rest(self):
+        import retire
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "config.json"
+            f.write_text(json.dumps({"light_mode": "on", "aggressive_services": True, "purge_standby": True,
+                                     "standby_list_mb": 1024, "hibernate_aggressive": ["SysMain", "CDPSvc"],
+                                     "targets": ["a.exe"]}), encoding="utf-8")
+            self.assertTrue(retire.upgrade_config(f))
+            c = json.loads(f.read_text(encoding="utf-8"))
+            self.assertEqual((c["light_mode"], c["aggressive_services"], c["hibernate_aggressive"], c["targets"]),
+                             ("auto", False, ["CDPSvc"], ["a.exe"]))
+            self.assertFalse({"purge_standby", "standby_list_mb"} & set(c))
+            c["light_mode"] = "on"  # quien lo vuelve a encender después lo conserva
+            f.write_text(json.dumps(c), encoding="utf-8")
+            self.assertFalse(retire.upgrade_config(f))
+            self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["light_mode"], "on")
+            self.assertFalse(retire.upgrade_config(None))
+
+    def test_user_set_global_timer_is_left_alone(self):
+        import native
+        import retire
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(native, "is_admin", return_value=True):
+            (Path(d) / "timer.json").write_text(json.dumps({"ms": 0.5, "global_prev": True}), encoding="utf-8")
+            with mock.patch.object(native, "timer_global", return_value=True), \
+                    mock.patch.object(native, "set_timer_global") as setter:
+                self.assertFalse(retire._timer(Path(d)))
+            setter.assert_not_called()
+
+
+class StandbyNeverPurged(unittest.TestCase):
+    """Vaciar la lista Standby era un mito (ISLC, fallo de Windows 10 1803): obliga a releer del disco lo que el juego
+    ya tenía en caché. El motor ya no lo hace nunca."""
+
+    def test_session_has_no_standby_purge(self):
         import gamemode
-        s = gamemode.Session.__new__(gamemode.Session)
-        s.purge, s.cfg_purge_list, s.cfg_purge_free = True, 1024, 2048
-        s._act = mock.Mock()
-        return s
-
-    def test_plenty_of_free_ram_means_no_purge(self):
         import native
-        s = self._session()
-        with mock.patch.object(native, "memory_lists", return_value=(6000, 9000)), \
-                mock.patch.object(native, "purge_standby_list") as purge:
-            s._purge_if_low()
-        purge.assert_not_called()
-
-    def test_low_free_ram_and_big_cache_purges_once_per_30s(self):
-        import native
-        s = self._session()
-        with mock.patch.object(native, "memory_lists", return_value=(300, 4000)), \
-                mock.patch.object(native, "purge_standby_list", return_value=True) as purge:
-            s._purge_if_low()
-            s._purge_if_low()
-        purge.assert_called_once()
+        self.assertFalse(hasattr(gamemode.Session, "_purge_if_low"))
+        self.assertFalse(hasattr(native, "purge_standby_list"))
 
     def test_real_memory_lists(self):
         import native
@@ -667,8 +728,27 @@ class CompareMode(unittest.TestCase):
                                             "hibernate_services": ["WSearch"]})
             s = gamemode.Session(native.Ref(os.getpid()), cfg, [psutil.cpu_count() - 1], Path(d))
             self.assertTrue(s.measure_only)
-            self.assertEqual((s.isolate, s.suspend, s.hibernate, s.light, s.purge), (False, set(), [], [], False))
+            self.assertEqual((s.isolate, s.suspend, s.hibernate, s.light, s.cfg_dpc), (False, set(), [], [], False))
             self.assertEqual(s.set_suspend(["python.exe"]), (0, 0))
+            # Fase 4: el brazo «off» del A/B no toca energía, reloj, teclas de accesibilidad, portátil ni prioridad,
+            # y no lanza la traza DPC (correría dentro de la partida y la contaminaría)
+            m = mock.MagicMock()
+            with mock.patch.multiple(s, _card=m.card, _act=m.act, _remember_path=m.path, _start_presentmon=m.pm,
+                                     _kernel_start=m.kernel, refresh=m.refresh, _status=m.status, _power=m.power,
+                                     _timer=m.timer, _laptop=m.laptop), \
+                    mock.patch.object(native, "access_hotkeys_off", m.keys), \
+                    mock.patch.object(native, "is_admin", return_value=True), \
+                    mock.patch.object(gamemode.culprit, "Sampler"), \
+                    mock.patch.object(gamemode, "_cpu_snapshot"), \
+                    mock.patch.object(gamemode.dpc, "Capture") as capture, \
+                    mock.patch.object(psutil.Process, "nice") as nice:
+                s.start()
+            for name in ("power", "timer", "laptop", "keys"):
+                getattr(m, name).assert_not_called()
+            capture.assert_not_called()
+            self.assertFalse([c for c in nice.call_args_list if c.args or c.kwargs])  # ni subir la prioridad del juego
+            with contextlib.suppress(Exception):
+                s.perf and s.perf.close()
 
 
 class FriendlyNames(unittest.TestCase):

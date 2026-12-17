@@ -15,7 +15,6 @@ export global GmData {
     in property <bool> p-cores;
     in property <bool> services-basic;
     in property <bool> services-aggressive;
-    in property <bool> ram;
     in property <bool> priority;
     in property <bool> freeze;
     in property <bool> compare;           // modo comparación: con y sin ZDGE, partida a partida
@@ -224,8 +223,8 @@ export component GameModePage inherits VerticalLayout {
             // 3 columnas de tarjetas iguales: todo a la vista sin bajar (antes, 2 columnas con huecos y un
             // interruptor suelto para las apps en pausa)
             ggrid := Rectangle {
-                property <[string]> keys: GmData.hybrid ? ["p_cores", "services_basic", "services_aggressive", "ram", "priority", "freeze", "compare"]
-                                                        : ["services_basic", "services_aggressive", "ram", "priority", "freeze", "compare"];
+                property <[string]> keys: GmData.hybrid ? ["p_cores", "services_basic", "services_aggressive", "priority", "freeze", "compare"]
+                                                        : ["services_basic", "services_aggressive", "priority", "freeze", "compare"];
                 // 2 columnas si no caben 3 de al menos 300 px: con la ventana mínima los títulos se partían a media
                 // palabra («Núcleo s») y el texto se salía de la tarjeta
                 property <int> cols: self.width >= 3 * 300px + 2 * self.gap ? 3 : 2;
@@ -239,24 +238,22 @@ export component GameModePage inherits VerticalLayout {
                     width: ggrid.cw; height: ggrid.ch;
                     key: k;
                     icon: k == "p_cores" ? @image-url("icons/cpu.svg") : k == "services_basic" ? @image-url("icons/zap.svg")
-                        : k == "services_aggressive" ? @image-url("icons/sliders.svg") : k == "ram" ? @image-url("icons/memory.svg")
+                        : k == "services_aggressive" ? @image-url("icons/sliders.svg")
                         : k == "priority" ? @image-url("icons/rocket.svg") : k == "compare" ? @image-url("icons/chart.svg")
                         : @image-url("icons/snowflake.svg");
                     on: k == "p_cores" ? GmData.p-cores : k == "services_basic" ? GmData.services-basic
-                        : k == "services_aggressive" ? GmData.services-aggressive : k == "ram" ? GmData.ram
+                        : k == "services_aggressive" ? GmData.services-aggressive
                         : k == "priority" ? GmData.priority : k == "compare" ? GmData.compare : GmData.freeze;
                     enabled: k != "services_aggressive" || GmData.services-basic;
                     title: k == "p_cores" ? L.t("Fast cores for the game", "Núcleos rápidos para el juego")
                          : k == "services_basic" ? L.t("Pause Windows services", "Pausar servicios de Windows")
                          : k == "services_aggressive" ? L.t("More thorough", "Más a fondo")
-                         : k == "ram" ? L.t("Free up RAM", "Liberar memoria RAM")
                          : k == "priority" ? L.t("High priority for the game", "Prioridad alta al juego")
                          : k == "compare" ? L.t("Compare with and without ZDGE", "Comparar con y sin ZDGE")
                          : L.t("Pause apps while you play", "Pausar apps mientras juegas");
                     text: k == "p_cores" ? L.t("Other apps move to the slow cores.", "Las demás apps pasan a los núcleos lentos.")
                         : k == "services_basic" ? L.t("Windows Update and downloads wait until you finish.", "Windows Update y las descargas esperan a que acabes.")
-                        : k == "services_aggressive" ? L.t("Pauses more services and gives the game more RAM. Nothing is closed.", "Pausa más servicios y da más RAM al juego. No se cierra nada.")
-                        : k == "ram" ? L.t("Frees RAM when it runs low, against stutters.", "Libera RAM cuando falta, contra los tirones.")
+                        : k == "services_aggressive" ? L.t("Also pauses a short list of updaters from other apps, on any PC. Nothing is closed.", "Pausa también una lista corta de actualizadores de otras apps, en cualquier PC. No se cierra nada.")
                         : k == "priority" ? L.t("Windows serves your game first.", "Windows atiende antes a tu juego.")
                         : k == "compare" ? L.t("One match with ZDGE, the next one only measured. The result shows up in Matches.", "Una partida con ZDGE y la siguiente solo medida. El resultado sale en Partidas.")
                         : GmData.freeze-apps.length > 0 ? L.t(GmData.freeze-apps.length + " apps frozen while you play, back when you finish.", GmData.freeze-apps.length + " apps congeladas mientras juegas; vuelven al acabar.")

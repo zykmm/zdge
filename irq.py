@@ -4,8 +4,12 @@ Windows reparte las interrupciones de cada dispositivo donde quiere, también en
 guarda en el registro de cada dispositivo PCI:
   Enum\\PCI\\<dev>\\<inst>\\Device Parameters\\Interrupt Management\\Affinity Policy
     DevicePolicy = 4 (IrqPolicySpecifiedProcessors) · AssignmentSetOverride = máscara de CPUs (KAFFINITY, 8 bytes)
-Surte efecto al reiniciar. Por defecto solo USB, red y audio: la GPU está en el camino de cada frame y moverla puede
-empeorar las cosas; solo con --devices gpu y midiendo antes y después."""
+Surte efecto al reiniciar.
+
+ZDGE ya NO fija ninguna interrupción (ni USB/red/audio con --cpu ni la prueba de la GPU con --tune-gpu): concentrar
+todas las interrupciones en un núcleo puede crear los tirones que quería evitar y la GPU se decidía con 2 partidas y un
+umbral del 3 %, que es ruido. Este módulo solo enseña la política de cada dispositivo y deshace, desde su diario, lo
+que dejó una versión anterior (retire.py, zdge irq --undo, desinstalar)."""
 import json
 import winreg
 from pathlib import Path
@@ -91,25 +95,6 @@ def _snapshot(path: str) -> dict:
     return vals
 
 
-def apply(devs: list[dict], cpu: int, backup: Path) -> list[str]:
-    """Fija los `devs` a la CPU `cpu`. Guarda antes lo que había (se acumula). Requiere Administrador y reiniciar."""
-    try:
-        prev = list(paths.read_state(backup, []))
-    except paths.Untrusted:
-        prev = []
-    known = {p["path"] for p in prev}
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    paths.write_state(backup, prev + [{"path": d["path"], "name": d["name"], "values": _snapshot(d["path"])}
-                                      for d in devs if d["path"] not in known], flush=True)
-    done = []
-    for d in devs:
-        with winreg.CreateKeyEx(HIVE, rf"{d['path']}\{POLICY}", 0, winreg.KEY_SET_VALUE) as k:
-            winreg.SetValueEx(k, "DevicePolicy", 0, winreg.REG_DWORD, 4)
-            winreg.SetValueEx(k, "AssignmentSetOverride", 0, winreg.REG_BINARY, (1 << cpu).to_bytes(8, "little"))
-        done.append(f"{d['kind']}: {d['name']} -> CPU {cpu}")
-    return done
-
-
 def undo(backup: Path) -> list[str]:
     items = paths.read_state(backup, [])
     names = _undo_items(items)
@@ -142,29 +127,6 @@ def render(devs: list[dict]) -> str:
     return "\n".join(L)
 
 
-# ---------------------------------------------------------------- GPU: afinidad elegida por benchmark
-# Mover las interrupciones de la GPU puede mejorar o empeorar los tirones según el PC: no hay regla fija. Así que se
-# prueba. Cada opción (como estaba, y un par de CPUs) se usa durante SESSIONS partidas del MISMO juego y gana la de
-# mejor 1 % low (los peores momentos, que es lo que nota quien juega). El cambio solo vale tras reiniciar: una
-# partida cuenta para una opción solo si Windows arrancó después de aplicarla. Si nada gana con claridad, se deja
-# como estaba. Las sesiones son el benchmark: no hace falta un programa aparte ni quedarse mirando.
-SESSIONS = 2
-MIN_GAIN = 0.03  # +3 % de 1 % low para cambiar la GPU de como estaba
-
-
-def gpu_candidates(game_cpus: list[int], bg_cpus: list[int]) -> list[int | None]:
-    """[None (como estaba), la última CPU del juego, y una de fondo (o la mitad de las del juego)]. Nunca la CPU 0:
-    es la que más interrupciones del sistema recibe ya."""
-    out: list[int | None] = [None]
-    game = [c for c in game_cpus if c != 0] or list(game_cpus)
-    if game:
-        out.append(game[-1])
-    other = [c for c in bg_cpus if c != 0 and c not in game_cpus] or [c for c in game if c not in out]
-    if other:
-        out.append(other[0] if bg_cpus != game_cpus else other[len(other) // 2])
-    return list(dict.fromkeys(out))
-
-
 def restore_devices(backup: Path, paths: set[str]) -> list[str]:
     """Como undo(), pero solo para estos dispositivos (lo demás que fijaras con --cpu se queda)."""
     import paths as zpaths  # el parámetro `paths` tapa el módulo
@@ -176,73 +138,3 @@ def restore_devices(backup: Path, paths: set[str]) -> list[str]:
     else:
         zpaths.drop_state(backup)
     return names
-
-
-def tune_start(state: Path, candidates: list[int | None]) -> dict:
-    st = {"candidates": candidates, "i": 0, "applied_at": 0, "game": None,
-          "results": {}, "done": False, "winner": None}
-    state.parent.mkdir(parents=True, exist_ok=True)
-    paths.write_state(state, st)
-    return st
-
-
-def _key(c: int | None) -> str:
-    return "default" if c is None else str(c)
-
-
-def _median(xs: list[float]) -> float:
-    xs = sorted(xs)
-    return xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
-
-
-def pick(st: dict) -> int | None:
-    """Gana la mediana de 1 % low más alta; si no supera a "como estaba" en MIN_GAIN, como estaba."""
-    med = {k: _median(v) for k, v in st["results"].items() if v}
-    base = med.get("default")
-    best = max(med, key=med.get) if med else "default"
-    if best == "default" or base is None or med[best] < base * (1 + MIN_GAIN):
-        return None
-    return int(best)
-
-
-def tune_on_session(state: Path, backup: Path, record: dict, boot_time: float, now: float) -> str | None:
-    """Tras cada partida. Devuelve un aviso para la interfaz (o None): 'next:<cpu>' (aplicada la siguiente prueba,
-    vale tras reiniciar) o 'done:<cpu|default>'."""
-    try:
-        st = paths.read_state(state)
-    except paths.Untrusted:
-        return None
-    if st is None:
-        return None
-    m = record.get("metrics") or {}
-    if st["done"] or not m.get("valid") or not m.get("p1_low"):
-        return None
-    if boot_time < st["applied_at"]:
-        return None  # la opción a prueba aún no está activa: falta reiniciar
-    if st["game"] is None:
-        st["game"] = record.get("game")
-    if record.get("game") != st["game"]:
-        return None  # comparar Valorant con Fortnite no dice nada de la GPU
-    cur = st["candidates"][st["i"]]
-    st["results"].setdefault(_key(cur), []).append(float(m["p1_low"]))
-    msg = None
-    if len(st["results"][_key(cur)]) >= SESSIONS:
-        gpus = [d for d in devices() if d["kind"] == "gpu"]
-        st["i"] += 1
-        if st["i"] < len(st["candidates"]):
-            nxt = st["candidates"][st["i"]]
-            if nxt is None:
-                restore_devices(backup, {d["path"] for d in gpus})
-            else:
-                apply(gpus, nxt, backup)
-            st["applied_at"], msg = now, f"next:{_key(nxt)}"
-        else:
-            win = pick(st)
-            if win is None:
-                restore_devices(backup, {d["path"] for d in gpus})
-            else:
-                apply(gpus, win, backup)
-            st["done"], st["winner"], st["applied_at"] = True, _key(win), now
-            msg = f"done:{_key(win)}"
-    paths.write_state(state, st)
-    return msg

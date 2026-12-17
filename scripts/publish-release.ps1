@@ -30,12 +30,12 @@ Set-Content -LiteralPath $notes -Value $m.Groups[1].Value.Trim() -Encoding utf8
 
 & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1
 if ($LASTEXITCODE) { throw 'La compilación falló: no se publica nada.' }
-$assets = @("dist/ZDGE-$version-setup.exe", "dist/ZDGE-$version-windows-x64.zip", 'dist/SHA256SUMS.txt')
+$assets = @("dist/ZDGE-$version-setup.exe", "dist/ZDGE-$version-windows-x64.zip", 'dist/SHA256SUMS.txt', 'dist/SHA256SUMS.txt.sig')
 foreach ($a in $assets) { if (-not (Test-Path $a)) { throw "Falta $a." } }
 
 git push origin HEAD
 if ($LASTEXITCODE) { throw 'git push falló.' }
-# el actualizador busca exactamente ZDGE-<versión>-setup.exe y SHA256SUMS.txt en la última release estable
+# el actualizador busca exactamente ZDGE-<versión>-setup.exe, SHA256SUMS.txt y su firma SHA256SUMS.txt.sig
 gh release create "v$version" @assets --target (git rev-parse HEAD) --title "ZDGE $version" --notes-file $notes
 if ($LASTEXITCODE) { throw 'gh release create falló.' }
 Write-Host "ZDGE $version publicada. Las apps instaladas la verán en menos de 6 h (la comprobación se guarda 6 h)."

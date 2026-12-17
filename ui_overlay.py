@@ -55,10 +55,6 @@ def _overlay_view(dg: dict, fixes: dict, env: dict, e: dict | None) -> dict:
     """Texto, tono y botones del aviso del overlay (en los dos idiomas)."""
     g = srv._pretty(dg.get("exe") or "") if dg.get("exe") else ""
     exe = dg.get("exe") or ""
-    mpo = fixes.get("_mpo")
-    if mpo and env.get("mpo_off"):
-        return {"tone": "info", "exe": "_mpo", "fix": "", "action": None, "undo": srv._b("Deshacer", "Undo"),
-                "text": srv._b("MPO encendido: reinicia el PC para que se aplique.", "MPO turned on: restart the PC to apply it.")}
     st = dg.get("state")
     hidden = srv._b(f"En {g} el overlay no se ve: el juego usa pantalla completa exclusiva.",
                 f"The overlay can't show in {g}: the game uses exclusive fullscreen.")
@@ -87,12 +83,6 @@ def _overlay_view(dg: dict, fixes: dict, env: dict, e: dict | None) -> dict:
                            "del juego, elige «Sin bordes».",
                            f"{g} can't do it without touching the game: ZDGE left it as it was. In the game's video "
                            "settings, pick “Borderless”.")}
-    if st == "latency" and dg.get("fix") == "mpo":
-        return {"tone": "warn", "exe": exe, "fix": "mpo", "undo": None, "action": srv._b("Encender MPO", "Turn MPO on"),
-                "text": srv._b(f"En {g} el overlay se ve, pero con MPO apagado Windows compone la imagen y suma unos ms de "
-                           "latencia. Con MPO encendido no. Hay que reiniciar el PC.",
-                           f"The overlay shows in {g}, but with MPO off Windows composes the image and adds a few ms of "
-                           "latency. With MPO on it doesn't. Needs a PC restart.")}
     if st == "latency" and dg.get("fix") == "windowed":
         return {"tone": "warn", "exe": exe, "fix": "windowed", "undo": None, "action": srv._b("Activar", "Turn on"),
                 "text": srv._b(f"{g} usa el modo de ventana antiguo de DirectX, con más latencia. Las optimizaciones para "
@@ -123,7 +113,7 @@ def _overlay_view(dg: dict, fixes: dict, env: dict, e: dict | None) -> dict:
 
 
 def overlay_fix(a=None):
-    """«Hacerlo visible», «Encender MPO», «Quitar»…: lo hace el motor (ya tiene administrador, sin aviso) o, si no
+    """«Hacerlo visible», «Quitar»…: lo hace el motor (ya tiene administrador, sin aviso) o, si no
     está en marcha, zdge.py overlay elevado (un aviso de UAC). Nada cambia con el juego abierto: vale al reabrirlo."""
     a = a or {}
     req = {"id": secrets.token_hex(8), "op": a.get("op"), "fix": a.get("fix") or "", "exe": a.get("exe") or ""}

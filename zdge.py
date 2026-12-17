@@ -19,7 +19,7 @@
   python zdge.py bench A.csv [B.csv]       métricas de PresentMon; con 2 CSV, A/B con IC 95 % (block bootstrap)
   python zdge.py pacing [CSV..] [--game G]  ritmo de frames + límite de FPS estable simulado con TUS partidas
   python zdge.py ui                       interfaz gráfica (ventana; se cierra sola al cerrarla)
-  python zdge.py irq [--cpu N|--undo]      interrupciones por dispositivo (USB/red/audio) fijadas a una CPU
+  python zdge.py irq [--undo]              interrupciones por dispositivo (solo mirar; --undo quita lo de antes)
   python zdge.py fix [--apply|--undo]      quita tweaks dañinos de otros optimizadores (con copia y vuelta atrás)
   python zdge.py history [--rebuild]      sesiones en el tiempo + qué cambió cuando cayeron los FPS
                                            (--rebuild recalcula todo desde los CSV con las métricas actuales)
@@ -134,11 +134,15 @@ def cmd_clean(a) -> None:
 
 def cmd_watch(a) -> None:
     if not native.is_admin():
-        print("Aviso: sin Administrador solo se aíslan tus propios procesos y no se purga la Standby List.")
+        print("Aviso: sin Administrador solo se aíslan tus propios procesos y no se paran servicios.")
     gamemode.watch(load_cfg(), DATA, paths.ensure_config())
 
 
 def cmd_restore(a) -> None:
+    if n := os.environ.get("ZDGE_ENGINE_CRASHES"):  # ZDGE.exe --engine: el motor murió por un fallo (desktop.rs)
+        with contextlib.suppress(OSError, ValueError):
+            paths.atomic_json(DATA / "engine_crash.json", {"t": time.time(), "n": int(n),
+                                                           "gave_up": os.environ.get("ZDGE_ENGINE_GAVE_UP") == "1"})
     gamemode.restore_file(DATA / "session_state.json")
     gamemode.restore_file(DATA / "blame_state.json")
     gamemode.restore_power(DATA)
@@ -255,10 +259,11 @@ def cmd_timer(a) -> None:
     """zdge bench --timer: la resolución del reloj con la que Sleep(1) despierta más exacto en ESTE PC."""
     if a.undo:
         if TIMER_FILE.exists():
-            prev = json.loads(TIMER_FILE.read_text(encoding="utf-8")).get("global_prev")
-            if native.timer_global() != prev:
+            saved = json.loads(TIMER_FILE.read_text(encoding="utf-8"))
+            # solo si lo puso una versión anterior de ZDGE (lo apuntó en global_prev): el de quien juega no se toca
+            if "global_prev" in saved and native.timer_global() != saved["global_prev"]:
                 need_admin()
-                native.set_timer_global(prev)
+                native.set_timer_global(saved["global_prev"])
             TIMER_FILE.unlink()
             print("Ajuste del temporizador quitado. Reinicia si se cambió GlobalTimerResolutionRequests.")
         else:
@@ -283,17 +288,11 @@ def cmd_timer(a) -> None:
     if not a.apply:
         print("Para que Game Mode la pida mientras juegas:  python zdge.py bench --timer --apply   (deshacer: --undo)")
         return
-    glob = native.timer_global()
     TIMER_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TIMER_FILE.write_text(json.dumps({"ms": best["ms"], "real": best["real"], "global_prev": glob}), encoding="utf-8")
-    print(f"[+] Game Mode pedirá {best['ms']:.3f} ms durante cada partida.")
-    if not glob:
-        if native.is_admin():
-            native.set_timer_global(True)
-            print("[+] GlobalTimerResolutionRequests=1: en Windows 11 la petición vale para el juego. Reinicia.")
-        else:
-            print("    En Windows 11 solo vale para el juego con GlobalTimerResolutionRequests=1: repite como "
-                  "Administrador para ponerlo.")
+    TIMER_FILE.write_text(json.dumps({"ms": best["ms"], "real": best["real"]}), encoding="utf-8")
+    print(f"[+] Game Mode pedirá {best['ms']:.3f} ms durante cada partida (solo mientras dura).")
+    # GlobalTimerResolutionRequests ya no se pone: hacía que cualquier app que pida 1 ms lo impusiera a todo el
+    # sistema de forma permanente (batería y consumo en reposo) sin ninguna ganancia medida en la mayoría de juegos.
 
 
 def cmd_bench(a) -> None:
@@ -407,68 +406,26 @@ IRQ_BACKUP = DATA / "irq_backup.json"
 IRQ_TUNE = DATA / "irq_tune.json"
 
 
-def cmd_irq_tune(a) -> None:
-    if a.tune_stop:
-        need_admin()
-        gpus = {d["path"] for d in irq.devices() if d["kind"] == "gpu"}
-        back = irq.restore_devices(IRQ_BACKUP, gpus)
-        IRQ_TUNE.unlink(missing_ok=True)
-        print("Prueba parada; GPU como estaba" + (f" ({', '.join(back)}). Reinicia." if back else "."))
-        return
-    if a.tune_status:
-        if not IRQ_TUNE.exists():
-            print("No hay ninguna prueba en marcha. Empieza con: python zdge.py irq --tune-gpu")
-            return
-        st = json.loads(IRQ_TUNE.read_text(encoding="utf-8"))
-        names = ["como estaba" if c is None else f"CPU {c}" for c in st["candidates"]]
-        print(f"Juego de referencia: {st['game'] or '(la próxima partida)'}")
-        for c, n in zip(st["candidates"], names):
-            v = st["results"].get("default" if c is None else str(c), [])
-            print(f"  {n:<12} {len(v)}/{irq.SESSIONS} partidas · 1 % low {', '.join(f'{x:.0f}' for x in v) or '-'}")
-        if st["done"]:
-            print(f"Terminada. Elegida: {'como estaba' if st['winner'] == 'default' else 'CPU ' + st['winner']}.")
-        else:
-            waiting = psutil.boot_time() < st["applied_at"]
-            print(f"Probando: {names[st['i']]}{' · reinicia para que surta efecto' if waiting else ''}")
-        return
-    need_admin()
-    if IRQ_TUNE.exists() and not json.loads(IRQ_TUNE.read_text(encoding="utf-8"))["done"]:
-        sys.exit("Ya hay una prueba en marcha: python zdge.py irq --tune-status  (o --tune-stop)")
-    if not [d for d in irq.devices() if d["kind"] == "gpu"]:
-        sys.exit("No encuentro la GPU en los dispositivos PCI.")
-    game_cpus, bg_cpus = gamemode.resolve_cpus(load_cfg())
-    cands = irq.gpu_candidates(game_cpus, bg_cpus)
-    irq.tune_start(IRQ_TUNE, cands)
-    print("Prueba de las interrupciones de la GPU en marcha. Opciones: " +
-          ", ".join("como estaba" if c is None else f"CPU {c}" for c in cands) +
-          f".\nJuega con normalidad: cada opción se mide con {irq.SESSIONS} partidas del mismo juego. Cuando toque la "
-          "siguiente, ZDGE la aplica y te avisa para reiniciar. Al final se queda la de mejor 1 % low (o como estaba).")
-
-
 def cmd_irq(a) -> None:
-    if a.tune_gpu or a.tune_status or a.tune_stop:
-        return cmd_irq_tune(a)
-    if a.undo:
+    """Solo mira: las interrupciones por dispositivo. Fijar USB, red y audio a una CPU (--cpu) y la prueba de la GPU
+    (--tune-gpu) se quitaron: concentraban todas las interrupciones en un núcleo y la GPU se decidía con 2 partidas y
+    un umbral del 3 %, que es ruido. --undo deshace lo que dejó una versión anterior (el motor también lo hace solo)."""
+    if a.cpu is not None or a.tune_gpu:
+        sys.exit("Fijar las interrupciones a una CPU ya no existe en ZDGE: sin ganancia medida y con riesgo de tirones.\n"
+                 "Para deshacer lo que pusiera una versión anterior: python zdge.py irq --undo")
+    if a.undo or a.tune_stop:
         need_admin()
-        back = irq.undo(IRQ_BACKUP)
+        back = irq.undo(IRQ_BACKUP) if paths.state_exists(IRQ_BACKUP) else []
+        paths.drop_state(IRQ_TUNE)
         print("Restaurado (reinicia):\n  " + "\n  ".join(back) if back else "No hay nada que deshacer.")
         return
-    devs = irq.devices()
-    print(irq.render(devs))
-    if a.cpu is None:
-        print("\nLas sesiones de juego miden cuánta CPU de interrupciones cae en los núcleos del juego (línea"
-              " INTERRUPCIONES del informe). Si es alta, fija USB/red/audio a una CPU:"
-              "\n  python zdge.py irq --cpu N [--devices usb,net,audio]   · deshacer: python zdge.py irq --undo"
-              "\nReinicia después y compara con `zdge bench`. Cambia el registro de los dispositivos.")
+    if a.tune_status:
+        print("La prueba de las interrupciones de la GPU ya no existe." +
+              (" Queda una a medias: python zdge.py irq --undo" if IRQ_TUNE.exists() else ""))
         return
-    kinds = set(a.devices.split(","))
-    pick = [d for d in devs if d["kind"] in kinds]
-    if not pick:
-        sys.exit(f"Ningún dispositivo de tipo {a.devices}.")
-    need_admin()
-    for line in irq.apply(pick, a.cpu, IRQ_BACKUP):
-        print(f"[+] {line}")
-    print(f"Copia en {IRQ_BACKUP}. Reinicia Windows para que surta efecto.")
+    print(irq.render(irq.devices()))
+    print("\nLas sesiones de juego miden cuánta CPU de interrupciones cae en los núcleos del juego (línea"
+          " INTERRUPCIONES del informe). Si es alta, el culpable suele ser un driver: mira `python zdge.py dpc`.")
 
 
 def cmd_dpc(a) -> None:
@@ -643,7 +600,14 @@ def cmd_install(a) -> None:
     lo instala. Se apaga con el interruptor de la app o de la bandeja (autostart.set_off).
     Sin administrador (un PC del trabajo o de la escuela, sin la contraseña) también: la tarea corre con los permisos
     del usuario y el motor se salta solo lo que necesita administrador."""
-    level = "Highest" if native.is_admin() else "Limited"
+    # Privilegios máximos solo si el código está en Archivos de programa (solo un administrador puede cambiarlo).
+    # Instalado desde una carpeta del usuario (Descargas, el Escritorio, ZDGE-instalar.bat), cualquier programa sin
+    # permisos podría editar zdge.py y ese código correría como administrador en cada inicio de sesión.
+    admin = native.is_admin() and paths._protected(ROOT)
+    level = "Highest" if admin else "Limited"
+    if native.is_admin() and not admin:
+        print("ZDGE no está en Archivos de programa: el motor arrancará sin administrador (sin parar servicios ni "
+              "medir DPC). Para todo, instala con el instalador de la release.", file=sys.stderr)
     app = ROOT / "ZDGE.exe"
     pyw = Path(sys.executable).with_name("pythonw.exe")
     pyw = pyw if pyw.exists() else Path(sys.executable)
@@ -659,7 +623,7 @@ $p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel {lev
 $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
      -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
 Register-ScheduledTask -TaskName {_q(TASK)} -Action $a -Principal $p -Settings $s -Force | Out-Null""")
-    if rc and _schtasks_create(exe, arg, native.is_admin()) != 0:
+    if rc and _schtasks_create(exe, arg, admin) != 0:
         if native.is_admin():
             sys.exit("No se pudo registrar la tarea programada.")
         # sin permisos para el Programador de tareas (política del equipo): ZDGE.exe --start lanza el motor él mismo
@@ -818,10 +782,10 @@ def main() -> None:
     up.add_argument("--no-window", action="store_true")
     up.add_argument("--port", type=int, default=0)
     ip = sub.add_parser("irq")
-    ip.add_argument("--cpu", type=int)
-    ip.add_argument("--devices", default="usb,net,audio")
+    ip.add_argument("--cpu", type=int, help=argparse.SUPPRESS)  # quitado: solo avisa
+    ip.add_argument("--devices", default="usb,net,audio", help=argparse.SUPPRESS)
     ip.add_argument("--undo", action="store_true")
-    ip.add_argument("--tune-gpu", action="store_true", help="elegir la CPU de las interrupciones de la GPU con tus partidas")
+    ip.add_argument("--tune-gpu", action="store_true", help=argparse.SUPPRESS)  # quitado: solo avisa
     ip.add_argument("--tune-status", action="store_true")
     ip.add_argument("--tune-stop", action="store_true")
     sub.add_parser("dpc").add_argument("--seconds", type=float, default=10)

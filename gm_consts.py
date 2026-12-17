@@ -38,7 +38,15 @@ HIBERNATE_SAFE = ["WSearch", "DoSvc", "wuauserv", "UsoSvc", "BITS", "WerSvc", "D
 
 
 # Opt-in ("aggressive_services": true): sin beneficio medido o cuestan alguna función (Phone Link, impresora...).
-HIBERNATE_AGGRESSIVE = ["SysMain", "CDPSvc", "PcaSvc", "edgeupdate", "edgeupdatem", "gupdate", "gupdatem", "Spooler"]
+# SysMain ya no: con Windows en un SSD pararlo no da nada medible y con disco duro empeora la carga del juego.
+HIBERNATE_AGGRESSIVE = ["CDPSvc", "PcaSvc", "edgeupdate", "edgeupdatem", "gupdate", "gupdatem", "Spooler"]
+
+
+# Servicios de otras empresas que el modo ligero puede pausar: SOLO estos, por su nombre. Antes era al revés (todos
+# los de terceros en inicio automático menos los de LIGHT_KEEP) y cualquier servicio que no estuviera en esa lista
+# (el de una tableta Wacom, el monitor de un SAI, una licencia por USB) se paraba en plena partida. Son
+# actualizadores: esperan sin hacer nada y despiertan a descargar.
+LIGHT_THIRD_PARTY = ["MozillaMaintenance", "AdobeARMservice", "brave", "bravem"]
 
 
 # Solo si consumen: StorSvc gastó un 8 % de un núcleo en una partida y nada en las demás.
@@ -51,15 +59,12 @@ REACTIVE = ["StorSvc", "CDPSvc", "GhostTuneSensors"]
 REACTIVE_CPU, REACTIVE_HOT_S = 0.03, 20  # >3 % de un núcleo durante 20 s seguidos
 
 
-# Modo ligero: lo que Game Mode hace por defecto en todos los PCs (antes, solo en los modestos: ≤ 8 GB de RAM,
-# ≤ 4 núcleos o Windows en disco duro). En un PC potente apenas se nota; en uno de 4 GB con disco duro, SysMain, el
-# indexador o el actualizador de Google se comen la RAM y el disco que el juego necesita. Siempre solo durante la
-# partida y restaurando al salir:
-# también el nivel agresivo de servicios y los servicios de terceros en inicio automático (actualizadores, ayudantes
-# de apps), vacía de la RAM las apps de fondo y pone el modo de energía en "Máximo rendimiento".
-# Nunca se paran los servicios de terceros que controlan algo que se usa al jugar: drivers, audio, periféricos,
-# ventiladores y modos de energía del fabricante del portátil, VPN, antitrampas y las tiendas de juegos (Steam y Epic
-# los necesitan VAC y Easy Anti-Cheat).
+# Modo ligero: por defecto solo en los PCs modestos (≤ 8 GB de RAM, ≤ 4 núcleos o Windows en disco duro); en los
+# demás, solo si se enciende «Más a fondo». Siempre solo durante la partida y restaurando al salir: el nivel agresivo
+# de servicios, más servicios de Windows (LIGHT_WINDOWS), los actualizadores de LIGHT_THIRD_PARTY y la pausa de los
+# actualizadores en marcha (LIGHT_SUSPEND).
+# LIGHT_KEEP: los procesos que la pausa automática nunca congela aunque su nombre lo parezca (el actualizador de
+# Steam, de los drivers, del audio, de los periféricos...).
 LIGHT_KEEP = ["nvidia", "amd", "radeon", "intel", "realtek", "audio", "sound", "nahimic", "dolby", "waves", "sonic",
               "logitech", "lghub", "logioptions", "razer", "corsair", "steelseries", "hyperx", "roccat", "wooting",
               "asus", "armoury", "msi", "lenovo", "vantage", "legion", "dell", "alienware", "hpsvc", "omen", "acer",
@@ -90,20 +95,14 @@ LIGHT_WINDOWS = ["DPS", "WdiServiceHost", "WdiSystemHost", "diagsvc", "TrkWks", 
                  "RetailDemo", "RemoteRegistry", "Fax", "MicrosoftEdgeElevationService"]
 
 
-# Procesos que el modo ligero pausa solos (además de los que elijas): actualizadores, gestores de cierres y los
-# widgets y Enlace Móvil de Windows. Esperan sin hacer nada útil durante la partida y despiertan a descargar o
-# indexar; pausados no gastan CPU, disco ni red, y al cerrar el juego siguen donde estaban. Nada se cierra: no se
-# pierde trabajo. Nunca los de las tiendas de juegos ni los que cuelgan del propio juego.
-LIGHT_SUSPEND = ("update", "updater", "crashhandler", "crashpad", "crashreport", "widgets.exe", "widgetservice.exe",
-                 "phoneexperiencehost.exe", "yourphone", "adobearm", "jusched", "reporter.exe")
-
-
-TRIM_MIN_MB = 30  # apps de fondo con menos RAM no compensan el trabajo de vaciarlas
-
-
-# Se vacían cuando el juego necesita la RAM (memoria disponible por debajo de esto), no nada más empezar: vaciar
-# sin necesidad obliga a releer del disco toda la app al volver a ella o al cerrar el juego, y eso se nota.
-TRIM_LOW_FRACTION, TRIM_LOW_MIN_MB = 0.15, 2048
+# Procesos que el modo ligero pausa solos (además de los que elijas): actualizadores y los widgets y Enlace Móvil de
+# Windows. Esperan sin hacer nada útil durante la partida y despiertan a descargar o indexar; pausados no gastan CPU,
+# disco ni red, y al cerrar el juego siguen donde estaban. Nada se cierra: no se pierde trabajo. Nunca los de las
+# tiendas de juegos, los que cuelgan del propio juego ni los que tienen una ventana visible (un proceso congelado con
+# ventana cuelga a quien le mande un mensaje). Los gestores de cierres (crashpad, crashhandler) tampoco: congelado,
+# el cierre de una app se convertía en un cuelgue.
+LIGHT_SUSPEND = ("update", "updater", "widgets.exe", "widgetservice.exe",
+                 "phoneexperiencehost.exe", "yourphone", "adobearm", "jusched")
 
 
 # la ventana de ZDGE y su motor: pausarlos dejaría la app congelada en plena partida

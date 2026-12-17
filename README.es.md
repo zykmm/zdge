@@ -44,13 +44,37 @@ estorba. Cuando empieza un juego, ZDGE lo nota en pocos segundos y:
   desajusta con el tiempo.
 - **Vigila lo que se despierta.** Windows rearranca Update a mitad de partida. ZDGE lo comprueba cada 30 segundos y lo
   vuelve a pausar, y también manda a los núcleos de fondo los procesos de mantenimiento de Windows.
-- **Libera la memoria en espera** solo cuando queda poca RAM libre, para que no haya tirones por fallos de página.
 - **Lo restaura todo** al cerrar el juego: afinidades, prioridades y servicios. Todo lo que cambia queda apuntado antes
   en un archivo de estado: si ZDGE se cierra a mitad de partida, al volver a arrancar lo deja todo como estaba.
 
-Nunca toca el proceso del juego si tiene antitrampas, nunca lee ni escribe su memoria y nunca detiene la red, el audio,
-el Bluetooth, los mandos, Defender ni los servicios de antitrampas. Esa lista está en el código y manda sobre cualquier
-ajuste.
+Nunca toca el proceso del juego si tiene antitrampas y **nunca lee ni escribe la memoria del juego** (ni inyección, ni
+hooks, ni driver). Nunca detiene la red, el audio, el Bluetooth, los mandos, Defender ni los servicios de antitrampas.
+Esa lista está en el código y manda sobre cualquier ajuste, y `config.json` no puede añadirle servicios: el motor corre
+con administrador y ese archivo lo puede cambiar cualquier programa tuyo.
+
+### Lo que ZDGE ya no hace
+
+Una auditoría en diciembre de 2026 quitó todos los ajustes que cambiaban Windows para siempre sin una ganancia medida,
+o con un coste conocido. Si una versión anterior aplicó alguno, el motor lo deshace una vez al arrancar (solo desde
+sus propios diarios) y la app pide reiniciar cuando hace falta:
+
+- vaciar la lista Standby y la memoria de las apps («Liberar memoria RAM»): Windows la vuelve a llenar enseguida y
+  luego hay que leer del disco lo que ya estaba en memoria;
+- pausar SysMain; el modo ligero solo pausa una lista corta de actualizadores de otras apps, y por defecto solo va en
+  los PCs modestos;
+- la prioridad del juego al abrirlo (IFEO `PerfOptions`): se quedaba fuera de la partida y contaminaba el modo
+  comparación;
+- `GlobalTimerResolutionRequests`, que dejaba a cualquier app imponer 1 ms a todo el sistema;
+- fijar las interrupciones de USB, red y audio a una CPU, y el «ajuste» de las de la GPU (dos partidas y un 3 % es
+  ruido);
+- `PnPCapabilities` en portátiles (con Modern Standby la tarjeta de red tiene que poder dormirse);
+- los cambios de todo el PC para el overlay: volver a encender MPO (trae de vuelta los parpadeos por los que su dueño
+  lo apagó) y la pantalla completa global. Los arreglos por juego se quedan;
+- limpiar los volcados del sistema (`Minidump`, `LiveKernelReports`: la única prueba de un pantallazo azul, un TDR o
+  un error WHEA), las descargas de Windows Update y el almacenamiento de los Service Workers;
+- congelar los informes de errores y cualquier proceso con una ventana visible.
+
+Las partidas «sin ZDGE» del modo comparación no aplican nada que dure ni lanzan la traza DPC.
 
 ## Estadísticas que solo cuentan la partida
 
@@ -86,9 +110,10 @@ de vídeo y los fondos animados no cuentan.
 
 ## Limpia y desinstala con cuidado
 
-**Limpieza** busca lo que Windows y tus apps reconstruyen solos: temporales, volcados de error, cachés de navegadores y
-apps (Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic), descargas de Windows Update ya
-instaladas y cachés de programación. Solo archivos de más de 24 horas. Las cachés de shaders y Prefetch se quedan a
+**Limpieza** busca lo que Windows y tus apps reconstruyen solos: temporales, volcados de las apps, cachés de
+navegadores y apps (Chrome, Edge, Brave, Opera, Firefox, Discord, Spotify, Teams, Steam, Epic) y cachés de
+programación. Solo archivos de más de 24 horas. Los volcados del sistema y las descargas de Windows Update no se tocan:
+los primeros son la única prueba de un pantallazo azul, y Windows Update tiene su propia limpieza soportada. Las cachés de shaders y Prefetch se quedan a
 propósito: borrarlas hace que tus próximas partidas den tirones mientras todo se recompila. Los instaladores viejos de
 Descargas y la papelera también salen, sin marcar, y los instaladores van a la papelera en vez de borrarse.
 
@@ -149,7 +174,7 @@ más alto que tu PC cumple en el 99 % de los frames, por debajo del techo VRR de
 | `gamemode.py` | El motor: detecta juegos, aparta todo lo demás en 4 dimensiones (núcleos, EcoQoS, prioridad de memoria, disco), pausa servicios, captura frames y restaura |
 | `games.py` | Inventario de juegos (Steam, Epic, Riot, Xbox, GOG, GameConfigStore de Windows, Minecraft) y la biblioteca de juegos aprendidos |
 | `matchlog.py` | Fases de partida, lobby y carga desde el registro del propio juego (Unreal Engine), o estimadas por los FPS |
-| `native.py` | ctypes sin dependencias: CPU sets y topología P/E, EcoQoS, prioridad de memoria, purga de la memoria en espera, resolución del temporizador, contadores PDH y uso de GPU por proceso |
+| `native.py` | ctypes sin dependencias: CPU sets y topología P/E, EcoQoS, prioridad de memoria, resolución del temporizador, contadores PDH y uso de GPU por proceso |
 | `bench.py` | Métricas de tiempo de frame (1 % y 0,1 % low, tirones), A/B con block bootstrap, historial de partidas y atribución de regresiones |
 | `frames.py` | Compresión columnar sin pérdida de las capturas (`.zcsv`: enteros escalados, deltas en zigzag, planos de bytes y zstd) |
 | `noise.py` | La sonda osnoise, la calibración de núcleos y la bisección de apps |
@@ -169,7 +194,9 @@ instalador deja ZDGE en `C:\Program Files\ZDGE`, donde solo un administrador pue
 motor, registra Game Mode y lo deja activo. Tus partidas y ajustes se guardan en `%LOCALAPPDATA%\ZDGE`. Python va
 dentro, así que no necesitas Git, Node ni Rust. Para quitarlo: Configuración > Aplicaciones > Aplicaciones instaladas >
 ZDGE > Desinstalar; antes se restaura cualquier sesión activa. En la misma página están el
-`ZDGE-1.3.2-windows-x64.zip` portátil y el `SHA256SUMS.txt`.
+`ZDGE-1.3.2-windows-x64.zip` portátil y el `SHA256SUMS.txt`. El actualizador de la app solo instala una versión cuyo
+`SHA256SUMS.txt` venga firmado con la clave de ZDGE (`SHA256SUMS.txt.sig`, Ed25519; la clave pública va dentro de la
+app): quien entrara en la cuenta de GitHub no podría colarte un instalador solo con eso.
 
 <p align="center">
   <img src="docs/installer/01-bienvenida.png" alt="El instalador de ZDGE: ventana sin marco y translúcida, con un rotor girando, el título ZDGE Game Booster y el botón Instalar en lima" width="70%" />
@@ -189,8 +216,10 @@ cd zdge
 .\ZDGE-instalar.bat
 ```
 
-Eso instala `psutil` y `Pillow`, registra ZDGE para que arranque al iniciar sesión como administrador y sin ventana, y lo
-pone en marcha. PresentMon se descarga la primera vez que hace falta, y ZDGE comprueba su SHA-256 y la firma Authenticode
+Eso instala `psutil` y `Pillow` en las versiones fijadas en `requirements.txt`, registra ZDGE para que arranque al
+iniciar sesión sin ventana y lo pone en marcha. Desde una carpeta tuya el motor corre **sin** administrador (sin pausar
+servicios ni medir DPC): cualquier programa tuyo podría cambiar ese código, y correría como administrador en cada inicio
+de sesión. Para tenerlo todo, usa el instalador. PresentMon se descarga la primera vez que hace falta, y ZDGE comprueba su SHA-256 y la firma Authenticode
 de Intel antes de ejecutarlo. Para apagar o encender Game Mode, usa el interruptor de la app o el clic derecho en el icono de la
 bandeja; Administrador de tareas > Aplicaciones de arranque solo decide si ZDGE arranca con Windows. Para
 quitarlo, ejecuta `python zdge.py uninstall`.
@@ -214,9 +243,9 @@ python zdge.py blame              # qué app abierta mete el ruido
 python zdge.py history            # cada partida, y qué cambió cuando bajaron los FPS
 python zdge.py pacing             # límite de FPS estable para cada juego
 python zdge.py bench a.csv b.csv  # prueba A/B con intervalos de confianza del 95 %
-python zdge.py bench --timer      # la resolución del reloj con la que Sleep(1) despierta más exacto (--apply, --undo)
+python zdge.py bench --timer      # la resolución del reloj con la que Sleep(1) despierta más exacto (--apply: solo en partida)
 python zdge.py dpc                # qué driver roba más CPU con DPC e ISR (ETW, admin)
-python zdge.py irq --tune-gpu     # elige la CPU de las interrupciones de la GPU con tus partidas (--tune-status, --tune-stop)
+python zdge.py irq                # lista las interrupciones (--undo deshace lo que fijó una versión anterior)
 python -m unittest test_zdge test_release test_hardening  # pruebas, sin administrador
 ```
 

@@ -7,11 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Audit of December 2026: every tweak that changed Windows for good without a measured gain is gone, and the engine
+undoes what an older version left behind, once, from its own journals (`retire.py`).
+
+### Removed
+
+- **Free up RAM** (emptying the standby list and app working sets). Windows refills the list at once and the data has
+  to be read from disk again. The switch is gone from Game Mode.
+- Pausing **SysMain**. Light mode no longer pauses arbitrary third-party services: only a short allowlist of updaters
+  (Mozilla, Adobe, Brave). It is now **automatic** by default (modest PCs only); "More thorough" turns it on for any PC.
+  Configs that still said `"light_mode": "on"` (the old default the app wrote for everyone) move to `"auto"` once.
+- The game's **priority at launch** (IFEO `PerfOptions`), **`GlobalTimerResolutionRequests`**, **interrupt pinning**
+  for USB, network and audio and the **GPU interrupt tuning**. `zdge.py irq` now only lists devices and undoes.
+- **`PnPCapabilities` on laptops**: the network card has to be able to sleep on Modern Standby.
+- Whole-PC **overlay** changes: turning MPO on and the global fullscreen-optimizations setting. Per-game fixes stay.
+- Cleanup no longer deletes **system crash dumps** (`Minidump`, `LiveKernelReports`), **Windows Update downloads** or
+  **Service Worker** storage.
+- Crash reporters and processes with a **visible window** are never frozen.
+
+### Fixed
+
+- The UI no longer asks Task Scheduler for the engine's task every 4 seconds (cached for 10 minutes).
+- PDH counter queries are closed when a session ends.
+- Journals are written once per batch of new apps, not once per app; the services journal is flushed to disk.
+- Affinity is restored even when CPU Sets were used; apps already at high priority are lowered too.
+- Non-hybrid CPUs: the culprit sampler runs every 2 s and context switches are only summed when a report needs them;
+  the GPU counter is only read when a game candidate needs it.
+- If the engine crashes, `ZDGE.exe` restores the session, restarts it (up to 3 times in 10 minutes) and the app says so.
+- The ping thread sends no ICMP unless a page that shows ping is open.
+- Plugged-in PCs get the high performance plan for the match whether or not light mode is on.
+- The compare mode's "off" matches apply nothing persistent and no longer run the DPC trace.
+
 ### Security
 
 - The list of services Game Mode may pause now rejects the protected ones (Defender, network, audio, anti-cheat)
   before anything else. Defender updates itself in ProgramData, so it looked like a third-party service there;
   pausing it was still refused when it came to it.
+- `config.json` can no longer add services for the elevated engine to stop: only ZDGE's own lists count.
+- The updater refuses a release whose `SHA256SUMS.txt` isn't signed with ZDGE's Ed25519 key (`SHA256SUMS.txt.sig`).
+  Release builds sign it with a key kept outside the repository.
+- The engine's task runs with highest privileges only when ZDGE lives in Program Files. A protected install never
+  falls back to a `python.exe` found on `PATH`. `ZDGE-instalar.bat` installs pinned versions from `requirements.txt`.
 
 ## [1.3.3] - 2026-12-14
 

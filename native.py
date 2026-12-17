@@ -218,6 +218,16 @@ class PerfCounters:
                 out[p] = v.doubleValue
         return out
 
+    def close(self) -> None:
+        """El motor vive semanas y abre una consulta por partida: sin cerrarla, handles y memoria crecían cada vez."""
+        if self.q:
+            _pdh.PdhCloseQuery(self.q)
+            self.q, self.c = ctypes.c_void_p(), {}
+
+    def __del__(self):
+        with contextlib.suppress(Exception):
+            self.close()
+
 
 _u32 = ctypes.WinDLL("user32")
 _u32.GetForegroundWindow.restype = wintypes.HWND
@@ -231,6 +241,27 @@ def foreground_pid() -> int:
     if hwnd:
         _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return pid.value
+
+
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_u32.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
+_u32.IsWindowVisible.argtypes = [wintypes.HWND]
+
+
+def window_pids() -> set[int]:
+    """Procesos con alguna ventana visible de primer nivel. Sin abrir ningún proceso. Un proceso congelado con ventana
+    no contesta a los mensajes y cuelga a quien le escriba (el Explorador, un broadcast de Windows)."""
+    out: set[int] = set()
+
+    def each(hwnd, _lp):
+        if _u32.IsWindowVisible(hwnd):
+            pid = wintypes.DWORD()
+            _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            out.add(pid.value)
+        return True
+
+    _u32.EnumWindows(_WNDENUMPROC(each), 0)
+    return out
 
 
 class _DEVMODEW(ctypes.Structure):
@@ -354,28 +385,8 @@ def memory_lists() -> tuple[int, int] | None:
     return (info.zero + info.free) * page // 2**20, sum(info.standby) * page // 2**20
 
 
-def purge_standby_list() -> bool:
-    """NtSetSystemInformation(SystemMemoryListInformation=80, MemoryPurgeStandbyList=4)."""
-    if not enable_privilege("SeProfileSingleProcessPrivilege"):
-        return False
-    cmd = ctypes.c_int(4)
-    return _nt.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd)) == 0
-
-
-_k32.K32EmptyWorkingSet.argtypes = [wintypes.HANDLE]
-
-
-def trim_working_set(pid: int) -> bool:
-    """Saca de la RAM física las páginas de un proceso (EmptyWorkingSet): pasan a la lista Standby/Modified y el juego
-    puede usar esa memoria. Si el proceso las vuelve a tocar, Windows se las devuelve; en un PC con 4-8 GB es lo
-    que evita que el juego tire del archivo de paginación."""
-    h = _k32.OpenProcess(0x0500, False, pid)  # PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION
-    if not h:
-        return False
-    try:
-        return bool(_k32.K32EmptyWorkingSet(h))
-    finally:
-        _k32.CloseHandle(h)
+# Vaciar la lista Standby (NtSetSystemInformation) y EmptyWorkingSet se quitaron: obligaban a releer del disco en plena
+# partida y no tenían ninguna ganancia medida. memory_lists() se queda: solo lee.
 
 
 class _SPQ(ctypes.Structure):  # STORAGE_PROPERTY_QUERY
@@ -767,8 +778,10 @@ class Proc(tuple):
 _proc_buf = [1 << 20, None]
 
 
-def procs() -> dict[int, Proc]:
-    """{pid: Proc} de todo el sistema en una sola llamada (SystemProcessInformation), sin tocar ningún proceso."""
+def procs(ctx: bool = False) -> dict[int, Proc]:
+    """{pid: Proc} de todo el sistema en una sola llamada (SystemProcessInformation), sin tocar ningún proceso.
+    ctx: sumar los cambios de contexto de cada hilo (miles de hilos: es lo que más cuesta del recorrido). Solo lo
+    piden las dos fotos de CPU de la partida (al empezar y al acabar); en lo demás va a 0."""
     n, buf = _proc_buf
     ret = wintypes.ULONG()
     while True:
@@ -792,8 +805,8 @@ def procs() -> dict[int, Proc]:
         name = raw[ptr - base:ptr - base + ln].decode("utf-16-le", "replace") if ptr and ln else (
             "System Idle Process" if pid == 0 else "System")
         # SYSTEM_THREAD_INFORMATION (0x50 bytes) justo después de los 0x100 del proceso; ContextSwitches @0x40
-        ctx = sum(struct.unpack_from("<I", raw, off + 0x100 + 0x50 * i + 0x40)[0] for i in range(nthreads))
-        out[pid] = Proc((pid, ppid, (ct - _EPOCH_100NS) / 1e7 if ct else 0.0, name, (ut + kt) / 1e7, ctx, wset, prio))
+        cs = sum(struct.unpack_from("<I", raw, off + 0x100 + 0x50 * i + 0x40)[0] for i in range(nthreads)) if ctx else 0
+        out[pid] = Proc((pid, ppid, (ct - _EPOCH_100NS) / 1e7 if ct else 0.0, name, (ut + kt) / 1e7, cs, wset, prio))
         if not nxt:
             break
         off += nxt

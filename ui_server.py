@@ -153,13 +153,27 @@ def ping_once(send, hosts=PING_HOSTS) -> tuple[int | None, str]:
     return None, PING["host"]
 
 
+PING_IDLE_S = 30  # sin nadie que enseñe el ping (Monitor, overlay, Red) durante esto, no se manda ningún ICMP
+
+
+def want_ping() -> int | None:
+    """El ping actual, y la señal de que alguien lo está enseñando: solo entonces se mide."""
+    PING["want"] = time.monotonic()
+    return PING["ms"]
+
+
 def _ping_loop() -> None:
-    """ICMP con IcmpSendEcho cada 5 s (lo que hace `ping`, sin abrir un proceso). El hilo no muere nunca: si falla una
-    vez (red caída, Wi-Fi conectando), lo vuelve a intentar a la siguiente."""
+    """ICMP con IcmpSendEcho cada 5 s (lo que hace `ping`, sin abrir un proceso), pero solo mientras el Monitor, el
+    overlay o la página Red lo enseñan (want_ping). Antes iba cada 5 s a un servidor de fuera para siempre, con la
+    app en la bandeja. El hilo no muere nunca: si falla una vez (red caída, Wi-Fi conectando), lo reintenta."""
     send = None
     with contextlib.suppress(OSError, AttributeError):
         send = _icmp()
     while True:
+        if time.monotonic() - PING.get("want", -1e9) > PING_IDLE_S:
+            PING["ms"] = None  # nadie mira: ni se mide ni se enseña un valor viejo
+            time.sleep(1)
+            continue
         try:
             ms, host = ping_once(send)
             PING["ms"] = ms
@@ -190,7 +204,7 @@ def mon_sample(a=None):
     global _MONITOR
     import sensors
     if _MONITOR is None:
-        _MONITOR = sensors.Monitor(DATA / "live.json", DATA / "live.want", ping=lambda: PING["ms"])
+        _MONITOR = sensors.Monitor(DATA / "live.json", DATA / "live.want", ping=want_ping)
     # osd_on: el overlay puede encenderse o apagarse en partida con Ctrl+Mayús+O; el interruptor del monitor lo sigue
     out = dict(_MONITOR.latest(float((a or {}).get("since") or 0)), osd_on=sensors.osd_prefs()["on"])
     with paths.logged("ui_server.mon_sample"):  # ¿se ve el overlay encima del juego? (nunca tumba el monitor)
@@ -205,7 +219,7 @@ def system_stats(_a):
             "disk_name": os.environ.get("SystemDrive", "C:"), "disk_used": disk.used, "disk_total": disk.total,
             "processes": len(psutil.pids()), "cores": psutil.cpu_count(), "uptime": int(time.time() - psutil.boot_time()),
             "gpu": gpu, "gpu_temp": gpu_temp, "cpu_temp": None, "cpu_name": CPU_NAME,
-            "gpu_name": getattr(NVML, "name", None), "ping": PING["ms"], "ping_host": PING["host"],
+            "gpu_name": getattr(NVML, "name", None), "ping": want_ping(), "ping_host": PING["host"],
             "sensors": "ok"}
 
 
@@ -239,10 +253,8 @@ def _settings() -> dict:
         "compare": bool(cfg.get("compare")),
         "rules": rules.clean(cfg.get("game_rules")),  # reglas por juego  # modo comparación: con y sin ZDGE, partida a partida
         "services_basic": bool(cfg.get("hibernate_services", True)),
-        # "Más a fondo" = modo ligero (encendido por defecto en todos los PCs)
-        "services_aggressive": bool(cfg.get("aggressive_services")) or cfg.get("light_mode", "on") == "on",
-        "standby": s.get("standby", {"mode": "gaming" if cfg.get("purge_standby") else "off", "list_mb": 1024,
-                                     "free_below_mb": 2048, "interval_secs": 5}),
+        # "Más a fondo" = modo ligero en TODOS los PCs (light_mode "on"). Apagado = "auto": solo en los PCs modestos.
+        "services_aggressive": bool(cfg.get("aggressive_services")) or cfg.get("light_mode", "auto") == "on",
         "detection": {**DETECTION, **s.get("detection", {}), "check_ms": _check_ms(cfg)},
     }
 
@@ -264,16 +276,17 @@ def _apply_settings(s: dict) -> None:
     cfg["touch_game"] = sorted({*names, "javaw.exe", "java.exe"}) if s.get("priority") else []
     cfg["hibernate_services"] = SAFE if s.get("services_basic") else []
     cfg["aggressive_services"] = bool(s.get("services_aggressive"))
-    cfg["light_mode"] = "on" if cfg["aggressive_services"] else "off"
-    cfg["purge_standby"] = s.get("standby", {}).get("mode", "off") != "off"
-    with contextlib.suppress(TypeError, ValueError, AttributeError):  # cuándo: Standby grande Y poca memoria libre
-        cfg["standby_list_mb"] = max(256, int(s["standby"].get("list_mb", 1024)))
-        cfg["standby_free_below_mb"] = max(256, int(s["standby"].get("free_below_mb", 2048)))
+    # apagado = "auto" (los PCs modestos lo siguen teniendo), no "off": apagarlo del todo solo editando config.json
+    cfg["light_mode"] = "on" if cfg["aggressive_services"] else "auto"
+    # «Liberar memoria RAM» (vaciar la lista Standby) se quitó: no hay medida que diga que ayuda y Windows la vuelve a
+    # llenar enseguida; vaciarla obliga a releer del disco lo que ya estaba en memoria
+    for k in ("purge_standby", "standby_list_mb", "standby_free_below_mb"):
+        cfg.pop(k, None)
     with contextlib.suppress(TypeError, ValueError):
         cfg["poll_seconds"] = min(30.0, max(0.5, float(s.get("detection", {}).get("check_ms", 2000)) / 1000))
     _save_cfg(cfg)
     keep = {k: s[k] for k in ("trigger", "games", "profiles", "freeze", "freeze_apps", "priority",
-                              "standby", "detection") if k in s}
+                              "detection") if k in s}
     DATA.mkdir(parents=True, exist_ok=True)
     UI_SETTINGS.write_text(json.dumps(keep, indent=1), encoding="utf-8")
     _resume_removed(was_paused, cfg["suspend"])
@@ -329,6 +342,32 @@ def _runas(args: list[str]) -> bool:
     return r > 32
 
 
+_TASK = {"at": None, "xml": ""}  # la tarea programada leída con schtasks, guardada un rato
+TASK_TTL = 600  # s: la tarea solo cambia al instalar o actualizar, y eso borra esta copia
+
+
+def _task_xml_cached() -> str:
+    """La tarea «ZDGE» con un solo schtasks.exe cada 10 min. Antes eran dos cada 4 s (unos 900 procesos por hora) con
+    la app en la bandeja, también en plena partida: cada proceso nuevo despierta a Defender y al antitrampas."""
+    now = time.monotonic()
+    if _TASK["at"] is None or now - _TASK["at"] > TASK_TTL:
+        _TASK["xml"], _TASK["at"] = autostart.task_xml(), now
+    return _TASK["xml"]
+
+
+def _task_forget() -> None:
+    _TASK["at"] = None
+
+
+def _task_ok() -> bool:
+    """Como autostart.task_current(), sin lanzar schtasks.exe en cada vuelta."""
+    xml = _task_xml_cached()
+    return "--engine" in xml and "LogonTrigger" not in xml
+
+
+KEEP_ENGINE_SECS = 30  # encender con el botón arranca el motor al momento (gm_power): esto solo vigila
+
+
 def _keep_engine() -> None:
     """Lo que hace ZDGE.exe mientras está abierto: Game Mode instalado, al día y en marcha.
     - Primera vez (o versión vieja de la tarea): se instala; único aviso de UAC, y ya queda activo para siempre.
@@ -340,9 +379,9 @@ def _keep_engine() -> None:
         with paths.logged("ui_server._keep_engine"):
             if autostart.registered() is None:
                 pass  # First installation is an explicit action in the original UI.
-            elif not autostart.task_current():
+            elif not _task_ok():
                 # instalado sin permiso para el Programador de tareas (PC con políticas): se lanza el motor directo
-                if not autostart.task_xml() and not autostart.is_off() and not _service_running() and app.exists() \
+                if not _task_xml_cached() and not autostart.is_off() and not _service_running() and app.exists() \
                         and was_on is None:
                     subprocess.Popen([str(app), "--engine"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
                     was_on = True
@@ -360,7 +399,7 @@ def _keep_engine() -> None:
                         time.sleep(1)
                         autostart.start_task()
                 was_on = on
-        time.sleep(4)
+        time.sleep(KEEP_ENGINE_SECS)
 
 
 def _leftovers() -> bool:
@@ -417,7 +456,33 @@ def gm_status(_a=None):
             "game_name": _pretty(st["game"]) if active else None,
             "processes": st.get("processes", 0) if active else 0, "frozen": st.get("frozen", 0) if active else 0,
             "applied": ["services"] if active and st.get("services") else [],
-            "elevated": bool(svc.get("elevated")), "free_mb": vm.available // 2**20}
+            "elevated": bool(svc.get("elevated")), "free_mb": vm.available // 2**20, "crash": _engine_crash(running),
+            "retired": _retired()}
+
+
+CRASH_SHOW_S = 6 * 3600
+
+
+def _retired() -> dict | None:
+    """El motor deshizo ajustes permanentes de una versión anterior (retire.py): si alguno pide reiniciar, se dice
+    hasta que Windows arranque de nuevo."""
+    r = _read_json(DATA / "retired.json")
+    with contextlib.suppress(TypeError, ValueError, AttributeError):
+        if r and r.get("reboot") and float(r["t"]) > psutil.boot_time():
+            return {"t": float(r["t"]), "done": [str(x) for x in r.get("done") or []]}
+    return None
+
+
+def _engine_crash(running: bool) -> dict | None:
+    """El motor se cerró por un fallo (ZDGE.exe lo restauró y lo volvió a lanzar, o se rindió tras varios): la app lo
+    dice en vez de quedarse callada. Se enseña unas horas; si el motor vuelve a estar en marcha, solo el aviso suave."""
+    c = _read_json(DATA / "engine_crash.json")
+    if not isinstance(c, dict):
+        return None
+    with contextlib.suppress(TypeError, ValueError):
+        if time.time() - float(c.get("t") or 0) <= CRASH_SHOW_S:
+            return {"t": float(c["t"]), "n": int(c.get("n") or 1), "gave_up": bool(c.get("gave_up")) and not running}
+    return None
 
 
 def gm_state(_a=None):
@@ -448,7 +513,8 @@ def gm_power(a=None):
             return gm_install()
         if not _service_running():
             app = ROOT / "ZDGE.exe"
-            if autostart.task_current() or autostart.task_xml():
+            _task_forget()  # el usuario lo pide ahora: se lee la tarea de verdad
+            if _task_ok() or _task_xml_cached():
                 autostart.start_task()
             elif app.exists():  # instalado sin el Programador de tareas (PC con políticas): el motor directo
                 subprocess.Popen([str(app), "--engine"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -456,6 +522,7 @@ def gm_power(a=None):
 
 
 def gm_install(_a=None):
+    _task_forget()  # la instalación crea o cambia la tarea programada
     if not (ROOT / "ZDGE.exe").is_file():
         raise RuntimeError("ZDGE.exe is missing / Falta ZDGE.exe. Install a release or build the desktop app.")
     if native.is_admin() or _runas(["install"]):

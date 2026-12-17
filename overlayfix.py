@@ -10,12 +10,14 @@ exclusiva) y deja que otras ventanas se vean encima.
 El modo no se adivina: se mide en cada partida (PresentMon) y se guarda en data/present.json. Con eso:
 - OpenGL o Vulkan en exclusiva con gráfica NVIDIA (Minecraft Java, juegos antiguos): ajuste del driver «Vulkan/OpenGL
   present method» = DXGI, solo para ese .exe, con la API oficial de NVIDIA (NVAPI, la del Panel de control).
-- DirectX en exclusiva porque alguien quitó las «optimizaciones de pantalla completa» de Windows (casilla de
-  compatibilidad del .exe, o el ajuste global de muchos «optimizadores»): se devuelven.
+- DirectX en exclusiva porque alguien quitó las «optimizaciones de pantalla completa» de Windows en la casilla de
+  compatibilidad de ESE .exe: se devuelven para ese juego. El ajuste global (GameConfigStore) ya no se toca: cambiaba
+  todo el PC solo para que se viera el overlay.
 - DirectX 10/11 en ventana con el modelo antiguo (copia por GDI): «Optimizaciones para juegos en ventana» de Windows
   para ese .exe (modelo flip, menos latencia).
 - Con el overlay encima, el juego conserva Independent Flip solo si la gráfica le da un plano propio (MPO). Si MPO
-  está apagado en el registro (OverlayTestMode=5, lo dejan así muchas guías contra parpadeos), se ofrece encenderlo.
+  está apagado en el registro (OverlayTestMode=5) ya NO se ofrece encenderlo: casi siempre lo apagó quien juega
+  contra parpadeos (es la solución que publica NVIDIA) y encenderlo los volvía a traer. Se dice y nada más.
 Todo se aplica al abrir el juego la próxima vez (nada cambia con el juego abierto: no puede cerrarlo ni colgarlo),
 todo se apunta en data/overlay_fixes.json con su valor anterior y todo se deshace con un clic. Tras la siguiente
 partida se vuelve a medir: si el juego sigue en exclusiva, el cambio se deshace solo."""
@@ -410,8 +412,8 @@ def diagnose(e: dict | None, fixes: dict, env: dict) -> dict:
         out["state"] = "hidden"
         if rt == "Other" and env.get("nvidia"):
             out["fix"] = "nv_dxgi"
-        elif rt in ("DXGI", "D3D9") and env.get("fso"):
-            out["fix"] = "fso"
+        elif rt in ("DXGI", "D3D9") and [w for w in env.get("fso") or [] if w != "global"]:
+            out["fix"] = "fso"  # solo la casilla de ESE .exe; el ajuste global de todo el PC no se toca
         else:
             out["fix"] = None  # solo el ajuste de vídeo del propio juego («Sin bordes»)
         if fx.get("ops"):
@@ -419,9 +421,6 @@ def diagnose(e: dict | None, fixes: dict, env: dict) -> dict:
         return out
     if k == "blt" and rt == "DXGI" and not env.get("windowed"):
         out.update(state="latency", fix="windowed")
-        return out
-    if k == "composed" and m.get("osd") and env.get("mpo_off"):
-        out.update(state="latency", fix="mpo")
         return out
     if k == "composed" and m.get("osd"):
         out["state"] = "composed"  # MPO encendido pero la gráfica no le dio plano: +1 fotograma con el overlay
@@ -449,10 +448,13 @@ def apply(data_dir: Path, exe: str, fix: str) -> dict:
     live = _trusted(data_dir / "present_live.json")
     if not e and str(live.get("exe", "")).lower() == exe.lower():
         e = {"exe": live["exe"], "path": "", "last": {}}  # medido en directo en la primera partida
-    if not e and fix != "mpo":
+    if fix not in FIXES:
+        raise ValueError("arreglo que ZDGE ya no hace")  # «mpo» y el FSE global: cambiaban todo el PC
+    if not e:
         raise ValueError("juego sin medir")
     path = e.get("path") or ""
     fx = fixes.get(exe.lower()) or {"exe": exe, "ops": []}
+    n0 = len(fx["ops"])
     if fix == "nv_dxgi":
         with Drs() as d:
             if not d.ok:
@@ -461,10 +463,7 @@ def apply(data_dir: Path, exe: str, fix: str) -> dict:
     elif fix == "fso":
         for where in fso_blocked(path):
             if where == "global":
-                old = {n: _reg_get(winreg.HKEY_CURRENT_USER, GAME_CFG, n)
-                       for n in ("GameDVR_FSEBehaviorMode", "GameDVR_HonorUserFSEBehaviorMode")}
-                _reg_set(winreg.HKEY_CURRENT_USER, GAME_CFG, "GameDVR_FSEBehaviorMode", 0, winreg.REG_DWORD)
-                fx["ops"].append({"op": "fso_global", "old": old})
+                continue  # ajuste de todo el PC (y lo que el propio usuario eligió): ya no se toca
             else:
                 root = winreg.HKEY_CURRENT_USER if where == "HKCU" else winreg.HKEY_LOCAL_MACHINE
                 old = _reg_get(root, LAYERS, path)
@@ -478,15 +477,10 @@ def apply(data_dir: Path, exe: str, fix: str) -> dict:
         old = _reg_get(winreg.HKEY_CURRENT_USER, GPU_PREFS, path)
         _reg_set(winreg.HKEY_CURRENT_USER, GPU_PREFS, path, _set_kv(old, "SwapEffectUpgradeEnable", "1"))
         fx["ops"].append({"op": "windowed", "path": path, "old": old})
-    elif fix == "mpo":
-        old = _reg_get(winreg.HKEY_LOCAL_MACHINE, DWM, "OverlayTestMode")
-        _reg_del(winreg.HKEY_LOCAL_MACHINE, DWM, "OverlayTestMode")
-        g = fixes.get("_mpo") or {"old": old, "t": time.time()}
-        fixes["_mpo"] = g
-        _write(f, fixes)
-        return {"ok": True, "reboot": True}
     else:
         raise ValueError(fix)
+    if len(fx["ops"]) == n0:
+        raise ValueError("no hay nada que cambiar solo para este juego")
     fx["t"] = time.time()
     fx.setdefault("fps_before", (e.get("last") or {}).get("fps"))  # para comparar en la próxima partida
     fx.pop("failed", None)
@@ -528,6 +522,38 @@ def undo(data_dir: Path, exe: str) -> dict:
     fixes.pop(exe.lower(), None)
     _write(f, fixes)
     return {"ok": True, "restart_game": True}
+
+
+def undo_global(data_dir: Path) -> list[str]:
+    """Deshace lo que una versión anterior cambió en TODO el PC para ver el overlay: MPO (OverlayTestMode) y el FSE
+    global (GameConfigStore). Lo de cada juego se queda. Devuelve qué se deshizo."""
+    f = data_dir / "overlay_fixes.json"
+    fixes = _trusted(f)
+    done = []
+    if "_mpo" in fixes:
+        undo(data_dir, "_mpo")
+        fixes = _trusted(f)
+        done.append("MPO")
+    changed = False
+    for key, fx in list(fixes.items()):
+        if key == "_mpo" or not isinstance(fx, dict):
+            continue
+        glob = [o for o in fx.get("ops") or [] if o.get("op") == "fso_global"]
+        for op in glob:
+            with contextlib.suppress(OSError):
+                for n, v in (op.get("old") or {}).items():
+                    if v is None:
+                        _reg_del(winreg.HKEY_CURRENT_USER, GAME_CFG, n)
+                    else:
+                        _reg_set(winreg.HKEY_CURRENT_USER, GAME_CFG, n, int(v), winreg.REG_DWORD)
+        if glob:
+            fx["ops"] = [o for o in fx["ops"] if o.get("op") != "fso_global"]
+            changed = True
+            if "FSE" not in done:
+                done.append("FSE")
+    if changed:
+        _write(f, fixes)
+    return done
 
 
 def worked(fx: dict, k: str) -> bool:
@@ -580,6 +606,7 @@ def serve(data_dir: Path) -> bool:
     return True
 
 
+FIXES = ("nv_dxgi", "fso", "windowed")  # solo para el .exe de un juego medido; nada de todo el PC
 EXE_NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f]{1,255}\.exe', re.I)
 
 
@@ -590,9 +617,9 @@ def handle(data_dir: Path, req: dict) -> dict:
     if not isinstance(rid, str) or len(rid) > 64:
         rid = None
     try:
-        if exe != "_mpo" and not EXE_NAME.fullmatch(exe) and not (op == "apply" and fix == "mpo"):
+        if not EXE_NAME.fullmatch(exe) and not (op == "undo" and exe == "_mpo"):
             raise ValueError("juego no válido")
-        if op == "apply" and fix in ("nv_dxgi", "fso", "windowed", "mpo"):
+        if op == "apply" and fix in FIXES:
             r = apply(data_dir, exe, fix)
         elif op == "undo":
             r = undo(data_dir, exe)

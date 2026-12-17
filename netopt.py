@@ -73,6 +73,7 @@ def scan() -> dict:
         d[k] = v if isinstance(v, list) else [v]
     d["pm"] = [{"adapter": a["name"], "key": key, "caps": caps} for a in d["adapters"]
                if (key := _class_key(a.get("guid", ""))) for caps in [_pnp_caps(key)]]
+    d["laptop"] = _laptop()
     d["wifi_power"] = wifi_power()
     return d
 
@@ -145,6 +146,15 @@ def wifi_power() -> dict | None:
     return {"scheme": scheme, "ac": int(vals[-2], 16)}  # los dos últimos: corriente alterna y batería
 
 
+def _laptop() -> bool:
+    """¿Tiene batería? En un portátil (Modern Standby) Windows TIENE que poder apagar la tarjeta para dormir bien."""
+    try:
+        import native
+        return bool(native.hardware().get("battery"))
+    except (OSError, ImportError, AttributeError):
+        return True  # si no se sabe, lo prudente: como si lo fuera (no se ofrece)
+
+
 def plan(d: dict, games: list[str]) -> list[dict]:
     """Los cambios que mejorarían la red de este PC, cada uno con su valor actual (para deshacerlo)."""
     out = []
@@ -155,7 +165,9 @@ def plan(d: dict, games: list[str]) -> list[dict]:
                         "name": p.get("display") or POWER_KEYWORDS.get(p["keyword"], p["keyword"]),
                         "title": f"{p.get('display') or POWER_KEYWORDS.get(p['keyword'], p['keyword'])} ({p['adapter']})",
                         "why": "ahorro de energía de la tarjeta: provoca picos de ping al despertar el enlace"})
-    for p in d["pm"]:
+    # PnPCapabilities («Permitir que el equipo apague este dispositivo»): solo en sobremesa. En un portátil con Modern
+    # Standby impedir que Windows apague la tarjeta gasta batería durante la suspensión.
+    for p in ([] if d.get("laptop") else d["pm"]):
         if not (p["caps"] or 0) & 0x10:
             out.append({"id": f"pm:{p['adapter']}", "kind": "pm", "adapter": p["adapter"], "key": p["key"],
                         "prev": p["caps"], "to": (p["caps"] or 0) | PNP_NO_POWER_OFF,
@@ -271,6 +283,23 @@ def undo(backup: Path) -> dict:
     else:
         paths.drop_state(backup)
     return {"ok": not errors, "restored": restored, "errors": errors}
+
+
+def undo_kind(backup: Path, kind: str) -> list[str]:
+    """Deshace solo los ajustes de un tipo (p. ej. "pm" en un portátil) y deja el resto en la copia."""
+    items = _load(backup)
+    mine, rest = [i for i in items if i.get("kind") == kind], [i for i in items if i.get("kind") != kind]
+    if not mine:
+        return []
+    done, failed = [], []
+    for it in reversed(mine):
+        (failed if _apply_one(it, it["prev"]) else done).append(it)
+    keep = rest + failed
+    if keep:
+        paths.write_state(backup, keep, flush=True)
+    else:
+        paths.drop_state(backup)
+    return [it.get("title", "") for it in done]
 
 
 def played_games(sessions: Path, limit: int = 30) -> list[str]:

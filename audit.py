@@ -203,6 +203,18 @@ def _dependents() -> dict[str, set[str]]:
     return out
 
 
+_DEPS: dict = {"at": None, "v": None}
+DEPS_TTL = 600  # s: quién depende de quién solo cambia al instalar algo; leerlo son ~700 claves del registro
+
+
+def dependents_cached() -> dict[str, set[str]]:
+    """_dependents() una vez cada 10 min: antes se releía en cada parada de servicios, cada 30 s de partida."""
+    now = time.monotonic()
+    if _DEPS["v"] is None or now - _DEPS["at"] > DEPS_TTL:
+        _DEPS["v"], _DEPS["at"] = _dependents(), now
+    return _DEPS["v"]
+
+
 def running_dependents(name: str, deps: dict[str, set[str]] | None = None) -> list[str]:
     out = []
     for d in sorted((deps if deps is not None else _dependents()).get(name.lower(), ())):
@@ -242,7 +254,7 @@ def hibernate(names: list[str], path, skipped: dict[str, str] | None = None) -> 
             if busy:
                 skipped[n] = "instalación de Windows en curso"
                 continue
-        deps = _dependents() if deps is None else deps
+        deps = dependents_cached() if deps is None else deps
         if dep := running_dependents(n, deps):
             skipped[n] = "lo usan " + ", ".join(dep[:3])
             continue
@@ -251,8 +263,10 @@ def hibernate(names: list[str], path, skipped: dict[str, str] | None = None) -> 
         pending = list(paths.read_state(path, []))  # lo que wake() no pudo reanudar
     except paths.Untrusted:
         pending = []  # una lista que no escribió el motor elevado no decide qué servicios se arrancan luego
-    path.parent.mkdir(parents=True, exist_ok=True)
-    paths.write_state(path, sorted({*running, *pending}))
+    want = sorted({*running, *pending})
+    if want != sorted(pending):  # cada 30 s se vuelve a mirar: el diario solo se reescribe si cambia
+        path.parent.mkdir(parents=True, exist_ok=True)
+        paths.write_state(path, want, flush=True)
     stopped, failed = [], []
     for n in running:
         (stopped if _run("sc.exe", "stop", n).returncode == 0 else failed).append(n)

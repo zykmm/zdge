@@ -96,7 +96,7 @@ class Cleanup(unittest.TestCase):
         self.assertTrue(root.is_dir())
 
     def test_unselected_categories_are_untouched(self):
-        root, res = self._run({"a.tmp": 48}, ids=("minidumps",))
+        root, res = self._run({"a.tmp": 48}, ids=("wer",))
         self.assertTrue((root / "a.tmp").exists())
 
     def test_never_lists_prefetch_program_files_or_zdge_data(self):
@@ -296,14 +296,26 @@ class OverlayVisible(unittest.TestCase):
         self.assertEqual(o.diagnose(e, {}, self.env(fso=["HKCU"]))["fix"], "fso")
         self.assertIsNone(o.diagnose(e, {}, self.env())["fix"])
 
-    def test_independent_flip_is_fine_and_composed_with_overlay_offers_mpo(self):
+    def test_independent_flip_is_fine_and_composed_never_offers_to_turn_mpo_on(self):
         import overlayfix as o
         ok = {"exe": "valorant.exe", "last": {"mode": "Hardware Composed: Independent Flip", "runtime": "DXGI", "t": 1}}
         self.assertEqual(o.diagnose(ok, {}, self.env())["state"], "ok")
         comp = {"exe": "x.exe", "last": {"mode": "Composed: Flip", "runtime": "DXGI", "osd": True, "t": 1}}
         comp["with_osd"] = comp["last"]
-        self.assertEqual(o.diagnose(comp, {}, self.env(mpo_off=True))["fix"], "mpo")
+        # MPO apagado (casi siempre a propósito, contra parpadeos): se dice, pero ya no se ofrece encenderlo
+        d = o.diagnose(comp, {}, self.env(mpo_off=True))
+        self.assertEqual((d["state"], d["fix"]), ("composed", None))
         self.assertEqual(o.diagnose(comp, {}, self.env())["state"], "composed")  # MPO encendido y aun así compuesto
+
+    def test_whole_pc_overlay_changes_are_gone(self):
+        """MPO y el FSE global cambiaban todo el PC solo para ver el overlay: ni se ofrecen ni se aceptan."""
+        import overlayfix as o
+        e = {"exe": "game.exe", "last": {"mode": "Hardware: Legacy Flip", "runtime": "DXGI", "t": 1}}
+        self.assertIsNone(o.diagnose(e, {}, self.env(fso=["global"]))["fix"])
+        self.assertEqual(o.diagnose(e, {}, self.env(fso=["global", "HKCU"]))["fix"], "fso")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(o.handle(Path(d), {"id": "1", "op": "apply", "fix": "mpo", "exe": "game.exe"})["ok"])
+            self.assertFalse(o.handle(Path(d), {"id": "2", "op": "apply", "fix": "mpo", "exe": ""})["ok"])
 
     def test_applied_fix_waits_for_the_next_match_then_is_verified(self):
         import overlayfix as o
@@ -511,7 +523,16 @@ class Updater(unittest.TestCase):
            "assets": [{"name": "ZDGE-9.9.9-setup.exe", "size": 3,
                        "browser_download_url": "https://github.com/zykmm/zdge/releases/download/v9.9.9/ZDGE-9.9.9-setup.exe"},
                       {"name": "SHA256SUMS.txt",
-                       "browser_download_url": "https://github.com/zykmm/zdge/releases/download/v9.9.9/SHA256SUMS.txt"}]}
+                       "browser_download_url": "https://github.com/zykmm/zdge/releases/download/v9.9.9/SHA256SUMS.txt"},
+                      {"name": "SHA256SUMS.txt.sig",
+                       "browser_download_url": "https://github.com/zykmm/zdge/releases/download/v9.9.9/SHA256SUMS.txt.sig"}]}
+    SEED = bytes(range(32))  # clave de prueba: la de verdad no está en el repositorio
+
+    def _signed(self, sums: bytes, seed=None):
+        """_get simulado: la lista de huellas y su firma (con la clave de prueba, o con otra)."""
+        import zsign
+        sig = zsign.sign(seed or self.SEED, sums).hex().encode()
+        return lambda url, timeout=0: sig if url.endswith(".sig") else sums
 
     def test_versions_compare_as_numbers(self):
         import updater
@@ -560,17 +581,58 @@ class Updater(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): self.close()
 
+        import zsign
         info = updater._release(self.REL, "1.0.0")
-        good = hashlib.sha256(b"abc").hexdigest()
-        with tempfile.TemporaryDirectory() as d:
-            with mock.patch.object(updater, '_get', return_value=f"{good}  ZDGE-9.9.9-setup.exe\n".encode()), \
+        sums = f"{hashlib.sha256(b'abc').hexdigest()}  ZDGE-9.9.9-setup.exe\n".encode()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(updater, "PUBLIC_KEY", zsign.public_key(self.SEED)):
+            with mock.patch.object(updater, '_get', self._signed(sums)), \
                     mock.patch.object(updater.urllib.request, 'urlopen', return_value=Resp(b"xyz")):
                 with self.assertRaisesRegex(ValueError, "SHA256"):
                     updater.download(info, Path(d))
                 self.assertEqual(list(Path(d).glob("*")), [])
-            with mock.patch.object(updater, '_get', return_value=f"{good}  ZDGE-9.9.9-setup.exe\n".encode()), \
+            with mock.patch.object(updater, '_get', self._signed(sums)), \
                     mock.patch.object(updater.urllib.request, 'urlopen', return_value=Resp(b"abc")):
                 self.assertEqual(updater.download(info, Path(d)).name, "ZDGE-9.9.9-setup.exe")
+
+    def test_unsigned_or_wrongly_signed_release_is_never_downloaded(self):
+        """S2: quien entre en la cuenta de GitHub puede cambiar el instalador Y su huella; sin la clave privada de
+        ZDGE no puede firmar la lista, y la app no descarga nada."""
+        import hashlib
+        import updater
+        import zsign
+        sums = f"{hashlib.sha256(b'abc').hexdigest()}  ZDGE-9.9.9-setup.exe\n".encode()
+        info = updater._release(self.REL, "1.0.0")
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(updater, "PUBLIC_KEY", zsign.public_key(self.SEED)), \
+                mock.patch.object(updater.urllib.request, 'urlopen') as fetch:
+            with mock.patch.object(updater, '_get', self._signed(sums, seed=bytes(32))):  # otra clave
+                with self.assertRaisesRegex(ValueError, "firmada"):
+                    updater.download(info, Path(d))
+            good_sig = zsign.sign(self.SEED, sums).hex().encode()
+            swapped = lambda url, timeout=0: good_sig if url.endswith(".sig") else sums + b"x"  # cambiada tras firmar
+            with mock.patch.object(updater, '_get', swapped):
+                with self.assertRaisesRegex(ValueError, "firmada"):
+                    updater.download(info, Path(d))
+            with self.assertRaisesRegex(ValueError, "firmada"):
+                updater.download(dict(info, sig=None), Path(d))
+            fetch.assert_not_called()
+            self.assertEqual(list(Path(d).glob("*")), [])
+        unsigned = dict(self.REL, assets=self.REL["assets"][:2])
+        self.assertFalse(updater._release(unsigned, "1.0.0")["available"])
+
+    def test_release_public_key_matches_the_rfc_8032_vectors_code(self):
+        import updater
+        import zsign
+        sk = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        pk = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        sig = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b4"
+                            "6bd25bf5f0595bbe24655141438e7a100b")
+        self.assertEqual(zsign.public_key(sk), pk)
+        self.assertEqual(zsign.sign(sk, b""), sig)
+        self.assertTrue(zsign.verify(pk, b"", sig))
+        self.assertFalse(zsign.verify(pk, b"x", sig))
+        self.assertEqual(len(updater.PUBLIC_KEY), 32)
 
     def test_download_only_from_github(self):
         import updater

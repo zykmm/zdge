@@ -122,7 +122,14 @@ def restore_state(touched: dict, pending: dict | None = None) -> int:
             remaining["suspended"] = False
         if r.get("cpusets") is not None:
             attempt(native.set_cpu_sets, p.pid, r["cpusets"])
-        attempt(p.cpu_affinity, r["affinity"])
+        # La afinidad solo se escribe si ZDGE la cambió (los CPU Sets fallaron y se usó afinidad): escribirla siempre
+        # pisaba la afinidad que cada hilo de la app había elegido, aunque ZDGE solo hubiera usado CPU Sets.
+        try:
+            same = sorted(p.cpu_affinity()) == sorted(r["affinity"])
+        except (OSError, ValueError, TypeError, psutil.Error):
+            same = False
+        if not same:
+            attempt(p.cpu_affinity, r["affinity"])
         if not r.get("confined"):
             attempt(p.nice, r["nice"])
         if r.get("io") is not None:

@@ -11,47 +11,10 @@ import audit
 import dpc
 import native
 import paths
-from gm_consts import (MAX_RESTOP, REACTIVE_CPU, REACTIVE_HOT_S, REHIBERNATE_S,
-                       TRIM_LOW_FRACTION, TRIM_LOW_MIN_MB, TRIM_MIN_MB)
-from journal import _open
+from gm_consts import MAX_RESTOP, REACTIVE_CPU, REACTIVE_HOT_S, REHIBERNATE_S
 
 
 class ServicesMixin:
-    def _purge_if_low(self) -> None:
-        """Vacía la caché Standby solo cuando hace falta: con mucha caché (standby_list_mb) Y poca memoria libre de
-        verdad (standby_free_below_mb). Vaciarla con RAM de sobra no da FPS: obliga a leer otra vez del disco lo que
-        el juego tenía en caché. Como mucho una vez cada 30 s; mirarlo es una llamada al kernel."""
-        if not self.purge or time.monotonic() - getattr(self, "_purged_at", -1e9) < 30:
-            return
-        lists = native.memory_lists()
-        if lists is None:
-            return
-        free, standby = lists
-        if free >= self.cfg_purge_free or standby < self.cfg_purge_list:
-            return
-        self._purged_at = time.monotonic()
-        if native.purge_standby_list():
-            after = native.memory_lists() or lists
-            self._act("ram", mb=max(0, after[0] - free))
-
-    def _trim_if_low(self) -> None:
-        """Modo ligero: vacía la RAM de lo apartado solo cuando el juego la necesita."""
-        if not self.to_trim:
-            return
-        vm = psutil.virtual_memory()
-        if vm.available >= max(TRIM_LOW_MIN_MB * 2**20, vm.total * TRIM_LOW_FRACTION):
-            return
-        n0 = self.trimmed_n
-        table = native.procs()
-        for pid in sorted(self.to_trim):
-            rec = self.touched.get(pid)
-            with contextlib.suppress(psutil.Error, OSError):
-                if rec and (p := _open(pid, rec["ctime"], table)) is not None:
-                    self._trim(p)
-        self.to_trim.clear()
-        if self.trimmed_n > n0:
-            self._act("trim", n=self.trimmed_n, mb=self.trimmed_mb)
-
     def _dpc_plan(self) -> None:
         """DPC/ISR por driver: 20 s de ETW al minuto de empezar. Solo con Administrador (el motor lo es)."""
         self.dpc_cap, self.dpc_t0, self.dpc_timers = None, 0.0, []
@@ -84,25 +47,6 @@ class ServicesMixin:
             return dpc.analyze(self.dpc_cap.etl, secs)
         return None
 
-    def _prio_at_launch(self) -> None:
-        """Juegos que no se tocan (antitrampas): la prioridad alta la pone Windows al abrirlo la próxima vez
-        (PerfOptions), sin abrir su proceso. Se apunta para quitarla al desinstalar."""
-        if not native.is_admin():
-            return
-        exe = self.game_name.lower()
-        log = self.data_dir / "ifeo.json"
-        try:
-            mine = set(paths.read_state(log, []))
-        except (paths.Untrusted, OSError, ValueError):
-            mine = set()
-        if native.ifeo_get(exe) is not None:
-            if exe in mine and self.game.base_priority() == 10:  # ABOVE_NORMAL, leída del sistema
-                self._act("prio_launch", self.game_name)
-            return  # ya estaba (nuestra o puesta por quien juega): no se cambia
-        if native.ifeo_priority(exe, native.IFEO_ABOVE_NORMAL):
-            paths.write_state(log, sorted(mine | {exe}), flush=True)
-            self._act("prio_next", self.game_name)
-
     def _timer(self) -> None:
         """La resolución del reloj que eligió `zdge bench --timer --apply`, solo mientras dura la partida."""
         self.timer_ms = None
@@ -125,21 +69,12 @@ class ServicesMixin:
         if self.hw.get("battery") and not native.on_ac_power():
             self._act("battery")
 
-    def _trim(self, p: psutil.Process) -> None:
-        """Modo ligero: la RAM de las apps apartadas pasa al juego (se les devuelve sola si la vuelven a usar)."""
-        try:
-            before = p.memory_info().rss
-            if before < TRIM_MIN_MB * 2**20 or not native.trim_working_set(p.pid):
-                return
-            self.trimmed_mb += max(0, before - p.memory_info().rss) // 2**20
-            self.trimmed_n += 1
-        except (psutil.Error, OSError):
-            pass
-
     def _power(self) -> None:
-        """Modo ligero o portátil enchufado: "Máximo rendimiento" mientras dura la partida. En batería no: un portátil
-        modesto en batería se calienta y se agota sin ganar nada (el cargador es lo que da la potencia)."""
-        if not (self.light or self.hw.get("battery")) or not native.on_ac_power():
+        """Enchufado: "Máximo rendimiento" mientras dura la partida, en cualquier PC (antes dependía del modo ligero,
+        que ya no va por defecto en los PCs potentes). Es un modo de energía de Windows, no un plan instalado: se
+        apunta antes y se devuelve al acabar, también tras un corte de luz. En batería no: un portátil en batería se
+        calienta y se agota sin ganar nada (el cargador es lo que da la potencia)."""
+        if not native.on_ac_power():
             return
         prev = native.power_mode()
         if prev is None or prev == native.BEST_PERFORMANCE:

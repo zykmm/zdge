@@ -17,7 +17,6 @@
   ],
   "aggressive_services": false,
   "hibernate_aggressive": [
-    "SysMain",
     "CDPSvc",
     "PcaSvc",
     "edgeupdate",
@@ -57,7 +56,6 @@
     "bluetooth"
   ],
   "touch_game": [],
-  "purge_standby": true,
   "confine": [
     "discord"
   ],
@@ -75,6 +73,6 @@
     "usoclient.exe"
   ],
   "isolate": true,
-  "light_mode": "on",
+  "light_mode": "auto",
   "trigger": "any_fullscreen"
 }
