@@ -88,6 +88,10 @@ def _line(e: dict) -> dict | None:
                       "Laptop on battery: Windows limits power. Plug it in for more FPS"),
         "power": srv._b("Modo de energía: máximo rendimiento hasta que cierres el juego",
                     "Power mode: best performance until you close the game"),
+        "cpu_awake": srv._b("CPU siempre despierta: los núcleos no duermen hasta que cierres el juego",
+                        "CPU kept awake: cores don't sleep until you close the game"),
+        "cpu_awake_laptop": srv._b("CPU siempre despierta: en portátiles no se activa, el calor le quitaría velocidad",
+                               "CPU kept awake: not used on laptops, the heat would slow it down"),
         "restore": srv._b(f"Juego cerrado: {e.get('processes', 0)} procesos que seguían abiertos y {e.get('services', 0)} servicios"
                       " devueltos a la normalidad",
                       f"Game closed: {e.get('processes', 0)} processes still open and {e.get('services', 0)} services back to normal"),

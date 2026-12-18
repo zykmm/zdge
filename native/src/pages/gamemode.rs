@@ -359,6 +359,7 @@ pub fn render(ui: &AppWindow, st: &State) {
     d.set_priority(b(&c, "priority"));
     d.set_freeze(b(&c, "freeze"));
     d.set_compare(b(&c, "compare"));
+    d.set_cpu_awake(b(&c, "cpu_awake"));
     d.set_library(s(&c, "trigger") == "library");
     let saved = |k: &str| -> Vec<AppChip> {
         arr(&c, k).iter().map(|a| {

@@ -206,6 +206,47 @@ class LightMode(unittest.TestCase):
             self.assertEqual(sorted(gamemode.light_services({"service_keep": [], "hibernate_services": ["WacomTabletService"]})),
                              ["AdobeARMservice", "MozillaMaintenance"])
 
+    def test_cpu_awake_only_during_the_match_and_restored_after_a_crash(self):
+        plans = {"mine": 0, "other": 0}
+        active = ["mine"]
+
+        def write(plan, v):
+            plans[plan] = v
+            return True
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(native, "active_plan", lambda: active[0]), \
+                mock.patch.object(native, "idle_disabled", plans.get), \
+                mock.patch.object(native, "set_idle_disabled", write):
+            f = Path(d) / "cpu_awake.json"
+            s = gamemode.Session.__new__(gamemode.Session)
+            s.cpu_awake, s.hw, s.data_dir, s.activity_path = False, {"battery": False}, Path(d), Path(d) / "activity.jsonl"
+            s._cpu_awake()
+            self.assertEqual(plans["mine"], 0)  # apagado por defecto
+            s.cpu_awake, s.hw = True, {"battery": True}
+            s._cpu_awake()
+            self.assertEqual(plans["mine"], 0)  # portátil: nunca
+            s.hw = {"battery": False}
+            s._cpu_awake()
+            self.assertEqual((plans["mine"], f.exists()), (1, True))
+            active[0] = "other"  # cambió de plan en plena partida: se devuelve el que se tocó
+            gamemode.restore_power(Path(d))
+            self.assertEqual((plans, f.exists()), ({"mine": 0, "other": 0}, False))
+            plans["other"] = 1  # ya lo tenía puesto el usuario: ni se apunta ni se quita
+            s._cpu_awake()
+            gamemode.restore_power(Path(d))
+            self.assertEqual((plans["other"], f.exists()), (1, False))
+            active[0] = "mine"
+            s._cpu_awake()
+            del plans["mine"]  # plan borrado a mitad de partida: no puede bloquear el motor
+            gamemode.restore_power(Path(d))
+            self.assertFalse(f.exists())
+
+    def test_cpu_awake_pending_restore_blocks_a_new_session_and_is_off_when_only_measuring(self):
+        import compare
+        import journal
+        self.assertIn("cpu_awake.json", journal.PENDING)
+        self.assertFalse(compare.measure_only_cfg({"cpu_awake": True})["cpu_awake"])
+
     def test_power_mode_is_restored_even_after_a_crash(self):
         calls = []
         with tempfile.TemporaryDirectory() as d, \

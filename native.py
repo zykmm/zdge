@@ -20,6 +20,7 @@ class _TOKEN_PRIVILEGES(ctypes.Structure):  # con un único LUID_AND_ATTRIBUTES
 
 _k32.GetCurrentProcess.restype = wintypes.HANDLE
 _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_k32.LocalFree.argtypes, _k32.LocalFree.restype = [ctypes.c_void_p], ctypes.c_void_p
 _k32.GetSystemCpuSetInformation.argtypes = [
     ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG), wintypes.HANDLE, wintypes.ULONG]
 _adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
@@ -488,6 +489,10 @@ try:
     _pp = ctypes.WinDLL("powrprof")
     _pp.PowerGetActualOverlayScheme.argtypes = [ctypes.POINTER(_GUID)]
     _pp.PowerSetActiveOverlayScheme.argtypes = [ctypes.POINTER(_GUID)]
+    _pp.PowerGetActiveScheme.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_GUID))]
+    _pp.PowerSetActiveScheme.argtypes = [ctypes.c_void_p, ctypes.POINTER(_GUID)]
+    _pp.PowerReadACValueIndex.argtypes = [ctypes.c_void_p, *[ctypes.POINTER(_GUID)] * 3, ctypes.POINTER(wintypes.DWORD)]
+    _pp.PowerWriteACValueIndex.argtypes = [ctypes.c_void_p, *[ctypes.POINTER(_GUID)] * 3, wintypes.DWORD]
 except (OSError, AttributeError):
     _pp = None
 
@@ -506,6 +511,38 @@ def set_power_mode(guid: str) -> bool:
         return False
     g = _GUID.parse(guid)
     return _pp.PowerSetActiveOverlayScheme(ctypes.byref(g)) == 0
+
+
+_SUB_PROCESSOR = "54533251-82be-4824-96c1-47b60b740d00"
+_IDLE_DISABLE = "5d76a2ca-e8c0-402f-a133-2158492d58ad"  # 1 = los núcleos no duermen (sin estados C)
+
+
+def active_plan() -> str | None:
+    """GUID del plan de energía activo."""
+    ptr = ctypes.POINTER(_GUID)()
+    if not _pp or _pp.PowerGetActiveScheme(None, ctypes.byref(ptr)) != 0:
+        return None
+    try:
+        return str(ptr.contents)
+    finally:
+        _k32.LocalFree(ctypes.cast(ptr, ctypes.c_void_p))
+
+
+def idle_disabled(plan: str) -> int | None:
+    """«Deshabilitar inactividad del procesador» (enchufado) de ese plan: 0 = lo normal. None si el plan no existe."""
+    v = wintypes.DWORD()
+    if not _pp or _pp.PowerReadACValueIndex(None, ctypes.byref(_GUID.parse(plan)), ctypes.byref(_GUID.parse(_SUB_PROCESSOR)),
+                                            ctypes.byref(_GUID.parse(_IDLE_DISABLE)), ctypes.byref(v)) != 0:
+        return None
+    return v.value
+
+
+def set_idle_disabled(plan: str, value: int) -> bool:
+    """Lo escribe en el plan y, si es el activo, hace que Windows lo aplique ya."""
+    if not _pp or _pp.PowerWriteACValueIndex(None, ctypes.byref(_GUID.parse(plan)), ctypes.byref(_GUID.parse(_SUB_PROCESSOR)),
+                                             ctypes.byref(_GUID.parse(_IDLE_DISABLE)), int(value)) != 0:
+        return False
+    return active_plan() != plan or _pp.PowerSetActiveScheme(None, ctypes.byref(_GUID.parse(plan))) == 0
 
 
 _u32_spi = ctypes.WinDLL("user32", use_last_error=True)

@@ -74,5 +74,6 @@
   ],
   "isolate": true,
   "light_mode": "auto",
+  "cpu_awake": false,
   "trigger": "any_fullscreen"
 }

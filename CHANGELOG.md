@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Audit of December 2026: every tweak that changed Windows for good without a measured gain is gone, and the engine
 undoes what an older version left behind, once, from its own journals (`retire.py`).
 
+### Added
+
+- **Keep the CPU awake** (Game Mode switch, off by default): cores don't go to sleep during the match. On an i5-12600KF
+  with a synthetic bench it raised the 1% low 1-4 % and the loaded 0.1% low about 12 %, for 13 W more in game, but with
+  nothing else running it also **cut average FPS about 6 %**: with every core awake the CPU boosts less. Leave it off
+  unless the stutters bother you more than the average. The power plan is put back when the game closes, also after
+  a crash. Not used on laptops or in the compare mode's "off" matches. Windows' own Task Manager shows about 100 % CPU while it's on; ZDGE shows the real figure.
+
 ### Removed
 
 - **Free up RAM** (emptying the standby list and app working sets). Windows refills the list at once and the data has
@@ -27,6 +35,9 @@ undoes what an older version left behind, once, from its own journals (`retire.p
 
 ### Fixed
 
+- **ZDGE opens on a freshly installed Windows.** `ZDGE.exe` needed `VCRUNTIME140.dll`, which Windows doesn't include: without
+  the Visual C++ package from some other program, it closed with a system error. It's now built in, and the release
+  script refuses an `.exe` that needs it.
 - The UI no longer asks Task Scheduler for the engine's task every 4 seconds (cached for 10 minutes).
 - PDH counter queries are closed when a session ends.
 - Journals are written once per batch of new apps, not once per app; the services journal is flushed to disk.

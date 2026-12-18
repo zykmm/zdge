@@ -19,8 +19,34 @@ def _try(fn, *args) -> bool:
         return False
 
 
+# lo que una partida puede dejar a medias: con uno de estos sin restaurar no empieza otra sesión
+PENDING = ("session_state.json", "power_mode.json", "cpu_awake.json")
+
+
 def restore_power(data_dir: Path) -> None:
-    """Devuelve el modo de energía que había antes de la partida (también tras un cierre forzado)."""
+    """Devuelve la energía a como estaba antes de la partida (también tras un cierre forzado)."""
+    _restore_cpu_idle(data_dir)
+    _restore_mode(data_dir)
+
+
+def _restore_cpu_idle(data_dir: Path) -> None:
+    """El reposo del procesador, en el plan en el que se quitó aunque ahora haya otro activo."""
+    path = data_dir / "cpu_awake.json"
+    try:
+        rec = paths.read_state(path)
+        if rec is None:
+            return
+        plan, prev = str(rec["plan"]), int(rec["prev"])
+        gone = native.idle_disabled(plan) is None  # borraste ese plan: no queda nada que devolver
+        if gone or native.set_idle_disabled(plan, prev):
+            paths.drop_state(path)
+    except paths.Untrusted as e:
+        print(f"[restore] {e}")
+    except (OSError, ValueError, KeyError, TypeError):
+        _set_aside(path, "ilegible")
+
+
+def _restore_mode(data_dir: Path) -> None:
     path = data_dir / "power_mode.json"
     try:
         rec = paths.read_state(path)
@@ -63,7 +89,7 @@ def unblock(data_dir: Path) -> None:
                 paths.write_state(old, pending)
             else:
                 paths.drop_state(old)
-    for name in ("session_state.json", "power_mode.json"):
+    for name in PENDING:
         path = data_dir / name
         if not paths.state_exists(path):
             _STUCK.pop(name, None)

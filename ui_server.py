@@ -251,6 +251,7 @@ def _settings() -> dict:
         "priority": s.get("priority", bool(cfg.get("touch_game"))),
         "p_cores": cfg.get("isolate", True),
         "compare": bool(cfg.get("compare")),
+        "cpu_awake": bool(cfg.get("cpu_awake")),
         "rules": rules.clean(cfg.get("game_rules")),  # reglas por juego  # modo comparación: con y sin ZDGE, partida a partida
         "services_basic": bool(cfg.get("hibernate_services", True)),
         # "Más a fondo" = modo ligero en TODOS los PCs (light_mode "on"). Apagado = "auto": solo en los PCs modestos.
@@ -271,6 +272,7 @@ def _apply_settings(s: dict) -> None:
     cfg["trigger"] = "library" if s.get("trigger") == "library" else "any_fullscreen"  # el motor lo lee de aquí
     cfg["isolate"] = bool(s.get("p_cores", True))
     cfg["compare"] = bool(s.get("compare"))
+    cfg["cpu_awake"] = bool(s.get("cpu_awake"))
     cfg["game_rules"] = rules.clean(s.get("rules"))
     cfg["suspend"] = [a["name"] for a in s.get("freeze_apps", [])] if s.get("freeze") else []
     cfg["touch_game"] = sorted({*names, "javaw.exe", "java.exe"}) if s.get("priority") else []

@@ -34,7 +34,7 @@ import paths
 from audit import is_third_party
 from gm_consts import *  # noqa: F401,F403 (las constantes siguen en gamemode.X)
 from gm_consts import _GENERIC  # noqa: F401
-from journal import _STUCK, STUCK_TRIES, _open, _set_aside, _try, restore_file, restore_power, restore_state, unblock  # noqa: F401
+from journal import PENDING, _STUCK, STUCK_TRIES, _open, _set_aside, _try, restore_file, restore_power, restore_state, unblock  # noqa: F401
 from light import (_listening_pids, _open_app_paths, _service_dir, _third_party_service, allowed_services,  # noqa: F401
                    light_reasons, light_services)
 from session_osd import OsdHotkey, OsdMixin
@@ -87,7 +87,7 @@ def never_list(cfg: dict) -> list[str]:
 
 class Session(ServicesMixin, OsdMixin, ReportMixin):
     def __init__(self, game: native.Ref, cfg: dict, bg_cpus, data_dir: Path):
-        if any(paths.state_exists(data_dir / name) for name in ("session_state.json", "power_mode.json")):
+        if any(paths.state_exists(data_dir / name) for name in PENDING):
             raise RuntimeError("Restauración pendiente: no se sobrescribe el respaldo de otra sesión.")
         # El juego NUNCA se abre (OpenProcess) salvo que esté en touch_game: native.Ref lee nombre, ruta y hora de
         # creación del sistema. Así ni la detección ni la sesión tocan el proceso de un juego con antitrampas.
@@ -99,6 +99,7 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
         # modo comparación, partida "sin ZDGE": solo se mide (compare.MEASURE_ONLY); nada del PC cambia
         self.measure_only, self.ab = bool(cfg.get("measure_only")), None
         self.hw = native.hardware()
+        self.cpu_awake = bool(cfg.get("cpu_awake"))  # «CPU siempre despierta» (opcional)
         self.light = light_reasons(cfg, self.hw)
         # Ni se vacía la caché Standby ni se saca a las apps de la RAM (EmptyWorkingSet): las dos cosas obligan a
         # releer del disco en plena partida y Windows ya recorta solo cuando hay presión de memoria. Era un mito de
@@ -547,6 +548,7 @@ class Session(ServicesMixin, OsdMixin, ReportMixin):
             self._act("compare", self.game_name, condition=self.ab)
         if not self.measure_only:
             self._power()
+            self._cpu_awake()
             self.access_keys = native.access_hotkeys_off()
             self._laptop()
             self._timer()
@@ -816,7 +818,7 @@ def watch(cfg: dict, data_dir: Path, cfg_path: Path | None = None, stop_when=Non
         frametrace.stop_orphans()  # la de PresentMon si murió a la fuerza: si no, ninguna captura recibe eventos
         livefps.stop_session()  # la sesión de FPS en directo de un motor que murió
         (data_dir / "live.json").unlink(missing_ok=True)
-    if paths.state_exists(data_dir / "session_state.json") or paths.state_exists(data_dir / "power_mode.json"):
+    if any(paths.state_exists(data_dir / name) for name in PENDING):
         raise RuntimeError("Restauración pendiente: se conserva el respaldo y no se inicia otra sesión.")
     if woke := audit.wake(data_dir / "hibernated_services.json"):
         print(f"[restore] Servicios reanudados de una sesión interrumpida: {', '.join(woke)}")

@@ -28,10 +28,17 @@ function Download-Verified([string]$Url, [string]$Destination, [string]$Sha256) 
 }
 
 if (!$SkipCompile) {
-    Run-Native 'cargo.exe' @('build','--release','--locked','--manifest-path','native/Cargo.toml')
+    # VCRUNTIME140.dll no viene con Windows: sin esto ZDGE.exe no abre en un Windows recién instalado.
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+    try { Run-Native 'cargo.exe' @('build','--release','--locked','--manifest-path','native/Cargo.toml') }
+    finally { Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue }
 }
 foreach ($required in @('native/target/release/zdge-native.exe','LICENSE')) {
     if (!(Test-Path -LiteralPath $required)) { throw "Missing build input: $required" }
+}
+
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $root 'native/target/release/zdge-native.exe'))) -match '(?i)vcruntime140|msvcp140') {
+    throw 'zdge-native.exe necesita el paquete de Visual C++, que un Windows limpio no tiene. Compila sin -SkipCompile.'
 }
 
 # Python's published SHA-256, from python.org/downloads/release/python-31411/.

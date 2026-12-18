@@ -731,7 +731,7 @@ def cmd_uninstall(a) -> None:
                     native.ifeo_priority(exe, None)
         paths.drop_state(ifeo)
         if not any(paths.state_exists(DATA / n) for n in ("session_state.json", "hibernated_services.json",
-                                                            "power_mode.json", "net_backup.json", "fixes_backup.json",
+                                                            "power_mode.json", "cpu_awake.json", "net_backup.json", "fixes_backup.json",
                                                             "irq_backup.json", "overlay_fixes.json")):
             paths.forget_all_state()  # nada pendiente de deshacer: HKLM\SOFTWARE\ZDGE se va entera
     print("Desinstalado: ZDGE ya no arranca solo.")
