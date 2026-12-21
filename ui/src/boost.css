@@ -290,8 +290,8 @@
 .mark-intro .mark-top { animation: slab-in-l 0.7s var(--ease-out) both; }
 .mark-intro .mark-bottom { animation: slab-in-r 0.7s var(--ease-out) both 0.05s; }
 .mark-intro .mark-parked { animation: parked-in 0.8s var(--ease-out) both 0.35s; }
-.mark-live .mark-parked-a { transform: translateX(3px); opacity: 0.16; }
-.mark-live .mark-parked-b { transform: translateX(-3px); opacity: 0.16; }
+.mark-live .mark-lane { animation: mark-breathe 2.4s ease-in-out infinite; }
+@keyframes mark-breathe { 50% { opacity: 0.6; } }
 @keyframes lane-in {
   from { transform: translateX(-40%); opacity: 0; }
   to { transform: none; opacity: 1; }
