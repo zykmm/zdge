@@ -15,7 +15,7 @@ export { Theme, L, Motion, Api, HomeData, StatsData, GmData, HistoryData, CleanD
 
 export component AppWindow inherits Window {
     title: "ZDGE";
-    icon: @image-url("img/icon.png");
+    // sin icon: aquí: el de la barra de tareas lo pone main.rs desde el .ico de ZDGE.exe
     no-frame: true;
     min-width: 1100px; min-height: 700px;
     preferred-width: 1440px; preferred-height: 900px;
@@ -87,8 +87,8 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 alignment: center; padding-bottom: 10px;
                 Rectangle {
-                    width: 52px; height: 52px;
-                    Mark { width: 30px; height: 30px; }
+                    width: 64px; height: 60px;
+                    Mark { width: 52px; height: 52px; }
                     TouchArea {
                         mouse-cursor: pointer;
                         pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } }
@@ -188,7 +188,7 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     width: 36px; height: 36px; border-radius: 18px;
                                     background: #00000066; border-width: 1px; border-color: root.gm-on ? #d4ff3d40 : #ffffff1a;
-                                    Mark { width: 22px; height: 22px; dim: !root.gm-on; }
+                                    Mark { width: 30px; height: 30px; dim: !root.gm-on; }
                                 }
                             }
                             VerticalLayout {

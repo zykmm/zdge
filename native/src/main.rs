@@ -117,13 +117,17 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = std::process::Command::new(me).arg("--engine").creation_flags(0x0800_0000).spawn();
         }
     }
-    if offscreen() {
-        // solo desarrollo: capturas sin tapar la pantalla de nadie (fuera de la pantalla, sin activarse ni salir en
-        // la barra de tareas)
-        use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::WindowAttributesExtWindows};
+    {
+        // el icono de la barra de tareas sale del .ico de ZDGE.exe (recurso 1), que trae un dibujo para cada tamaño: un
+        // PNG grande encogido por Windows se veía fino y borroso a 24-32 px
+        use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::{IconExtWindows, WindowAttributesExtWindows}, window::Icon};
+        let hidden = offscreen();
         let _ = slint::BackendSelector::new()
-            .with_winit_window_attributes_hook(|a| {
-                a.with_active(false).with_position(PhysicalPosition::new(-20000, -20000)).with_skip_taskbar(true)
+            .with_winit_window_attributes_hook(move |a| {
+                let a = a.with_window_icon(Icon::from_resource(1, None).ok()).with_taskbar_icon(Icon::from_resource(1, None).ok());
+                // solo desarrollo: capturas sin tapar la pantalla de nadie (fuera de la pantalla, sin activarse ni salir
+                // en la barra de tareas)
+                if hidden { a.with_active(false).with_position(PhysicalPosition::new(-20000, -20000)).with_skip_taskbar(true) } else { a }
             })
             .select();
     }

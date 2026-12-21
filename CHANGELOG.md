@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Audit of December 2026: every tweak that changed Windows for good without a measured gain is gone, and the engine
+## [1.3.4] - 2026-12-20
+
+New look: the thorned halo replaces the three-lane Z everywhere (app, tray, installer and icons). The mark is larger in
+the sidebar and the Game Mode switch, and the taskbar icon now comes from ZDGE.exe's own `.ico` (a drawing for each
+size) instead of a large PNG that Windows shrank: it is as sharp as the other ZDGE windows.
+
+Also the audit of December 2026: every tweak that changed Windows for good without a measured gain is gone, and the engine
 undoes what an older version left behind, once, from its own journals (`retire.py`).
 
 ### Removed

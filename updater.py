@@ -32,7 +32,7 @@ HEADERS = {"User-Agent": "ZDGE-updater", "Accept": "application/vnd.github+json"
 TRUSTED = ("https://github.com/", "https://objects.githubusercontent.com/",
            "https://release-assets.githubusercontent.com/")
 # La clave pública de las releases de ZDGE (scripts/sign_release.py). La privada nunca está en el repositorio.
-PUBLIC_KEY = bytes.fromhex("80718aef246dde979955e91b2f2955793e1474c679ecc568b98c423a676680b1")
+PUBLIC_KEY = bytes.fromhex("f08dae99d30051f88013f8abbca2ae2b1512ad069c26986bf27d852fcf167343")
 
 
 def current_version(root: Path) -> str:
