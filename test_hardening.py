@@ -561,6 +561,21 @@ class SingleEngine(unittest.TestCase):
                                 creationflags=subprocess.CREATE_NO_WINDOW, cwd=Path(__file__).parent)
         self.assertEqual(second.stdout.split(), ["0", "1"])
 
+    def test_a_retry_in_the_same_engine_keeps_its_own_lock(self):
+        """zdge.py service reintenta watch() en el mismo proceso: no puede tomarse a sí mismo por otro motor (20-12)."""
+        import subprocess
+        import sys
+        code = (f"import gamemode,paths,sys; paths.ENGINE_MUTEX += '-reintento-{os.getpid()}';"
+                " a=gamemode._single_instance(); b=gamemode._single_instance(); print(int(a is b));"
+                "sys.stdout.flush(); sys.stdin.read()")
+        first = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                 creationflags=subprocess.CREATE_NO_WINDOW, cwd=Path(__file__).parent)
+        self.addCleanup(first.kill)
+        self.assertEqual(first.stdout.readline().strip(), "1")
+        other = subprocess.run([sys.executable, "-c", code], input="", capture_output=True, text=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW, cwd=Path(__file__).parent)
+        self.assertIn("ya está abierto", other.stderr)  # otro proceso sigue sin poder
+
 
 class GameBarListNeedsGpu(unittest.TestCase):
     def test_app_in_game_bar_list_counts_only_while_drawing_3d(self):

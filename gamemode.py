@@ -776,12 +776,20 @@ def _close(session: Session) -> None:
         print(f"[!] El informe de la sesión falló: {e!r}")
 
 
+_LOCK = None  # el mutex del motor, de este proceso hasta que se cierre
+
+
 def _single_instance():
-    """Dos ZDGE a la vez se deshacen el trabajo: el segundo 'restauraría' la sesión viva del primero."""
-    lock = paths.engine_lock()
-    if lock is None:
-        sys.exit("ZDGE ya está abierto en otra ventana.")
-    return lock
+    """Dos ZDGE a la vez se deshacen el trabajo: el segundo 'restauraría' la sesión viva del primero.
+    El mutex se guarda para todo el proceso: si watch() falla (una restauración pendiente) y `zdge.py service` lo
+    reintenta, el reintento no puede tomarse a sí mismo por «otro motor». Antes se quedaba así para siempre y nunca
+    llegaba a apartar el respaldo atascado (20-12, al actualizar de 1.3.3 con una máquina virtual protegida tocada)."""
+    global _LOCK
+    if _LOCK is None:
+        _LOCK = paths.engine_lock()
+        if _LOCK is None:
+            sys.exit("ZDGE ya está abierto en otra ventana.")
+    return _LOCK
 
 
 def _reload_cfg(path: Path | None, mtime: float) -> tuple[dict | None, float]:

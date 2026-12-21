@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-20
+
+### Fixed
+
+- Game Mode could stay stopped for good after an update. If the engine was closed in the middle of a session that had
+  touched a protected process (a VirtualBox machine, for example), the next engine could not restore it, and every
+  retry took its own lock for "another ZDGE already open". It never got to set the stuck backup aside. The engine now
+  keeps its lock across retries: after a few tries the backup is set aside and Game Mode starts.
+
 ## [1.3.4] - 2026-12-20
 
 New look: the thorned halo replaces the three-lane Z everywhere (app, tray, installer and icons). The mark is larger in
